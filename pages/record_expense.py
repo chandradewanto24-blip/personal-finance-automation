@@ -34,6 +34,13 @@ default_tx_date = ref_date if month_start <= ref_date <= month_end else month_en
 snapshot_before = service.get_dashboard_snapshot(year, month, as_of_date=ref_date)
 focus_day = snapshot_before.focus_day
 
+if snapshot_before.budget_period.period_closed:
+    st.warning(
+        f"**Periode {format_month_year(year, month)} sudah ditutup dan dikonfirmasi.** "
+        "Pencatatan transaksi baru pada periode tertutup akan ditolak oleh sistem. "
+        "Buka kembali periode melalui halaman **Evaluasi Reward** terlebih dahulu jika ingin menambah transaksi."
+    )
+
 if focus_day is not None:
     if focus_day.is_monthly_cap_applied and focus_day.guardrail_message:
         render_guardrail_alert(focus_day.guardrail_message)

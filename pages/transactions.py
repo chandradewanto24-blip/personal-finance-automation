@@ -86,6 +86,14 @@ else:
     st.divider()
     st.subheader("Edit atau Hapus Lembut (Soft Delete) Transaksi")
 
+    active_period, _ = service.get_or_default_budget_period(year, month)
+    if active_period.period_closed:
+        st.warning(
+            f"**Periode {format_month_year(year, month)} sudah ditutup dan dikonfirmasi.** "
+            "Edit, hapus lembut (soft delete), dan pemulihan (restore) transaksi ditolak hingga periode "
+            "dibuka kembali melalui halaman **Evaluasi Reward**."
+        )
+
     tx_map = {
         f"#{tx.id} | {format_indonesian_date(tx.transaction_date)} | {format_rupiah(tx.amount)} | {tx.category_name or 'Tanpa Kategori'} — {tx.description[:40]}"
         + (" [TERHAPUS]" if tx.deleted_at else ""): tx
@@ -101,10 +109,13 @@ else:
             "tidak masuk dalam perhitungan budget/rollover."
         )
         if st.button("Pulihkan Transaksi Ini", type="primary"):
-            assert selected_tx.id is not None
-            service.restore_transaction(selected_tx.id)
-            st.success(f"Transaksi #{selected_tx.id} berhasil dipulihkan.")
-            st.rerun()
+            try:
+                assert selected_tx.id is not None
+                service.restore_transaction(selected_tx.id)
+                st.success(f"Transaksi #{selected_tx.id} berhasil dipulihkan.")
+                st.rerun()
+            except ValidationError as exc:
+                st.error(f"Gagal memulihkan transaksi: {exc}")
     else:
         active_categories = service.list_categories(active_only=True)
         active_cat_map = {c.name: int(c.id) for c in active_categories if c.id is not None}
@@ -162,9 +173,12 @@ else:
                     st.error(f"Gagal memperbarui transaksi: {exc}")
 
         if st.button(f"Hapus Lembut (Soft Delete) Transaksi #{selected_tx.id}", type="secondary"):
-            assert selected_tx.id is not None
-            service.soft_delete_transaction(selected_tx.id)
-            st.success(
-                f"Transaksi #{selected_tx.id} telah dihapus lembut dan dikeluarkan dari perhitungan budget."
-            )
-            st.rerun()
+            try:
+                assert selected_tx.id is not None
+                service.soft_delete_transaction(selected_tx.id)
+                st.success(
+                    f"Transaksi #{selected_tx.id} telah dihapus lembut dan dikeluarkan dari perhitungan budget."
+                )
+                st.rerun()
+            except ValidationError as exc:
+                st.error(f"Gagal menghapus transaksi: {exc}")

@@ -93,6 +93,34 @@ MIGRATIONS: tuple[tuple[str, str, str], ...] = (
 )
 
 
+def _apply_migration_002_period_closing(conn) -> None:
+    """Menambahkan kolom `period_closed` dan `closed_at` ke `budget_periods` secara idempotent."""
+    existing_cols = {
+        str(row["name"])
+        for row in conn.execute("PRAGMA table_info(budget_periods);").fetchall()
+    }
+    if "period_closed" not in existing_cols:
+        conn.execute(
+            """
+            ALTER TABLE budget_periods
+            ADD COLUMN period_closed INTEGER NOT NULL DEFAULT 0
+                CHECK (period_closed IN (0, 1));
+            """
+        )
+    if "closed_at" not in existing_cols:
+        conn.execute(
+            """
+            ALTER TABLE budget_periods
+            ADD COLUMN closed_at TEXT NULL;
+            """
+        )
+
+
+PYTHON_MIGRATIONS: tuple[tuple[str, str, object], ...] = (
+    ("002", "add_period_closing_fields", _apply_migration_002_period_closing),
+)
+
+
 def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
@@ -134,6 +162,19 @@ def initialize_database(
                     """,
                     (version, name, now_iso),
                 )
+                applied_versions.add(version)
+
+        for version, name, migration_fn in PYTHON_MIGRATIONS:
+            if version not in applied_versions:
+                migration_fn(conn)
+                conn.execute(
+                    """
+                    INSERT INTO schema_migrations (version, name, applied_at)
+                    VALUES (?, ?, ?);
+                    """,
+                    (version, name, now_iso),
+                )
+                applied_versions.add(version)
 
         if seed_defaults:
             for category_name, tx_type in DEFAULT_CATEGORIES:

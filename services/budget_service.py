@@ -7,7 +7,7 @@ menghitung seluruh metrik secara deterministik dari source transactions.
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
@@ -59,6 +59,7 @@ from services.budget_engine import (
 )
 from services.reward_engine import evaluate_reward
 from utils.date_utils import get_month_date_range, resolve_elapsed_days
+from utils.formatting import format_month_year
 
 
 class BudgetControlService:
@@ -272,6 +273,15 @@ class BudgetControlService:
         )
         return default_period, False
 
+    def _assert_period_is_open(self, year: int, month: int, action_label: str) -> None:
+        """Menolak mutasi data apabila periode bulan terkait berstatus sudah ditutup."""
+        period = self.period_repo.get_by_year_month(year, month)
+        if period is not None and period.period_closed:
+            raise ValidationError(
+                f"Periode {format_month_year(year, month)} sudah ditutup dan dikonfirmasi. "
+                f"Buka kembali periode terlebih dahulu sebelum {action_label}."
+            )
+
     def save_budget_period(
         self,
         *,
@@ -295,8 +305,74 @@ class BudgetControlService:
             next_month_buffer_percentage=next_month_buffer_percentage,
             maximum_reward=maximum_reward,
         )
+        self._assert_period_is_open(
+            validated["year"], validated["month"], "mengubah pengaturan budget periode"
+        )
         period = BudgetPeriod(id=None, **validated)
         return self.period_repo.upsert(period)
+
+    def close_budget_period(
+        self,
+        year: int,
+        month: int,
+        *,
+        confirmed: bool,
+        as_of_date: date | None = None,
+    ) -> BudgetPeriod:
+        """Menutup dan mengonfirmasi periode bulan yang sudah selesai melalui service layer.
+
+        Aturan:
+        - Hanya bulan yang sudah selesai (`period_status == "past"`) yang boleh ditutup.
+        - Bulan berjalan dan bulan masa depan ditolak.
+        - Pengguna wajib memberikan konfirmasi eksplisit bahwa seluruh transaksi sudah dicatat.
+        """
+        if not confirmed:
+            raise ValidationError(
+                'Konfirmasi wajib dicentang: "Saya mengonfirmasi bahwa seluruh transaksi untuk periode ini sudah dicatat."'
+            )
+
+        ref_date = as_of_date or date.today()
+        _, period_status = resolve_elapsed_days(year, month, ref_date)
+        if period_status == "current":
+            raise ValidationError(
+                f"Periode {format_month_year(year, month)} masih berjalan dan belum dapat ditutup sebelum bulan berakhir."
+            )
+        if period_status == "future":
+            raise ValidationError(
+                f"Periode {format_month_year(year, month)} berada di masa depan dan tidak dapat ditutup."
+            )
+
+        existing = self.period_repo.get_by_year_month(year, month)
+        if existing is None:
+            default_period, _ = self.get_or_default_budget_period(year, month)
+            existing = self.period_repo.upsert(default_period)
+
+        if existing.period_closed:
+            return existing
+
+        closed_timestamp = datetime.now(timezone.utc)
+        return self.period_repo.set_period_closed(
+            year,
+            month,
+            period_closed=True,
+            closed_at=closed_timestamp,
+        )
+
+    def reopen_budget_period(self, year: int, month: int) -> BudgetPeriod:
+        """Membuka kembali periode yang sudah ditutup sehingga transaksi dapat diubah dan reward terkunci ulang."""
+        existing = self.period_repo.get_by_year_month(year, month)
+        if existing is None:
+            raise ValidationError(
+                f"Periode {format_month_year(year, month)} belum tersimpan sehingga tidak perlu dibuka kembali."
+            )
+        if not existing.period_closed:
+            return existing
+        return self.period_repo.set_period_closed(
+            year,
+            month,
+            period_closed=False,
+            closed_at=None,
+        )
 
     # ------------------------------------------------------------------
     # Categories
@@ -336,6 +412,10 @@ class BudgetControlService:
             transaction_type="expense",
             require_category=require_category,
         )
+        tx_date: date = validated["transaction_date"]
+        self._assert_period_is_open(
+            tx_date.year, tx_date.month, "menambahkan transaksi baru"
+        )
         if validated["category_id"] is not None:
             cat = self.category_repo.get_by_id(validated["category_id"])
             if cat is None or not cat.is_active:
@@ -365,6 +445,12 @@ class BudgetControlService:
         if existing is None:
             raise ValidationError("Transaksi tidak ditemukan atau sudah dihapus.")
 
+        self._assert_period_is_open(
+            existing.transaction_date.year,
+            existing.transaction_date.month,
+            "mengubah transaksi",
+        )
+
         validated = validate_transaction_input(
             transaction_date=transaction_date,
             amount=amount,
@@ -375,6 +461,17 @@ class BudgetControlService:
             transaction_type="expense",
             require_category=require_category,
         )
+        new_date: date = validated["transaction_date"]
+        if (new_date.year, new_date.month) != (
+            existing.transaction_date.year,
+            existing.transaction_date.month,
+        ):
+            self._assert_period_is_open(
+                new_date.year,
+                new_date.month,
+                "memindahkan transaksi ke periode tersebut",
+            )
+
         if validated["category_id"] is not None:
             cat = self.category_repo.get_by_id(validated["category_id"])
             if cat is None:
@@ -385,10 +482,26 @@ class BudgetControlService:
 
     def soft_delete_transaction(self, transaction_id: int) -> bool:
         """Menghapus transaksi secara lembut (`deleted_at`) sehingga keluar dari perhitungan."""
+        existing = self.transaction_repo.get_by_id(transaction_id, include_deleted=False)
+        if existing is None:
+            return False
+        self._assert_period_is_open(
+            existing.transaction_date.year,
+            existing.transaction_date.month,
+            "menghapus transaksi",
+        )
         return self.transaction_repo.soft_delete(transaction_id)
 
     def restore_transaction(self, transaction_id: int) -> bool:
         """Memulihkan transaksi yang sebelumnya di-soft-delete."""
+        existing = self.transaction_repo.get_by_id(transaction_id, include_deleted=True)
+        if existing is None or existing.deleted_at is None:
+            return False
+        self._assert_period_is_open(
+            existing.transaction_date.year,
+            existing.transaction_date.month,
+            "memulihkan transaksi",
+        )
         return self.transaction_repo.restore(transaction_id)
 
     def list_month_transactions(

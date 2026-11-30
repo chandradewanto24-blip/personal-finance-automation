@@ -7,7 +7,7 @@ kontrak-kontrak di modul ini tanpa menulis ulang lapisan `services/` maupun UI.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from datetime import date
+from datetime import date, datetime
 
 from models.domain import ApplicationSetting, BudgetPeriod, Category, Transaction
 
@@ -26,6 +26,17 @@ class BudgetPeriodRepository(ABC):
     @abstractmethod
     def upsert(self, period: BudgetPeriod) -> BudgetPeriod:
         """Menyimpan periode budget baru atau memperbarui periode (year, month) yang ada."""
+
+    @abstractmethod
+    def set_period_closed(
+        self,
+        year: int,
+        month: int,
+        *,
+        period_closed: bool,
+        closed_at: datetime | None,
+    ) -> BudgetPeriod:
+        """Memperbarui status penutupan periode (`period_closed` dan `closed_at`)."""
 
 
 class CategoryRepository(ABC):

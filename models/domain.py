@@ -23,6 +23,8 @@ class BudgetPeriod:
     reward_percentage: int = 10
     next_month_buffer_percentage: int = 10
     maximum_reward: int = 100_000
+    period_closed: bool = False
+    closed_at: datetime | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
 
@@ -231,6 +233,9 @@ class RewardEvaluation:
     incomplete_transaction_count: int
     uncategorized_transaction_count: int
     reward_cap_applied: bool
+    period_closed: bool = False
+    closed_at: datetime | None = None
+    savings_label: str = "Surplus berdasarkan transaksi tercatat"
     lock_reasons: list[str] = field(default_factory=list)
     passed_checks: list[str] = field(default_factory=list)
 
