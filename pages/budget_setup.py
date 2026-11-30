@@ -20,8 +20,13 @@ render_page_header(
     "Tetapkan target monthly budget, daily base budget, pembagian alokasi savings/reward/buffer, dan batas maksimum reward.",
 )
 
-if is_saved:
-    st.success(f"Periode **{format_month_year(year, month)}** sudah tersimpan di database.")
+if period.period_closed:
+    st.warning(
+        f"Periode **{format_month_year(year, month)}** sudah **Ditutup & Dikonfirmasi**. "
+        "Pengubahan target budget ditolak hingga periode dibuka kembali melalui halaman **Evaluasi Reward**."
+    )
+elif is_saved:
+    st.success(f"Periode **{format_month_year(year, month)}** sudah tersimpan (status: **Terbuka**).")
 else:
     st.info(
         f"Periode **{format_month_year(year, month)}** belum tersimpan. "
@@ -63,7 +68,7 @@ with st.form("budget_period_form"):
         )
 
     st.divider()
-    st.subheader("Kebijakan Alokasi Verified Savings & Reward")
+    st.subheader("Kebijakan Alokasi Penghematan Terkonfirmasi & Reward")
     p1, p2, p3, p4 = st.columns(4)
     with p1:
         savings_pct = st.number_input(
@@ -134,6 +139,7 @@ if all_periods:
         [
             {
                 "Periode": format_month_year(p.year, p.month),
+                "Status Penutupan": "Tertutup (Terkonfirmasi)" if p.period_closed else "Terbuka",
                 "Monthly Budget": format_rupiah(p.monthly_budget),
                 "Daily Base Budget": format_rupiah(p.default_daily_budget),
                 "Split (Tabungan / Reward / Buffer)": (

@@ -33,6 +33,7 @@ class SQLiteBudgetPeriodRepository(BudgetPeriodRepository):
 
     @staticmethod
     def _row_to_model(row: sqlite3.Row) -> BudgetPeriod:
+        keys = row.keys()
         return BudgetPeriod(
             id=int(row["id"]),
             year=int(row["year"]),
@@ -43,6 +44,8 @@ class SQLiteBudgetPeriodRepository(BudgetPeriodRepository):
             reward_percentage=int(row["reward_percentage"]),
             next_month_buffer_percentage=int(row["next_month_buffer_percentage"]),
             maximum_reward=int(row["maximum_reward"]),
+            period_closed=bool(row["period_closed"]) if "period_closed" in keys else False,
+            closed_at=_parse_dt(row["closed_at"]) if "closed_at" in keys else None,
             created_at=_parse_dt(row["created_at"]),
             updated_at=_parse_dt(row["updated_at"]),
         )
@@ -70,6 +73,9 @@ class SQLiteBudgetPeriodRepository(BudgetPeriodRepository):
 
     def upsert(self, period: BudgetPeriod) -> BudgetPeriod:
         now_iso = _utc_now_iso()
+        closed_at_iso = (
+            period.closed_at.isoformat(timespec="seconds") if period.closed_at is not None else None
+        )
         with self._cm.connection() as conn:
             conn.execute(
                 """
@@ -77,9 +83,10 @@ class SQLiteBudgetPeriodRepository(BudgetPeriodRepository):
                     year, month, monthly_budget, default_daily_budget,
                     savings_percentage, reward_percentage,
                     next_month_buffer_percentage, maximum_reward,
+                    period_closed, closed_at,
                     created_at, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(year, month) DO UPDATE SET
                     monthly_budget = excluded.monthly_budget,
                     default_daily_budget = excluded.default_daily_budget,
@@ -98,6 +105,8 @@ class SQLiteBudgetPeriodRepository(BudgetPeriodRepository):
                     period.reward_percentage,
                     period.next_month_buffer_percentage,
                     period.maximum_reward,
+                    1 if period.period_closed else 0,
+                    closed_at_iso,
                     now_iso,
                     now_iso,
                 ),
@@ -105,6 +114,44 @@ class SQLiteBudgetPeriodRepository(BudgetPeriodRepository):
             row = conn.execute(
                 "SELECT * FROM budget_periods WHERE year = ? AND month = ?;",
                 (period.year, period.month),
+            ).fetchone()
+        assert row is not None
+        return self._row_to_model(row)
+
+    def set_period_closed(
+        self,
+        year: int,
+        month: int,
+        *,
+        period_closed: bool,
+        closed_at: datetime | None,
+    ) -> BudgetPeriod:
+        now_iso = _utc_now_iso()
+        closed_at_iso = (
+            closed_at.isoformat(timespec="seconds") if closed_at is not None else None
+        )
+        with self._cm.connection() as conn:
+            cursor = conn.execute(
+                """
+                UPDATE budget_periods
+                SET period_closed = ?,
+                    closed_at = ?,
+                    updated_at = ?
+                WHERE year = ? AND month = ?;
+                """,
+                (
+                    1 if period_closed else 0,
+                    closed_at_iso,
+                    now_iso,
+                    year,
+                    month,
+                ),
+            )
+            if cursor.rowcount == 0:
+                raise LookupError(f"Periode budget {year}-{month:02d} tidak ditemukan.")
+            row = conn.execute(
+                "SELECT * FROM budget_periods WHERE year = ? AND month = ?;",
+                (year, month),
             ).fetchone()
         assert row is not None
         return self._row_to_model(row)

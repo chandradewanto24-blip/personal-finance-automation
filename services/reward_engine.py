@@ -99,6 +99,12 @@ def evaluate_reward(
     min_adherence = reward_policy.min_daily_adherence_pct
     min_adherence_float = safe_float(min_adherence)
 
+    savings_label = (
+        "Penghematan periode terkonfirmasi"
+        if period.period_closed
+        else "Surplus berdasarkan transaksi tercatat"
+    )
+
     lock_reasons: list[str] = []
     passed_checks: list[str] = []
 
@@ -110,10 +116,20 @@ def evaluate_reward(
     else:
         lock_reasons.append("Bulan belum berakhir.")
 
-    # Syarat 2: Monthly actual expenses tidak melebihi monthly budget
+    # Syarat 2: Periode sudah ditutup dan dikonfirmasi oleh pengguna
+    if period.period_closed:
+        passed_checks.append(
+            "Periode sudah ditutup dan dikonfirmasi oleh pengguna bahwa seluruh transaksi telah dicatat."
+        )
+    else:
+        lock_reasons.append(
+            "Periode masih terbuka. Tutup dan konfirmasi akhir bulan terlebih dahulu sebelum reward dapat dibuka."
+        )
+
+    # Syarat 3: Monthly core expenses tidak melebihi monthly budget
     if monthly_summary.expenses_to_date <= period.monthly_budget:
         passed_checks.append(
-            f"Pengeluaran bulanan ({format_rupiah(monthly_summary.expenses_to_date)}) "
+            f"Pengeluaran budget utama ({format_rupiah(monthly_summary.expenses_to_date)}) "
             f"tidak melebihi monthly budget ({format_rupiah(period.monthly_budget)})."
         )
     else:
@@ -122,7 +138,7 @@ def evaluate_reward(
             f"Budget terlampaui sebesar {format_rupiah(overage)}."
         )
 
-    # Syarat 3: Daily adherence minimal threshold (default 80%)
+    # Syarat 4: Daily adherence minimal threshold (default 80%)
     if (
         monthly_summary.daily_adherence_pct is not None
         and Decimal(str(monthly_summary.daily_adherence_pct)) >= min_adherence
@@ -140,15 +156,15 @@ def evaluate_reward(
             f"{format_percentage(min_adherence_float, decimals=0)}."
         )
 
-    # Syarat 4: Verified monthly savings bernilai positif
+    # Syarat 5: Surplus / penghematan bernilai positif
     if verified_savings > 0:
         passed_checks.append(
-            f"Verified monthly savings bernilai positif ({format_rupiah(verified_savings)})."
+            f"{savings_label} bernilai positif ({format_rupiah(verified_savings)})."
         )
     else:
-        lock_reasons.append("Verified savings belum positif.")
+        lock_reasons.append(f"{savings_label} belum positif.")
 
-    # Syarat 5: Tidak ada transaksi incomplete
+    # Syarat 6: Tidak ada transaksi incomplete
     if incomplete_count == 0:
         passed_checks.append("Seluruh transaksi pada periode ini sudah berstatus lengkap.")
     else:
@@ -156,7 +172,7 @@ def evaluate_reward(
             f"Terdapat {incomplete_count} transaksi belum lengkap (incomplete)."
         )
 
-    # Syarat 6: Tidak ada transaksi uncategorized
+    # Syarat 7: Tidak ada transaksi uncategorized
     if uncategorized_count == 0:
         passed_checks.append("Seluruh transaksi pada periode ini sudah memiliki kategori.")
     else:
@@ -164,7 +180,7 @@ def evaluate_reward(
             f"Terdapat {uncategorized_count} transaksi tanpa kategori (uncategorized)."
         )
 
-    # Syarat 7: Integritas data periode memadai
+    # Syarat 8: Integritas data periode memadai
     pct_sum = (
         period.savings_percentage
         + period.reward_percentage
@@ -210,7 +226,7 @@ def evaluate_reward(
         status_label = "Terbuka (Eligible)"
         status_tone = "green"
     else:
-        # Saat terkunci, reward allowance aktual adalah Rp0 dan seluruh verified savings
+        # Saat terkunci, reward allowance aktual adalah Rp0 dan seluruh surplus
         # positif tetap dipertahankan di alokasi tabungan.
         actual_savings = max(0, verified_savings)
         actual_reward = 0
@@ -240,6 +256,9 @@ def evaluate_reward(
         incomplete_transaction_count=incomplete_count,
         uncategorized_transaction_count=uncategorized_count,
         reward_cap_applied=cap_applied,
+        period_closed=period.period_closed,
+        closed_at=period.closed_at,
+        savings_label=savings_label,
         lock_reasons=lock_reasons,
         passed_checks=passed_checks,
     )

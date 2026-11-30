@@ -213,19 +213,33 @@ def test_persistence_survives_service_reload_and_updates_all_summaries(
 
 
 def test_dummy_seed_data_covers_all_required_scenarios(tmp_path: Path) -> None:
-    """Memastikan dummy seed data menyediakan skenario lengkap (sehat, berisiko, reward eligible)."""
+    """Memastikan dummy seed data menyediakan skenario lengkap (sehat terbuka, sehat tertutup, berisiko, berjalan)."""
     db_path = tmp_path / "seed_verify_dummy.db"
     ref = date(2026, 11, 29)
     summary = load_dummy_data(db_path, reference_date=ref, replace_existing=True)
-    assert summary["periods_created"] == 3
-    assert summary["transactions_created"] > 50
+    assert summary["periods_created"] == 4
+    assert summary["transactions_created"] > 80
 
     svc = BudgetControlService.from_sqlite(db_path)
 
-    # Bulan M-1 (Oktober 2026): sehat & reward terbuka
+    # Bulan M-3 (Agustus 2026): selesai, TERBUKA & sehat -> reward masih terkunci hingga ditutup
+    y3, m3 = shift_year_month(ref.year, ref.month, -3)
+    snap_open_healthy = svc.get_dashboard_snapshot(y3, m3, as_of_date=ref)
+    assert snap_open_healthy.budget_period.period_closed is False
+    assert snap_open_healthy.reward_evaluation.is_unlocked is False
+    assert snap_open_healthy.reward_evaluation.savings_label == "Surplus berdasarkan transaksi tercatat"
+
+    # Bulan M-1 (Oktober 2026): selesai, TERTUTUP & sehat -> reward terbuka + punya reward expense
     y1, m1 = shift_year_month(ref.year, ref.month, -1)
     snap_healthy = svc.get_dashboard_snapshot(y1, m1, as_of_date=ref)
+    assert snap_healthy.budget_period.period_closed is True
     assert snap_healthy.reward_evaluation.is_unlocked is True
+    assert snap_healthy.reward_evaluation.savings_label == "Penghematan periode terkonfirmasi"
+    assert snap_healthy.monthly_summary.reward_expense == 55_000
+    assert (
+        snap_healthy.monthly_summary.total_cash_outflow
+        == snap_healthy.monthly_summary.core_budget_expense + 55_000
+    )
     assert any(d.is_elapsed and d.actual_today == 0 for d in snap_healthy.daily_summaries)
     assert any(
         d.is_elapsed and d.actual_today == snap_healthy.budget_period.default_daily_budget

@@ -200,6 +200,7 @@ def calculate_daily_summaries(
 
         actual_today = int(eligible_by_day.get(day_date, 0))
         reward_today = int(reward_by_day.get(day_date, 0))
+        total_outflow_today = actual_today + reward_today
         closing_rollover = available_before_cap - actual_today
 
         if not is_elapsed:
@@ -238,6 +239,7 @@ def calculate_daily_summaries(
                 is_adherent=is_adherent,
                 status_label=status_label,
                 status_tone=status_tone,
+                total_cash_outflow_today=total_outflow_today,
             )
         )
 
@@ -256,6 +258,8 @@ def calculate_weekly_summaries(
     """Mengagregasi ringkasan harian ke minggu kalender Senin–Minggu dalam bulan aktif.
 
     Partial week di awal dan akhir bulan dipotong mengikuti batas bulan aktif.
+    `closing_rollover` mingguan adalah closing rollover pada hari berjalan terakhir
+    dalam minggu tersebut (BUKAN penjumlahan seluruh closing rollover harian).
     """
     by_date = {d.target_date: d for d in daily_summaries}
     week_ranges = get_calendar_weeks_in_month(year, month)
@@ -280,6 +284,8 @@ def calculate_weekly_summaries(
         opening_rollover = week_days[0].opening_rollover
         total_available = planned_base_budget + opening_rollover
         actual_expenses = sum(d.actual_today for d in elapsed_days)
+        reward_expenses = sum(d.reward_spending_today for d in elapsed_days)
+        total_cash_outflow = actual_expenses + reward_expenses
         closing_rollover = (
             elapsed_days[-1].closing_rollover if elapsed_days else opening_rollover
         )
@@ -320,6 +326,8 @@ def calculate_weekly_summaries(
                 adherence_percentage=adherence_pct,
                 status_label=status_label,
                 status_tone=status_tone,
+                reward_expenses=reward_expenses,
+                total_cash_outflow=total_cash_outflow,
             )
         )
 
@@ -542,6 +550,9 @@ def calculate_monthly_summary(
         weekly_adherence_status_label=weekly_adh_label,
         weekly_adherence_status_tone=weekly_adh_tone,
         active_transaction_count=active_transaction_count,
+        core_budget_expense=expenses_to_date,
+        reward_expense=reward_expenses_to_date,
+        total_cash_outflow=expenses_to_date + reward_expenses_to_date,
     )
 
 
@@ -692,19 +703,19 @@ def build_kpi_report(
     elif monthly.accumulated_rollover == 0:
         roll_label, roll_tone = "Seimbang", "neutral"
     else:
-        roll_label, roll_tone = "Defisit Akumulasi", "red"
+        roll_label, roll_tone = "Defisit Penutupan", "red"
 
     kpi_rollover = KpiMetric(
         key="closing_rollover",
-        label="Closing Rollover",
+        label="Saldo Rollover Penutupan",
         raw_value=monthly.accumulated_rollover,
         formatted_value=format_signed_rupiah(monthly.accumulated_rollover),
         status_label=roll_label,
         status_tone=roll_tone,
         explanation=(
-            "Akumulasi buffer (+) atau defisit (-) harian yang diteruskan ke hari berikutnya."
+            "Saldo rollover penutupan (buffer + atau defisit -) pada hari berjalan terakhir yang diteruskan ke hari berikutnya (bukan penjumlahan rollover harian)."
         ),
-        formula="available_before_monthly_cap - actual_today",
+        formula="closing_rollover hari berjalan terakhir (= available_before_monthly_cap - actual_today)",
     )
 
     return KpiReport(

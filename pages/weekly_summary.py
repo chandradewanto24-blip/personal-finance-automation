@@ -29,6 +29,9 @@ render_page_header(
 evaluated_weeks = [w for w in weekly if w.completed_days_count > 0]
 weeks_on_budget = sum(1 for w in evaluated_weeks if w.variance >= 0)
 partial_weeks_count = sum(1 for w in weekly if w.is_partial_week)
+latest_week_closing_rollover = (
+    evaluated_weeks[-1].closing_rollover if evaluated_weeks else 0
+)
 
 c1, c2, c3, c4 = st.columns(4)
 with c1:
@@ -41,9 +44,21 @@ with c2:
     render_metric_card(
         "Minggu Sesuai Budget",
         f"{weeks_on_budget} / {len(evaluated_weeks)}",
-        "Minggu berjalan dengan varians >= Rp0",
-        status_label="Terkendali" if weeks_on_budget == len(evaluated_weeks) and evaluated_weeks else "Ada Overspending" if evaluated_weeks else "Belum Dimulai",
-        status_tone="green" if weeks_on_budget == len(evaluated_weeks) and evaluated_weeks else "yellow" if evaluated_weeks else "neutral",
+        "Minggu berjalan dengan varians core budget >= Rp0",
+        status_label=(
+            "Terkendali"
+            if weeks_on_budget == len(evaluated_weeks) and evaluated_weeks
+            else "Ada Overspending"
+            if evaluated_weeks
+            else "Belum Dimulai"
+        ),
+        status_tone=(
+            "green"
+            if weeks_on_budget == len(evaluated_weeks) and evaluated_weeks
+            else "yellow"
+            if evaluated_weeks
+            else "neutral"
+        ),
     )
 with c3:
     render_metric_card(
@@ -55,16 +70,16 @@ with c3:
     )
 with c4:
     render_metric_card(
-        "Akumulasi Rollover",
-        format_signed_rupiah(ms.accumulated_rollover),
-        "Closing rollover terakhir bulan aktif",
-        status_label="Buffer" if ms.accumulated_rollover >= 0 else "Defisit",
-        status_tone="green" if ms.accumulated_rollover >= 0 else "red",
+        "Saldo Rollover Akhir Minggu",
+        format_signed_rupiah(latest_week_closing_rollover),
+        "Closing rollover pada hari berjalan terakhir minggu aktif terbaru (bukan penjumlahan rollover harian)",
+        status_label="Buffer Positif" if latest_week_closing_rollover > 0 else "Defisit" if latest_week_closing_rollover < 0 else "Seimbang",
+        status_tone="green" if latest_week_closing_rollover > 0 else "red" if latest_week_closing_rollover < 0 else "neutral",
     )
 
 st.plotly_chart(build_weekly_plan_vs_actual_chart(weekly), width="stretch")
 
-st.subheader("Tabel Akumulasi Mingguan")
+st.subheader("Tabel Ringkasan Mingguan (Senin–Minggu)")
 rows = []
 for w in weekly:
     rows.append(
@@ -73,12 +88,14 @@ for w in weekly:
             "Tanggal Awal": format_indonesian_date(w.start_date),
             "Tanggal Akhir": format_indonesian_date(w.end_date),
             "Hari Berjalan / Total": f"{w.completed_days_count} / {w.days_in_week}",
-            "Planned Base Budget": format_rupiah(w.planned_base_budget),
-            "Opening Rollover": format_signed_rupiah(w.opening_rollover),
-            "Total Available": format_rupiah(w.total_available),
-            "Actual Expenses": format_rupiah(w.actual_expenses),
-            "Closing Rollover": format_signed_rupiah(w.closing_rollover),
-            "Variance": format_signed_rupiah(w.variance),
+            "Budget Dasar Mingguan": format_rupiah(w.planned_base_budget),
+            "Rollover Awal": format_signed_rupiah(w.opening_rollover),
+            "Total Kapasitas": format_rupiah(w.total_available),
+            "Pengeluaran Budget Utama": format_rupiah(w.actual_expenses),
+            "Pengeluaran Reward": format_rupiah(w.reward_expenses),
+            "Total Arus Kas Keluar": format_rupiah(w.total_cash_outflow),
+            "Saldo Rollover Akhir Minggu": format_signed_rupiah(w.closing_rollover),
+            "Variance (Core)": format_signed_rupiah(w.variance),
             "Adherence": format_percentage(w.adherence_percentage, empty_label="Belum Dimulai"),
             "Status Minggu": w.status_label,
         }
@@ -87,8 +104,9 @@ for w in weekly:
 st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
 
 st.info(
-    "**Catatan Aturan Mingguan:** Minggu kalender menggunakan Senin–Minggu. "
-    "Hari dari bulan sebelum atau sesudahnya tidak pernah dimasukkan ke dalam pengeluaran bulan aktif. "
-    "`Weekly Variance = Total Available - Actual Expenses`, dan "
-    "`Weekly Adherence = (Completed Days dengan Actual <= Effective Available / Completed Days) × 100%`."
+    "**Catatan Aturan Mingguan:** Minggu kalender menggunakan Senin–Minggu dan tidak pernah menarik hari dari bulan lain. "
+    "**Saldo Rollover Akhir Minggu** adalah nilai closing rollover pada hari berjalan terakhir yang relevan dalam minggu tersebut "
+    "(**bukan** penjumlahan seluruh closing rollover harian). "
+    "`Weekly Variance = Total Kapasitas - Pengeluaran Budget Utama`, dan "
+    "`Total Arus Kas Keluar = Pengeluaran Budget Utama + Pengeluaran Reward`."
 )

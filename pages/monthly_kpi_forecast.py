@@ -29,21 +29,45 @@ render_page_header(
 )
 
 # ------------------------------------------------------------------
+# Ringkasan Arus Kas Keluar Bulanan (Core + Reward = Total Arus Kas Keluar)
+# ------------------------------------------------------------------
+st.subheader("Ringkasan Arus Kas Keluar Bulanan")
+o1, o2, o3 = st.columns(3)
+with o1:
+    render_metric_card(
+        "Pengeluaran Budget Utama",
+        format_rupiah(ms.core_budget_expense),
+        "Masuk penilaian monthly budget, KPI budgeting, dan forecast",
+    )
+with o2:
+    render_metric_card(
+        "Pengeluaran Reward",
+        format_rupiah(ms.reward_expense),
+        "Pengeluaran kas nyata dari alokasi reward (tidak mengurangi adherence budget utama)",
+    )
+with o3:
+    render_metric_card(
+        "Total Arus Kas Keluar",
+        format_rupiah(ms.total_cash_outflow),
+        "Pengeluaran Budget Utama + Pengeluaran Reward (tanpa double counting)",
+    )
+
+# ------------------------------------------------------------------
 # Ringkasan Bulanan & Required Daily Spending Limit
 # ------------------------------------------------------------------
 st.subheader("Ringkasan Bulanan & Batas Harian Sisa Bulan")
 r1, r2, r3, r4 = st.columns(4)
 with r1:
-    render_metric_card("Monthly Budget", format_rupiah(ms.monthly_budget), f"Daily base: {format_rupiah(ms.default_daily_budget)}/hari")
+    render_metric_card("Monthly Budget", format_rupiah(ms.monthly_budget), f"Budget Dasar Harian: {format_rupiah(ms.default_daily_budget)}/hari")
 with r2:
     render_metric_card(
-        "Expenses to Date (Eligible)",
-        format_rupiah(ms.expenses_to_date),
-        f"Reward expense terpisah: {format_rupiah(ms.reward_expenses_to_date)}",
+        "Pengeluaran Budget Utama (to Date)",
+        format_rupiah(ms.core_budget_expense),
+        f"Sisa budget bulanan: {format_rupiah(ms.remaining_budget)}",
     )
 with r3:
     render_metric_card(
-        "Average Daily Spending",
+        "Average Daily Spending (Core)",
         format_rupiah(ms.average_daily_spending),
         f"Berdasarkan {ms.elapsed_days} hari berjalan dari {ms.total_days_in_month} hari",
     )

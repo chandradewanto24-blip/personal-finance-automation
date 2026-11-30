@@ -476,11 +476,31 @@ def load_dummy_data(
     categories = cat_repo.list_all(active_only=False)
     cat_ids = {cat.name: int(cat.id) for cat in categories if cat.id is not None}
 
+    y_prev3, m_prev3 = shift_year_month(ref.year, ref.month, -3)
     y_prev2, m_prev2 = shift_year_month(ref.year, ref.month, -2)
     y_prev1, m_prev1 = shift_year_month(ref.year, ref.month, -1)
     y_curr, m_curr = ref.year, ref.month
 
+    from datetime import datetime, timezone
+
+    closed_m1_timestamp = datetime(y_curr, m_curr, 1, 9, 0, tzinfo=timezone.utc)
+
     periods = [
+        # M-3: Bulan selesai, MASIH TERBUKA (sehat, siap uji konfirmasi tutup periode -> reward unlock)
+        BudgetPeriod(
+            id=None,
+            year=y_prev3,
+            month=m_prev3,
+            monthly_budget=3_000_000,
+            default_daily_budget=100_000,
+            savings_percentage=80,
+            reward_percentage=10,
+            next_month_buffer_percentage=10,
+            maximum_reward=100_000,
+            period_closed=False,
+            closed_at=None,
+        ),
+        # M-2: Bulan selesai, terbuka, KPI berisiko / over-budget -> reward terkunci
         BudgetPeriod(
             id=None,
             year=y_prev2,
@@ -491,7 +511,10 @@ def load_dummy_data(
             reward_percentage=10,
             next_month_buffer_percentage=10,
             maximum_reward=100_000,
+            period_closed=False,
+            closed_at=None,
         ),
+        # M-1: Bulan selesai, SUDAH DITUTUP & TERKONFIRMASI -> reward terbuka & edit ditolak sampai reopen
         BudgetPeriod(
             id=None,
             year=y_prev1,
@@ -502,7 +525,10 @@ def load_dummy_data(
             reward_percentage=10,
             next_month_buffer_percentage=10,
             maximum_reward=100_000,
+            period_closed=True,
+            closed_at=closed_m1_timestamp,
         ),
+        # M: Bulan berjalan, terbuka -> rollover positif/defisit + reward expense + reward terkunci
         BudgetPeriod(
             id=None,
             year=y_curr,
@@ -513,14 +539,30 @@ def load_dummy_data(
             reward_percentage=10,
             next_month_buffer_percentage=10,
             maximum_reward=100_000,
+            period_closed=False,
+            closed_at=None,
         ),
     ]
     for period in periods:
         period_repo.upsert(period)
 
     all_txs: list[Transaction] = []
+    all_txs.extend(_build_healthy_completed_month_txs(y_prev3, m_prev3, cat_ids))
     all_txs.extend(_build_at_risk_completed_month_txs(y_prev2, m_prev2, cat_ids))
     all_txs.extend(_build_healthy_completed_month_txs(y_prev1, m_prev1, cat_ids))
+    # Tambahkan 1 transaksi reward di M-1 agar terlihat pemisahan core vs reward vs total cash outflow
+    all_txs.append(
+        Transaction(
+            id=None,
+            transaction_date=date(y_prev1, m_prev1, 15),
+            transaction_type="expense",
+            amount=55_000,
+            category_id=cat_ids["Reward Pribadi"],
+            description="Hadiah kopi dan buku dari alokasi reward periode sebelumnya (dummy)",
+            is_reward=True,
+            is_complete=True,
+        )
+    )
     all_txs.extend(_build_current_month_txs(y_curr, m_curr, ref.day, cat_ids))
 
     for tx in all_txs:

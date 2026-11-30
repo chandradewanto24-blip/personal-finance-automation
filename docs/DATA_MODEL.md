@@ -1,4 +1,4 @@
-# Dokumen Data Model & Migrasi — Phase 1
+# Dokumen Data Model & Migrasi — Phase 1 (Aligned)
 
 ## 1. Diagram Entitas Relasional (ERD)
 
@@ -14,6 +14,8 @@ erDiagram
         INTEGER reward_percentage
         INTEGER next_month_buffer_percentage
         INTEGER maximum_reward
+        INTEGER period_closed
+        TEXT closed_at
         TEXT created_at
         TEXT updated_at
     }
@@ -62,63 +64,51 @@ erDiagram
 ## 2. Spesifikasi Tabel, Constraint, dan Index
 
 ### 2.1 `budget_periods`
-Menyimpan target budget dan konfigurasi alokasi reward untuk setiap bulan kalender.
+Menyimpan target budget, konfigurasi alokasi reward, serta status penutupan akhir bulan untuk setiap bulan kalender.
 - **Primary Key**: `id` (`INTEGER PRIMARY KEY AUTOINCREMENT`)
 - **Unique Constraint**: `UNIQUE (year, month)` — menjamin maksimal satu konfigurasi budget per bulan.
-- **Check Constraints**:
-  - `year >= 2000 AND year <= 2100`
-  - `month >= 1 AND month <= 12`
-  - `monthly_budget > 0`
-  - `default_daily_budget > 0`
-  - `savings_percentage`, `reward_percentage`, `next_month_buffer_percentage` masing-masing antara `0..100`
-  - `savings_percentage + reward_percentage + next_month_buffer_percentage = 100`
-  - `maximum_reward >= 0`
+- **Kolom Penutupan Periode (Migration `002`)**:
+  - `period_closed INTEGER NOT NULL DEFAULT 0 CHECK (period_closed IN (0, 1))` — status apakah periode sudah ditutup & dikonfirmasi oleh pengguna.
+  - `closed_at TEXT NULL` — timestamp UTC ISO-8601 saat periode ditutup (`NULL` ketika periode terbuka atau dibuka kembali).
+- **Check Constraints Lainnya**:
+  - `year >= 2000 AND year <= 2100`, `month >= 1 AND month <= 12`
+  - `monthly_budget > 0`, `default_daily_budget > 0`, `maximum_reward >= 0`
+  - `savings_percentage + reward_percentage + next_month_buffer_percentage = 100` (masing-masing `0..100`)
 
 ### 2.2 `categories`
-Menyimpan daftar kategori transaksi pengeluaran.
-- **Primary Key**: `id`
-- **Unique Constraint**: `name UNIQUE`
-- **Check Constraints**: `transaction_type IN ('expense')`, `is_active IN (0, 1)`
+- **Primary Key**: `id`, **Unique**: `name`, **Check**: `transaction_type IN ('expense')`, `is_active IN (0, 1)`
 - **Index**: `idx_categories_active_type (is_active, transaction_type)`
 
 ### 2.3 `transactions`
-Merupakan **Source of Truth** utama untuk seluruh perhitungan aktual, rollover, mingguan, bulanan, KPI, forecast, dan reward.
+Merupakan **Source of Truth** utama untuk seluruh perhitungan *core budget expense*, *reward expense*, *total cash outflow*, rollover, mingguan, bulanan, KPI, forecast, dan reward.
 - **Primary Key**: `id`
-- **Foreign Key**: `category_id REFERENCES categories(id) ON DELETE RESTRICT` (dibolehkan `NULL` pada level skema untuk mendeteksi dan menguji *uncategorized transaction* pada gerbang integritas reward, sementara form UI mewajibkan pemilihan kategori).
-- **Check Constraints**:
-  - `length(transaction_date) = 10` (format ISO `YYYY-MM-DD`)
-  - `transaction_type IN ('expense')`
-  - `amount > 0` (integer rupiah positif)
-  - `is_reward IN (0, 1)`
-  - `is_complete IN (0, 1)`
-- **Soft Delete**: Kolom `deleted_at TEXT NULL`. Baris dengan `deleted_at IS NOT NULL` dikeluarkan dari seluruh perhitungan budget dan dapat dipulihkan.
-- **Indexes**:
-  - `idx_transactions_date (transaction_date)`
-  - `idx_transactions_active_date (deleted_at, transaction_date)`
-  - `idx_transactions_category (category_id)`
+- **Foreign Key**: `category_id REFERENCES categories(id) ON DELETE RESTRICT` (`NULL` diperbolehkan pada level skema untuk mendeteksi transaksi *uncategorized* di gerbang integritas reward; UI mewajibkan kategori).
+- **Pemisahan Arus Kas**:
+  - `is_reward = 0` → `core_budget_expense`
+  - `is_reward = 1` → `reward_expense`
+  - Keduanya dijumlahkan tanpa *double counting* ke `total_cash_outflow`.
+- **Soft Delete**: Kolom `deleted_at TEXT NULL`. Baris terhapus dikecualikan dari seluruh perhitungan (baik core maupun reward) dan dapat dipulihkan selama periode masih terbuka.
+- **Indexes**: `idx_transactions_date`, `idx_transactions_active_date`, `idx_transactions_category`.
 
-### 2.4 `application_settings`
-Menyimpan konfigurasi sistem dan threshold KPI yang dapat disesuaikan tanpa mengubah kode.
-- **Primary Key**: `key TEXT PRIMARY KEY`
-- **Kolom**: `value TEXT NOT NULL`, `description TEXT NOT NULL`, `updated_at TEXT NOT NULL`
-
-### 2.5 `schema_migrations`
-Mencatat versi migrasi skema yang telah dijalankan agar inisialisasi bersifat **idempotent**.
+### 2.4 `application_settings` & `schema_migrations`
+- `application_settings`: menyimpan nilai default sistem dan threshold KPI terpusat (`key PK`, `value`, `description`, `updated_at`).
+- `schema_migrations`: mencatat versi migrasi yang sudah diterapkan (`version PK`, `name`, `applied_at`).
 
 ---
 
-## 3. Keputusan Tentang `daily_budget_snapshots`
+## 3. Daftar Migrasi Berversi & Idempotent
 
-Tabel `daily_budget_snapshots` **sengaja tidak dibuat pada Phase 1**.
-- **Alasan**: Dengan skala transaksi personal finance (puluhan hingga ratusan baris per bulan), perhitungan langsung dari `transactions` berlangsung kurang dari 1 milidetik dan menjamin tidak pernah ada ketidakkonsistenan (*stale derived data*) ketika transaksi masa lalu diedit atau dihapus lembut.
+| Versi | Nama Migrasi | Perubahan | Jaminan Idempotency |
+|---|---|---|---|
+| `001` | `create_phase1_core_tables` | Membuat 4 tabel inti (`budget_periods`, `categories`, `transactions`, `application_settings`) dan 4 index. | Menggunakan `CREATE TABLE IF NOT EXISTS`, `CREATE INDEX IF NOT EXISTS`, dan pencatatan di `schema_migrations`. |
+| `002` | `add_period_closing_fields` | Menambahkan kolom `period_closed` (`DEFAULT 0`) dan `closed_at` (`NULL`) ke `budget_periods`. | Memeriksa `PRAGMA table_info(budget_periods)` sebelum `ALTER TABLE` dan mencatat versi `002` di `schema_migrations`; aman dijalankan berulang kali dan aman meng-upgrade DB `001` lama. |
 
 ---
 
-## 4. Inisialisasi, Migrasi, dan Dummy Seed Data
+## 4. Strategi Dummy Seed Data (4 Periode Sintetis)
 
-- **Inisialisasi (`python -m database.cli init`)**: Mengaktifkan `PRAGMA foreign_keys = ON` dan `WAL`, menjalankan migrasi tertunda dari `database/migrations.py`, serta mengisi kategori default dan `application_settings` melalui `INSERT OR IGNORE`. Aman dijalankan berulang kali.
-- **Dummy Seed Data (`python -m database.cli seed`)**: Memuat 3 periode bulan sintetis relatif terhadap tanggal hari ini:
-  1. `M - 2` (bulan selesai): Skenario berisiko / keluar jalur (overspending, negative rollover, KPI merah, reward terkunci).
-  2. `M - 1` (bulan selesai): Skenario sehat lengkap (hari Rp0, di bawah budget, tepat Rp100.000, overspending + negative rollover yang pulih, partial week, 8 kategori, KPI sehat, **reward terbuka**).
-  3. `M` (bulan berjalan): Skenario aktif dengan campuran pola pengeluaran harian + 1 transaksi `is_reward = True` terpisah + reward terkunci karena bulan belum berakhir.
-- **Reset (`python -m database.cli reset`)**: Dilindungi fungsi `is_safe_dummy_db_path()` yang menolak penghapusan apabila target bukan database dummy/development/test.
+`python3 -m database.cli seed` (dan `reset`) menghasilkan 4 periode dummy sintetis relatif terhadap tanggal berjalan (`M`):
+1. **`M - 3` (Bulan Selesai, Terbuka, Sehat)**: Memungkinkan pengujian langsung konfirmasi & penutupan periode hingga reward berubah dari *Terkunci* menjadi *Terbuka*.
+2. **`M - 2` (Bulan Selesai, Terbuka, Berisiko / Over-budget)**: Memungkinkan pengujian KPI berisiko/keluar jalur dan reward terkunci karena melampaui budget & adherence rendah.
+3. **`M - 1` (Bulan Selesai, Tertutup & Terkonfirmasi, Sehat + Reward Expense)**: Memungkinkan pengujian **Reward Terbuka**, label **"Penghematan periode terkonfirmasi"**, **Total Arus Kas Keluar** (`core + reward`), penolakan edit/hapus pada periode tertutup, serta aksi **Reopen Period**.
+4. **`M` (Bulan Berjalan, Terbuka)**: Memungkinkan pengujian rollover positif, defisit setelah overspending, *partial week*, pemisahan `core + reward = total_cash_outflow`, serta penolakan penutupan bulan berjalan.

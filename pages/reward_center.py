@@ -1,4 +1,4 @@
-"""Halaman Evaluasi Reward — Kelayakan, Alokasi Savings/Reward/Buffer, dan Alasan Terkunci."""
+"""Halaman Evaluasi Reward — Konfirmasi Penutupan Periode, Kelayakan, dan Alokasi Reward."""
 
 from __future__ import annotations
 
@@ -7,39 +7,137 @@ import streamlit as st
 
 from components.metrics import render_metric_card, render_page_header
 from components.sidebar import get_active_context
+from models.validators import ValidationError
 from utils.formatting import format_month_year, format_percentage, format_rupiah
 
 service, year, month, ref_date = get_active_context()
 snapshot = service.get_dashboard_snapshot(year, month, as_of_date=ref_date)
 rw = snapshot.reward_evaluation
 ms = snapshot.monthly_summary
+period = snapshot.budget_period
 
 render_page_header(
     f"Evaluasi Reward Bulanan — {format_month_year(year, month)}",
-    "Mekanisme reward yang bertanggung jawab: hanya membuka sebagian kecil penghematan terverifikasi setelah seluruh 7 syarat disiplin terpenuhi.",
+    "Reward hanya terbuka setelah bulan berakhir, pengguna menutup & mengonfirmasi periode secara eksplisit, dan seluruh syarat disiplin terpenuhi.",
 )
 
+if "period_action_feedback" in st.session_state:
+    kind, message = st.session_state.pop("period_action_feedback")
+    if kind == "success":
+        st.success(message)
+    else:
+        st.warning(message)
+
+# ------------------------------------------------------------------
+# Panel Konfirmasi & Penutupan Periode Akhir Bulan
+# ------------------------------------------------------------------
+st.subheader("Status Penutupan & Konfirmasi Akhir Bulan")
+
+if period.period_closed:
+    closed_at_str = (
+        period.closed_at.strftime("%Y-%m-%d %H:%M UTC")
+        if period.closed_at is not None
+        else "-"
+    )
+    st.success(
+        f"**Periode Tertutup & Terkonfirmasi** (ditutup pada `{closed_at_str}`). "
+        "Penambahan, pengubahan, penghapusan lembut, dan pemulihan transaksi pada periode ini "
+        "dikunci untuk menjaga integritas perhitungan reward."
+    )
+    with st.expander("Perlu mengubah transaksi pada periode ini? Buka Kembali Periode", expanded=False):
+        st.warning(
+            "**Perhatian:** Membuka kembali periode (`reopen`) akan mengubah status menjadi **Terbuka**, "
+            "mengunci kembali reward bulanan hingga periode ditutup ulang, dan menghitung ulang kelayakan reward."
+        )
+        if st.button("Buka Kembali Periode (Reopen)", type="secondary"):
+            try:
+                service.reopen_budget_period(year, month)
+                st.session_state["period_action_feedback"] = (
+                    "warning",
+                    f"Periode {format_month_year(year, month)} telah dibuka kembali. "
+                    "Reward kini kembali terkunci hingga periode dikonfirmasi dan ditutup ulang.",
+                )
+                st.rerun()
+            except ValidationError as exc:
+                st.error(str(exc))
+else:
+    if ms.period_status == "past":
+        st.info(
+            f"Periode **{format_month_year(year, month)}** sudah berakhir, namun statusnya masih **Terbuka**. "
+            "Selama periode masih terbuka, reward tetap **Terkunci** dan surplus disebut sebagai "
+            "**Surplus berdasarkan transaksi tercatat**."
+        )
+        with st.form("close_period_form"):
+            confirm_all_recorded = st.checkbox(
+                "Saya mengonfirmasi bahwa seluruh transaksi untuk periode ini sudah dicatat.",
+                value=False,
+            )
+            submit_close = st.form_submit_button("Tutup & Konfirmasi Periode", type="primary")
+            if submit_close:
+                try:
+                    service.close_budget_period(
+                        year,
+                        month,
+                        confirmed=bool(confirm_all_recorded),
+                        as_of_date=ref_date,
+                    )
+                    st.session_state["period_action_feedback"] = (
+                        "success",
+                        f"Periode {format_month_year(year, month)} berhasil ditutup dan dikonfirmasi. "
+                        "Kelayakan reward telah dihitung ulang.",
+                    )
+                    st.rerun()
+                except ValidationError as exc:
+                    st.error(f"Penutupan periode ditolak: {exc}")
+    elif ms.period_status == "current":
+        st.warning(
+            f"Periode **{format_month_year(year, month)}** masih berjalan (**Terbuka**). "
+            "Penutupan dan konfirmasi akhir bulan hanya dapat dilakukan setelah bulan berakhir sepenuhnya."
+        )
+    else:
+        st.warning(
+            f"Periode **{format_month_year(year, month)}** berada di masa depan (**Terbuka**) "
+            "sehingga belum dapat ditutup."
+        )
+
+st.divider()
+
+# ------------------------------------------------------------------
 # Banner status utama reward
+# ------------------------------------------------------------------
 if rw.is_unlocked:
     st.success(
         f"**Reward Terbuka (Eligible)!** Anda berhak atas reward allowance sebesar "
-        f"**{format_rupiah(rw.reward_allowance)}** dari verified monthly savings sebesar "
+        f"**{format_rupiah(rw.reward_allowance)}** dari **{rw.savings_label.lower()}** sebesar "
         f"**{format_rupiah(rw.verified_monthly_savings)}**."
     )
 else:
     st.warning(
-        f"**Reward Terkunci.** Reward allowance aktual adalah **Rp0** hingga seluruh syarat kelayakan terpenuhi."
+        "**Reward Terkunci.** Reward allowance aktual adalah **Rp0** hingga seluruh syarat kelayakan "
+        "(termasuk penutupan & konfirmasi periode akhir bulan) terpenuhi."
     )
 
 # Kartu komponen terpisah sesuai spesifikasi produk
 c1, c2, c3, c4, c5 = st.columns(5)
 with c1:
     render_metric_card(
-        "Verified Savings",
+        rw.savings_label,
         format_rupiah(rw.verified_monthly_savings),
-        "monthly_budget - eligible_expenses",
-        status_label="Positif" if rw.verified_monthly_savings > 0 else "Tidak Positif",
-        status_tone="green" if rw.verified_monthly_savings > 0 else "red",
+        "monthly_budget - pengeluaran budget utama",
+        status_label=(
+            "Terkonfirmasi"
+            if period.period_closed and rw.verified_monthly_savings > 0
+            else "Belum Dikonfirmasi"
+            if not period.period_closed and rw.verified_monthly_savings > 0
+            else "Tidak Positif"
+        ),
+        status_tone=(
+            "green"
+            if period.period_closed and rw.verified_monthly_savings > 0
+            else "yellow"
+            if not period.period_closed and rw.verified_monthly_savings > 0
+            else "red"
+        ),
     )
 with c2:
     render_metric_card(
@@ -59,7 +157,7 @@ with c4:
     render_metric_card(
         "Next-Month Buffer",
         format_rupiah(rw.next_month_buffer),
-        f"Target {rw.next_month_buffer_percentage}% dari verified savings",
+        f"Target {rw.next_month_buffer_percentage}% dari {rw.savings_label.lower()}",
     )
 with c5:
     render_metric_card(
@@ -70,9 +168,9 @@ with c5:
         status_tone="yellow" if rw.reward_cap_applied else "neutral",
     )
 
-# Jika terkunci tetapi savings positif, tampilkan simulasi terpisah agar transparan
+# Jika terkunci tetapi surplus positif, tampilkan simulasi terpisah agar transparan
 if not rw.is_unlocked and rw.verified_monthly_savings > 0:
-    st.subheader("Simulasi Alokasi jika Seluruh Syarat Terpenuhi")
+    st.subheader("Simulasi Alokasi jika Periode Ditutup & Seluruh Syarat Terpenuhi")
     st.caption(
         "Angka di bawah ini hanya simulasi (belum dapat dibelanjakan sebagai reward selama status masih Terkunci). "
         "Reward yang belum digunakan tidak pernah dihitung sebagai actual expense."
@@ -95,7 +193,7 @@ if not rw.is_unlocked and rw.verified_monthly_savings > 0:
                 "Simulasi Nominal": format_rupiah(rw.projected_next_month_buffer),
             },
             {
-                "Komponen": "Total Alokasi (Wajib = Verified Savings)",
+                "Komponen": f"Total Alokasi (Wajib = {rw.savings_label})",
                 "Persentase Konfigurasi": "100%",
                 "Simulasi Nominal": format_rupiah(
                     rw.projected_savings_allocation
@@ -116,7 +214,7 @@ with left_col:
         for reason in rw.lock_reasons:
             st.error(f"✕ {reason}")
     else:
-        st.success("✓ Tidak ada pengunci. Seluruh 7 syarat kelayakan reward telah terpenuhi.")
+        st.success("✓ Tidak ada pengunci. Seluruh syarat kelayakan reward telah terpenuhi.")
 
 with right_col:
     st.subheader("Syarat yang Sudah Terpenuhi")
@@ -130,12 +228,12 @@ st.divider()
 with st.expander("Dokumentasi Formula & Pembulatan Integer Rupiah", expanded=False):
     st.markdown(
         f"""
-        - **Verified Monthly Savings** = `monthly_budget - eligible_monthly_expenses` = `{format_rupiah(ms.monthly_budget)} - {format_rupiah(ms.expenses_to_date)} = {format_rupiah(rw.verified_monthly_savings)}`
-        - **Reward Allowance (jika terbuka)** = `min((verified_monthly_savings × {rw.reward_percentage}) // 100, {format_rupiah(rw.maximum_reward)})`
-        - **Next-Month Buffer (jika terbuka)** = `(verified_monthly_savings × {rw.next_month_buffer_percentage}) // 100`
-        - **Savings Allocation** = `verified_monthly_savings - reward_allowance - next_month_buffer`
-        - **Metode Pembulatan**: Pembulatan integer ke bawah (`floor // 100`) diterapkan pada reward dan buffer, sedangkan seluruh sisa rupiah pembulatan maupun kelebihan di atas maksimum reward otomatis masuk ke **Savings Allocation**. Total ketiga alokasi selalu tepat sama dengan `verified_monthly_savings`.
+        - **{rw.savings_label}** = `monthly_budget - core_budget_expense` = `{format_rupiah(ms.monthly_budget)} - {format_rupiah(ms.expenses_to_date)} = {format_rupiah(rw.verified_monthly_savings)}`
+        - **Reward Allowance (jika terbuka)** = `min((amount × {rw.reward_percentage}) // 100, {format_rupiah(rw.maximum_reward)})`
+        - **Next-Month Buffer (jika terbuka)** = `(amount × {rw.next_month_buffer_percentage}) // 100`
+        - **Savings Allocation** = `amount - reward_allowance - next_month_buffer`
+        - **Metode Pembulatan**: Pembulatan integer langsung (`amount * percentage // 100`, tidak dibulatkan ke kelipatan Rp100). Sisa rupiah pembulatan (*residual rounding*) dan kelebihan di atas cap maksimum otomatis masuk ke **Savings Allocation** sehingga total selalu tepat sama dengan penghematan terkonfirmasi.
         - **Syarat Adherence Minimal**: `{format_percentage(rw.min_adherence_required_pct, decimals=0)}` (saat ini: `{format_percentage(rw.actual_daily_adherence_pct, empty_label='Belum Dimulai')}`).
-        - **Penggunaan Reward Expense**: Transaksi dengan `is_reward = True` tercatat terpisah (`{format_rupiah(ms.reward_expenses_to_date)}` pada bulan ini) dan reward yang belum dipakai tidak dihitung sebagai actual expense.
+        - **Penggunaan Reward Expense**: Transaksi dengan `is_reward = True` tercatat terpisah (`{format_rupiah(ms.reward_expenses_to_date)}` pada bulan ini) dan masuk dalam **Total Arus Kas Keluar**, sementara reward yang belum dipakai tidak dihitung sebagai actual expense.
         """
     )

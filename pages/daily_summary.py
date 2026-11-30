@@ -23,10 +23,11 @@ from utils.formatting import (
 service, year, month, ref_date = get_active_context()
 snapshot = service.get_dashboard_snapshot(year, month, as_of_date=ref_date)
 daily = snapshot.daily_summaries
+ms = snapshot.monthly_summary
 
 render_page_header(
     f"Ringkasan Harian & Rollover — {format_month_year(year, month)}",
-    "Pantau daily base budget, opening rollover, effective available budget, pengeluaran aktual, dan closing buffer/deficit tiap hari kalender.",
+    "Pantau Budget Dasar Harian, Rollover Awal, Kapasitas Efektif Hari Ini, Sisa Budget Bulanan, Pengeluaran Hari Ini, dan Buffer atau Defisit Penutupan tiap hari kalender.",
 )
 
 # Inspektor satu hari yang dipilih pengguna
@@ -46,38 +47,103 @@ selected_day = next(d for d in daily if d.target_date == selected_date)
 if selected_day.is_monthly_cap_applied and selected_day.guardrail_message:
     render_guardrail_alert(selected_day.guardrail_message)
 
-c1, c2, c3, c4, c5 = st.columns(5)
-with c1:
-    render_metric_card("Daily Base Budget", format_rupiah(selected_day.daily_base_budget))
-with c2:
+# 6 elemen terpisah secara eksplisit sesuai standar Rollover UX
+row1_c1, row1_c2, row1_c3 = st.columns(3)
+with row1_c1:
     render_metric_card(
-        "Opening Rollover",
-        format_signed_rupiah(selected_day.opening_rollover),
-        "Closing rollover hari sebelumnya",
+        "Budget Dasar Harian",
+        format_rupiah(selected_day.daily_base_budget),
+        "Alokasi standar harian sebelum rollover",
     )
-with c3:
+with row1_c2:
+    roll_in_label = (
+        "Buffer Positif"
+        if selected_day.opening_rollover > 0
+        else "Defisit Bawaan"
+        if selected_day.opening_rollover < 0
+        else "Netral"
+    )
+    roll_in_tone = (
+        "green"
+        if selected_day.opening_rollover > 0
+        else "red"
+        if selected_day.opening_rollover < 0
+        else "neutral"
+    )
     render_metric_card(
-        "Effective Available",
+        "Rollover Awal",
+        format_signed_rupiah(selected_day.opening_rollover),
+        "Saldo rollover penutupan dari hari sebelumnya",
+        status_label=roll_in_label,
+        status_tone=roll_in_tone,
+    )
+with row1_c3:
+    render_metric_card(
+        "Kapasitas Efektif Hari Ini",
         format_rupiah(selected_day.effective_available_today),
         f"Sebelum batas bulanan: {format_rupiah(selected_day.available_before_monthly_cap)}",
-        status_label="Guardrail Aktif" if selected_day.is_monthly_cap_applied else "Normal",
-        status_tone="yellow" if selected_day.is_monthly_cap_applied else "green",
+        status_label="Guardrail Aktif" if selected_day.is_monthly_cap_applied else "Tersedia",
+        status_tone=(
+            "yellow"
+            if selected_day.is_monthly_cap_applied
+            else "green"
+            if selected_day.effective_available_today >= 0
+            else "red"
+        ),
     )
-with c4:
+
+row2_c1, row2_c2, row2_c3 = st.columns(3)
+with row2_c1:
+    remaining_after_day = (
+        selected_day.monthly_remaining_before_today - selected_day.actual_today
+    )
     render_metric_card(
-        "Actual Spending",
+        "Sisa Budget Bulanan",
+        format_rupiah(remaining_after_day),
+        f"Sebelum hari ini: {format_rupiah(selected_day.monthly_remaining_before_today)} | Total sisa periode: {format_rupiah(ms.remaining_budget)}",
+        status_label="Budget Terlampaui" if remaining_after_day < 0 else "Sisa Tersedia",
+        status_tone="red" if remaining_after_day < 0 else "green",
+    )
+with row2_c2:
+    day_spend_sub = (
+        f"Reward: {format_rupiah(selected_day.reward_spending_today)} | Total Kas Keluar: {format_rupiah(selected_day.total_cash_outflow_today)}"
+        if selected_day.reward_spending_today > 0
+        else "Pengeluaran budget utama (core expense) pada tanggal terpilih"
+    )
+    render_metric_card(
+        "Pengeluaran Hari Ini",
         format_rupiah(selected_day.actual_today),
+        day_spend_sub,
         status_label=selected_day.status_label,
         status_tone=selected_day.status_tone,
     )
-with c5:
-    render_metric_card(
-        "Closing Rollover",
-        format_signed_rupiah(selected_day.closing_rollover),
-        "Buffer (+) atau Defisit (-) ke besok",
-        status_label="Buffer" if selected_day.closing_rollover >= 0 else "Defisit",
-        status_tone="green" if selected_day.closing_rollover >= 0 else "red",
+with row2_c3:
+    roll_out_label = (
+        "Buffer Positif"
+        if selected_day.closing_rollover > 0
+        else "Defisit"
+        if selected_day.closing_rollover < 0
+        else "Seimbang"
     )
+    roll_out_tone = (
+        "green"
+        if selected_day.closing_rollover > 0
+        else "red"
+        if selected_day.closing_rollover < 0
+        else "neutral"
+    )
+    render_metric_card(
+        "Buffer atau Defisit Penutupan",
+        format_signed_rupiah(selected_day.closing_rollover),
+        "Diteruskan sebagai Rollover Awal hari berikutnya",
+        status_label=roll_out_label,
+        status_tone=roll_out_tone,
+    )
+
+st.info(
+    "**Catatan Rollover:** Rollover positif menunjukkan kapasitas berdasarkan sisa budget hari sebelumnya, "
+    "bukan rekomendasi untuk menghabiskan seluruh nominal tersebut."
+)
 
 st.plotly_chart(build_daily_spending_trend_chart(daily), width="stretch")
 
@@ -93,14 +159,15 @@ for d in daily:
         {
             "Tanggal": d.target_date.isoformat(),
             "Hari": INDONESIAN_WEEKDAYS[d.target_date.weekday()],
-            "Daily Base": format_rupiah(d.daily_base_budget),
-            "Opening Rollover": format_signed_rupiah(d.opening_rollover),
-            "Available (Sebelum Cap)": format_rupiah(d.available_before_monthly_cap),
-            "Sisa Bulanan Sebelum Hari Ini": format_rupiah(d.monthly_remaining_before_today),
-            "Effective Available": format_rupiah(d.effective_available_today),
-            "Actual Eligible": format_rupiah(d.actual_today) if d.is_elapsed else "Belum Berjalan",
-            "Reward Expense": format_rupiah(d.reward_spending_today),
-            "Closing Rollover": format_signed_rupiah(d.closing_rollover) if d.is_elapsed else "-",
+            "Budget Dasar Harian": format_rupiah(d.daily_base_budget),
+            "Rollover Awal": format_signed_rupiah(d.opening_rollover),
+            "Kapasitas (Sebelum Batas Bulanan)": format_rupiah(d.available_before_monthly_cap),
+            "Sisa Budget Bulanan Sebelum Hari Ini": format_rupiah(d.monthly_remaining_before_today),
+            "Kapasitas Efektif Hari Ini": format_rupiah(d.effective_available_today),
+            "Pengeluaran Budget Utama": format_rupiah(d.actual_today) if d.is_elapsed else "Belum Berjalan",
+            "Pengeluaran Reward": format_rupiah(d.reward_spending_today) if d.is_elapsed else "Belum Berjalan",
+            "Total Arus Kas Keluar": format_rupiah(d.total_cash_outflow_today) if d.is_elapsed else "Belum Berjalan",
+            "Buffer / Defisit Penutupan": format_signed_rupiah(d.closing_rollover) if d.is_elapsed else "-",
             "Guardrail": "Ya (Dibatasi Bulanan)" if d.is_monthly_cap_applied else "Tidak",
             "Status": d.status_label,
         }

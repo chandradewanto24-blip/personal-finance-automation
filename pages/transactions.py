@@ -52,14 +52,17 @@ for tx in all_txs:
 active_filtered = [tx for tx in filtered_txs if tx.deleted_at is None]
 eligible_total = sum(tx.amount for tx in active_filtered if not tx.is_reward)
 reward_total = sum(tx.amount for tx in active_filtered if tx.is_reward)
+total_outflow_filtered = eligible_total + reward_total
 
-m1, m2, m3 = st.columns(3)
+m1, m2, m3, m4 = st.columns(4)
 with m1:
     render_metric_card("Jumlah Transaksi Aktif", str(len(active_filtered)), "Sesuai filter saat ini")
 with m2:
-    render_metric_card("Total Eligible Expense", format_rupiah(eligible_total), "Masuk perhitungan budget & KPI")
+    render_metric_card("Pengeluaran Budget Utama", format_rupiah(eligible_total), "Masuk perhitungan budget & KPI")
 with m3:
-    render_metric_card("Total Reward Expense", format_rupiah(reward_total), "Dipisahkan via is_reward = True")
+    render_metric_card("Pengeluaran Reward", format_rupiah(reward_total), "Dipisahkan via is_reward = True")
+with m4:
+    render_metric_card("Total Arus Kas Keluar", format_rupiah(total_outflow_filtered), "Budget Utama + Pengeluaran Reward")
 
 if not filtered_txs:
     render_empty_state(
@@ -86,6 +89,14 @@ else:
     st.divider()
     st.subheader("Edit atau Hapus Lembut (Soft Delete) Transaksi")
 
+    active_period, _ = service.get_or_default_budget_period(year, month)
+    if active_period.period_closed:
+        st.warning(
+            f"**Periode {format_month_year(year, month)} sudah ditutup dan dikonfirmasi.** "
+            "Edit, hapus lembut (soft delete), dan pemulihan (restore) transaksi ditolak hingga periode "
+            "dibuka kembali melalui halaman **Evaluasi Reward**."
+        )
+
     tx_map = {
         f"#{tx.id} | {format_indonesian_date(tx.transaction_date)} | {format_rupiah(tx.amount)} | {tx.category_name or 'Tanpa Kategori'} — {tx.description[:40]}"
         + (" [TERHAPUS]" if tx.deleted_at else ""): tx
@@ -101,10 +112,13 @@ else:
             "tidak masuk dalam perhitungan budget/rollover."
         )
         if st.button("Pulihkan Transaksi Ini", type="primary"):
-            assert selected_tx.id is not None
-            service.restore_transaction(selected_tx.id)
-            st.success(f"Transaksi #{selected_tx.id} berhasil dipulihkan.")
-            st.rerun()
+            try:
+                assert selected_tx.id is not None
+                service.restore_transaction(selected_tx.id)
+                st.success(f"Transaksi #{selected_tx.id} berhasil dipulihkan.")
+                st.rerun()
+            except ValidationError as exc:
+                st.error(f"Gagal memulihkan transaksi: {exc}")
     else:
         active_categories = service.list_categories(active_only=True)
         active_cat_map = {c.name: int(c.id) for c in active_categories if c.id is not None}
@@ -162,9 +176,12 @@ else:
                     st.error(f"Gagal memperbarui transaksi: {exc}")
 
         if st.button(f"Hapus Lembut (Soft Delete) Transaksi #{selected_tx.id}", type="secondary"):
-            assert selected_tx.id is not None
-            service.soft_delete_transaction(selected_tx.id)
-            st.success(
-                f"Transaksi #{selected_tx.id} telah dihapus lembut dan dikeluarkan dari perhitungan budget."
-            )
-            st.rerun()
+            try:
+                assert selected_tx.id is not None
+                service.soft_delete_transaction(selected_tx.id)
+                st.success(
+                    f"Transaksi #{selected_tx.id} telah dihapus lembut dan dikeluarkan dari perhitungan budget."
+                )
+                st.rerun()
+            except ValidationError as exc:
+                st.error(f"Gagal menghapus transaksi: {exc}")

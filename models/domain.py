@@ -23,6 +23,8 @@ class BudgetPeriod:
     reward_percentage: int = 10
     next_month_buffer_percentage: int = 10
     maximum_reward: int = 100_000
+    period_closed: bool = False
+    closed_at: datetime | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
 
@@ -86,6 +88,7 @@ class DailyBudgetSummary:
     is_adherent: bool | None
     status_label: str
     status_tone: str  # "green" | "yellow" | "red" | "neutral"
+    total_cash_outflow_today: int = 0
 
 
 @dataclass(frozen=True)
@@ -108,6 +111,8 @@ class WeeklyBudgetSummary:
     adherence_percentage: float | None
     status_label: str
     status_tone: str
+    reward_expenses: int = 0
+    total_cash_outflow: int = 0
 
 
 @dataclass(frozen=True)
@@ -163,6 +168,9 @@ class MonthlyBudgetSummary:
     weekly_adherence_status_label: str
     weekly_adherence_status_tone: str
     active_transaction_count: int
+    core_budget_expense: int = 0
+    reward_expense: int = 0
+    total_cash_outflow: int = 0
 
 
 @dataclass(frozen=True)
@@ -231,6 +239,9 @@ class RewardEvaluation:
     incomplete_transaction_count: int
     uncategorized_transaction_count: int
     reward_cap_applied: bool
+    period_closed: bool = False
+    closed_at: datetime | None = None
+    savings_label: str = "Surplus berdasarkan transaksi tercatat"
     lock_reasons: list[str] = field(default_factory=list)
     passed_checks: list[str] = field(default_factory=list)
 
