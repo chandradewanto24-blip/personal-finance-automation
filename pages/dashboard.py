@@ -121,7 +121,9 @@ with c4:
     req_limit_note = (
         f"Batas aman sisa {ms.remaining_days} hari: {format_rupiah(ms.required_daily_spending_limit)}/hari"
         if ms.required_daily_spending_limit is not None
-        else "Periode bulan sudah berakhir"
+        else "Hari terakhir bulan berjalan"
+        if ms.period_status == "current"
+        else "Periode bulan sudah selesai"
     )
     render_metric_card(
         "Remaining Monthly Budget",

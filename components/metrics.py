@@ -35,15 +35,13 @@ def render_page_header(title: str, subtitle: str) -> None:
     """Menampilkan header halaman yang seragam dan rapi."""
     safe_title = html.escape(title)
     safe_subtitle = html.escape(subtitle)
-    st.markdown(
-        f"""
-        <div class="pfa-page-header">
-            <h1 class="pfa-page-title">{safe_title}</h1>
-            <p class="pfa-page-subtitle">{safe_subtitle}</p>
-        </div>
-        """,
-        unsafe_allow_html=True,
+    markup = (
+        '<div class="pfa-page-header">'
+        f'<h1 class="pfa-page-title">{safe_title}</h1>'
+        f'<p class="pfa-page-subtitle">{safe_subtitle}</p>'
+        "</div>"
     )
+    st.markdown(markup, unsafe_allow_html=True)
 
 
 def render_metric_card(
@@ -66,42 +64,36 @@ def render_metric_card(
         f'<div class="pfa-card-subtitle">{html.escape(subtitle)}</div>' if subtitle else ""
     )
 
-    st.markdown(
-        f"""
-        <div class="pfa-card">
-            <div class="pfa-card-label">{safe_title}</div>
-            <div class="pfa-card-value">{safe_value}</div>
-            {badge_block}
-            {subtitle_block}
-        </div>
-        """,
-        unsafe_allow_html=True,
+    markup = (
+        '<div class="pfa-card">'
+        f'<div class="pfa-card-label">{safe_title}</div>'
+        f'<div class="pfa-card-value">{safe_value}</div>'
+        f"{badge_block}"
+        f"{subtitle_block}"
+        "</div>"
     )
+    st.markdown(markup, unsafe_allow_html=True)
 
 
 def render_guardrail_alert(message: str) -> None:
     """Menampilkan kotak peringatan guardrail batas bulanan yang jelas."""
     safe_msg = html.escape(message)
-    st.markdown(
-        f"""
-        <div class="pfa-guardrail">
-            <strong>▲ Perhatian Guardrail Budget:</strong> {safe_msg}
-        </div>
-        """,
-        unsafe_allow_html=True,
+    markup = (
+        '<div class="pfa-guardrail">'
+        f"<strong>▲ Perhatian Guardrail Budget:</strong> {safe_msg}"
+        "</div>"
     )
+    st.markdown(markup, unsafe_allow_html=True)
 
 
 def render_empty_state(title: str, description: str) -> None:
     """Menampilkan tampilan empty state yang informatif saat data belum tersedia."""
     safe_title = html.escape(title)
     safe_desc = html.escape(description)
-    st.markdown(
-        f"""
-        <div class="pfa-empty-state">
-            <div class="pfa-empty-title">{safe_title}</div>
-            <p class="pfa-empty-desc">{safe_desc}</p>
-        </div>
-        """,
-        unsafe_allow_html=True,
+    markup = (
+        '<div class="pfa-empty-state">'
+        f'<div class="pfa-empty-title">{safe_title}</div>'
+        f'<p class="pfa-empty-desc">{safe_desc}</p>'
+        "</div>"
     )
+    st.markdown(markup, unsafe_allow_html=True)

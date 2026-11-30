@@ -51,11 +51,15 @@ with r4:
     req_display = (
         format_rupiah(ms.required_daily_spending_limit)
         if ms.required_daily_spending_limit is not None
+        else "Hari Terakhir"
+        if ms.period_status == "current"
         else "Bulan Selesai"
     )
     req_sub = (
         f"Batas maksimal per hari untuk sisa {ms.remaining_days} hari agar tidak melebihi budget"
         if ms.remaining_days > 0
+        else "Hari terakhir bulan berjalan (tidak ada hari tersisa setelah hari ini)"
+        if ms.period_status == "current"
         else "Seluruh hari pada bulan ini telah selesai"
     )
     render_metric_card(
