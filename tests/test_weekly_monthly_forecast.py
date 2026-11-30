@@ -187,3 +187,89 @@ def test_month_lengths_28_29_30_31_days(year: int, month: int, expected_days: in
     assert len(daily) == expected_days
     assert fc.total_days_in_month == expected_days
     assert fc.projected_end_of_month_spending == 100_000 * expected_days
+
+
+def test_weekly_closing_rollover_is_last_relevant_day_not_sum_regression() -> None:
+    """Regresi Section E: Hari 1 closing Rp30.000 & Hari 2 closing Rp20.000 -> weekly closing Rp20.000 (BUKAN Rp50.000)."""
+    # Juni 2026: 1 Juni adalah Senin, 2 Juni adalah Selasa (dalam satu minggu yang sama)
+    period = make_period(year=2026, month=6, monthly_budget=3_000_000, default_daily_budget=100_000)
+    txs = [
+        make_tx(date(2026, 6, 1), 70_000, tx_id=1),   # closing Hari 1 = +30.000
+        make_tx(date(2026, 6, 2), 110_000, tx_id=2),  # avail 130k - actual 110k -> closing Hari 2 = +20.000
+    ]
+
+    daily = calculate_daily_summaries(period, txs, as_of_date=date(2026, 6, 2))
+    weekly = calculate_weekly_summaries(2026, 6, daily)
+
+    assert daily[0].closing_rollover == 30_000
+    assert daily[1].closing_rollover == 20_000
+
+    w1 = weekly[0]
+    assert w1.completed_days_count == 2
+    assert w1.closing_rollover == 20_000
+    assert w1.closing_rollover != 50_000  # bukan penjumlahan 30.000 + 20.000!
+
+
+def test_weekly_closing_rollover_normal_full_week() -> None:
+    """Regresi Section E: Normal full week (Senin–Minggu) mengambil closing hari Minggu."""
+    # Juni 2026: Minggu 1 penuh adalah 1 Juni (Senin) – 7 Juni (Minggu)
+    period = make_period(year=2026, month=6, monthly_budget=3_000_000, default_daily_budget=100_000)
+    txs = [
+        make_tx(date(2026, 6, 1), 80_000, tx_id=1),   # close +20k
+        make_tx(date(2026, 6, 2), 90_000, tx_id=2),   # close +30k
+        make_tx(date(2026, 6, 3), 100_000, tx_id=3),  # close +30k
+        make_tx(date(2026, 6, 4), 100_000, tx_id=4),  # close +30k
+        make_tx(date(2026, 6, 5), 100_000, tx_id=5),  # close +30k
+        make_tx(date(2026, 6, 6), 100_000, tx_id=6),  # close +30k
+        make_tx(date(2026, 6, 7), 115_000, tx_id=7),  # close +15k (hari Minggu!)
+    ]
+
+    daily = calculate_daily_summaries(period, txs, as_of_date=date(2026, 6, 30))
+    weekly = calculate_weekly_summaries(2026, 6, daily)
+
+    w1 = weekly[0]
+    assert w1.is_partial_week is False
+    assert w1.days_in_week == 7
+    assert w1.closing_rollover == daily[6].closing_rollover == 15_000
+    assert w1.closing_rollover != sum(d.closing_rollover for d in daily[:7])
+
+
+def test_weekly_closing_rollover_partial_weeks_and_cross_month_boundary() -> None:
+    """Regresi Section E: Partial week awal/akhir dan minggu lintas dua bulan tetap terisolasi dan tidak dijumlahkan."""
+    # Oktober 2026: 1 Okt adalah Kamis (partial week awal 1–4 Okt, 4 hari; 28–30 Sep bulan lalu)
+    # 31 Okt adalah Sabtu (partial week akhir 26–31 Okt, 6 hari; 1 Nov bulan depan)
+    period = make_period(year=2026, month=10, monthly_budget=3_100_000, default_daily_budget=100_000)
+    txs = [
+        # Transaksi lintas bulan pada minggu yang sama harus diabaikan!
+        make_tx(date(2026, 9, 30), 250_000, tx_id=100),
+        make_tx(date(2026, 11, 1), 250_000, tx_id=101),
+        # Partial week awal (1–4 Okt): base 400k, total actual 360k -> closing hari ke-4 = +40k
+        make_tx(date(2026, 10, 1), 70_000, tx_id=1),   # close +30k
+        make_tx(date(2026, 10, 2), 90_000, tx_id=2),   # close +40k
+        make_tx(date(2026, 10, 3), 100_000, tx_id=3),  # close +40k
+        make_tx(date(2026, 10, 4), 100_000, tx_id=4),  # close +40k
+        # Hari 5..25 tepat 100k per hari -> rollover tetap +40k
+        *[make_tx(date(2026, 10, d), 100_000, tx_id=d) for d in range(5, 26)],
+        # Partial week akhir (26–31 Okt): 26..30 tepat 100k, 31 Okt belanja 115k -> closing +25k
+        *[make_tx(date(2026, 10, d), 100_000, tx_id=d) for d in range(26, 31)],
+        make_tx(date(2026, 10, 31), 115_000, tx_id=31),
+    ]
+
+    daily = calculate_daily_summaries(period, txs, as_of_date=date(2026, 11, 5))
+    weekly = calculate_weekly_summaries(2026, 10, daily)
+
+    first_week = weekly[0]
+    assert first_week.start_date == date(2026, 10, 1)
+    assert first_week.end_date == date(2026, 10, 4)
+    assert first_week.is_partial_week is True
+    assert first_week.actual_expenses == 360_000
+    assert first_week.closing_rollover == 40_000
+    assert first_week.closing_rollover != 30_000 + 40_000 + 40_000 + 40_000
+
+    last_week = weekly[-1]
+    assert last_week.start_date == date(2026, 10, 26)
+    assert last_week.end_date == date(2026, 10, 31)
+    assert last_week.is_partial_week is True
+    assert last_week.actual_expenses == 615_000
+    assert last_week.closing_rollover == 25_000
+

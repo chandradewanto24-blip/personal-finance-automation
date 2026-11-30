@@ -47,6 +47,8 @@ def make_period(
     reward_percentage: int = 10,
     next_month_buffer_percentage: int = 10,
     maximum_reward: int = 100_000,
+    period_closed: bool = False,
+    closed_at=None,
 ) -> BudgetPeriod:
     """Helper pembuat objek BudgetPeriod untuk unit test deterministik."""
     return BudgetPeriod(
@@ -59,6 +61,8 @@ def make_period(
         reward_percentage=reward_percentage,
         next_month_buffer_percentage=next_month_buffer_percentage,
         maximum_reward=maximum_reward,
+        period_closed=period_closed,
+        closed_at=closed_at,
     )
 
 

@@ -25,14 +25,22 @@ def _run_reward(period, txs, as_of: date):
 
 
 def test_reward_unlocked_when_all_seven_conditions_pass() -> None:
-    """Test #18: Reward terbuka apabila seluruh 7 syarat terpenuhi."""
-    period = make_period(year=2026, month=10, monthly_budget=3_000_000, default_daily_budget=100_000)
-    # 31 hari x Rp80.000 = Rp2.480.000 -> verified savings = Rp520.000, adherence 100%
+    """Test #18: Reward terbuka apabila periode ditutup & seluruh syarat terpenuhi."""
+    period = make_period(
+        year=2026,
+        month=10,
+        monthly_budget=3_000_000,
+        default_daily_budget=100_000,
+        period_closed=True,
+    )
+    # 31 hari x Rp80.000 = Rp2.480.000 -> confirmed savings = Rp520.000, adherence 100%
     txs = [make_tx(date(2026, 10, d), 80_000, tx_id=d) for d in range(1, 32)]
 
     rw = _run_reward(period, txs, as_of=date(2026, 11, 1))
 
     assert rw.is_unlocked is True
+    assert rw.period_closed is True
+    assert rw.savings_label == "Penghematan periode terkonfirmasi"
     assert rw.lock_reasons == []
     assert rw.verified_monthly_savings == 520_000
     assert rw.reward_allowance == 52_000          # 10% x 520k
@@ -43,7 +51,13 @@ def test_reward_unlocked_when_all_seven_conditions_pass() -> None:
 
 def test_reward_locked_when_budget_exceeded() -> None:
     """Test #19: Reward terkunci jika pengeluaran melebihi monthly budget."""
-    period = make_period(year=2026, month=10, monthly_budget=3_000_000, default_daily_budget=100_000)
+    period = make_period(
+        year=2026,
+        month=10,
+        monthly_budget=3_000_000,
+        default_daily_budget=100_000,
+        period_closed=True,
+    )
     txs = [make_tx(date(2026, 10, d), 110_000, tx_id=d) for d in range(1, 32)]  # Rp3.410.000
 
     rw = _run_reward(period, txs, as_of=date(2026, 11, 1))
@@ -51,19 +65,25 @@ def test_reward_locked_when_budget_exceeded() -> None:
     assert rw.is_unlocked is False
     assert rw.reward_allowance == 0
     assert any("Budget terlampaui" in r for r in rw.lock_reasons)
-    assert any("Verified savings belum positif" in r for r in rw.lock_reasons)
+    assert any("belum positif" in r for r in rw.lock_reasons)
 
 
 def test_reward_locked_when_daily_adherence_below_80_percent() -> None:
     """Test #20: Reward terkunci jika daily adherence di bawah 80% meski total di bawah budget."""
-    period = make_period(year=2026, month=10, monthly_budget=3_000_000, default_daily_budget=100_000)
+    period = make_period(
+        year=2026,
+        month=10,
+        monthly_budget=3_000_000,
+        default_daily_budget=100_000,
+        period_closed=True,
+    )
     # Hari 1 overspending sangat besar (Rp2.500.000) -> closing -2.400.000 sehingga
     # hari 2..24 memiliki effective_available negatif (tidak adherent), total tetap < Rp3.000.000!
     txs = [make_tx(date(2026, 10, 1), 2_500_000, tx_id=1)]
 
     rw = _run_reward(period, txs, as_of=date(2026, 11, 1))
 
-    assert rw.verified_monthly_savings == 500_000  # savings positif!
+    assert rw.verified_monthly_savings == 500_000  # surplus positif!
     assert rw.actual_daily_adherence_pct is not None and rw.actual_daily_adherence_pct < 80.0
     assert rw.is_unlocked is False
     assert rw.reward_allowance == 0
@@ -79,12 +99,19 @@ def test_reward_locked_when_month_not_completed() -> None:
 
     assert rw.is_unlocked is False
     assert rw.reward_allowance == 0
+    assert rw.savings_label == "Surplus berdasarkan transaksi tercatat"
     assert any("Bulan belum berakhir" in r for r in rw.lock_reasons)
 
 
 def test_reward_locked_when_incomplete_transaction_exists() -> None:
     """Test #22: Reward terkunci jika terdapat transaksi dengan is_complete=False."""
-    period = make_period(year=2026, month=10, monthly_budget=3_000_000, default_daily_budget=100_000)
+    period = make_period(
+        year=2026,
+        month=10,
+        monthly_budget=3_000_000,
+        default_daily_budget=100_000,
+        period_closed=True,
+    )
     txs = [
         make_tx(date(2026, 10, 1), 80_000, is_complete=True, tx_id=1),
         make_tx(date(2026, 10, 2), 60_000, is_complete=False, tx_id=2),
@@ -99,7 +126,13 @@ def test_reward_locked_when_incomplete_transaction_exists() -> None:
 
 def test_reward_locked_when_uncategorized_transaction_exists() -> None:
     """Test #23: Reward terkunci jika terdapat transaksi tanpa kategori (category_id=None)."""
-    period = make_period(year=2026, month=10, monthly_budget=3_000_000, default_daily_budget=100_000)
+    period = make_period(
+        year=2026,
+        month=10,
+        monthly_budget=3_000_000,
+        default_daily_budget=100_000,
+        period_closed=True,
+    )
     txs = [
         make_tx(date(2026, 10, 1), 80_000, category_id=1, tx_id=1),
         make_tx(date(2026, 10, 2), 50_000, category_id=None, category_name=None, tx_id=2),
@@ -113,8 +146,14 @@ def test_reward_locked_when_uncategorized_transaction_exists() -> None:
 
 
 def test_reward_locked_when_period_has_no_transactions_integrity_gate() -> None:
-    """Syarat integritas #7: Periode kosong tanpa transaksi tidak boleh membuka reward."""
-    period = make_period(year=2026, month=10, monthly_budget=3_000_000, default_daily_budget=100_000)
+    """Syarat integritas: Periode kosong tanpa transaksi tidak boleh membuka reward."""
+    period = make_period(
+        year=2026,
+        month=10,
+        monthly_budget=3_000_000,
+        default_daily_budget=100_000,
+        period_closed=True,
+    )
     rw = _run_reward(period, [], as_of=date(2026, 11, 1))
 
     assert rw.is_unlocked is False
@@ -132,8 +171,9 @@ def test_reward_cap_rp100000_applied_and_excess_goes_to_savings() -> None:
         reward_percentage=10,
         next_month_buffer_percentage=10,
         maximum_reward=100_000,
+        period_closed=True,
     )
-    # Total belanja Rp1.000.000 -> verified savings = Rp2.000.000
+    # Total belanja Rp1.000.000 -> confirmed savings = Rp2.000.000
     # 10% = Rp200.000 -> dibatasi cap Rp100.000!
     txs = [make_tx(date(2026, 10, d), 50_000, tx_id=d) for d in range(1, 21)]
 
@@ -159,6 +199,7 @@ def test_reward_percentage_is_configurable() -> None:
         reward_percentage=15,
         next_month_buffer_percentage=15,
         maximum_reward=250_000,
+        period_closed=True,
     )
     txs = [make_tx(date(2026, 10, d), 50_000, tx_id=d) for d in range(1, 21)]  # total 1.000.000
 
@@ -171,6 +212,39 @@ def test_reward_percentage_is_configurable() -> None:
     assert rw.next_month_buffer == 300_000
     assert rw.savings_allocation == 1_450_000
     assert rw.savings_allocation + rw.reward_allowance + rw.next_month_buffer == 2_000_000
+
+
+def test_reward_rounding_333333_at_10_percent_is_exact_33333_not_33300() -> None:
+    """Regresi Section F: Rp333.333 dengan reward 10% -> Rp33.333 (BUKAN Rp33.300)."""
+    savings, reward, buffer, cap_applied = compute_savings_allocation_split(
+        333_333,
+        savings_percentage=80,
+        reward_percentage=10,
+        next_month_buffer_percentage=10,
+        maximum_reward=100_000,
+    )
+    assert reward == 33_333
+    assert reward != 33_300
+    assert buffer == 33_333
+    assert savings == 266_667  # menyerap +Rp1 sisa pembulatan
+    assert cap_applied is False
+    assert savings + reward + buffer == 333_333
+
+
+@pytest.mark.parametrize("tiny_amount", [0, 1, 2, 5, 9, 10, 11, 99])
+def test_reward_allocation_very_small_and_zero_amounts(tiny_amount: int) -> None:
+    """Regresi Section F: nominal nol dan sangat kecil bebas float & tanpa rupiah hilang/tercipta."""
+    savings, reward, buffer, cap_applied = compute_savings_allocation_split(
+        tiny_amount,
+        savings_percentage=80,
+        reward_percentage=10,
+        next_month_buffer_percentage=10,
+        maximum_reward=100_000,
+    )
+    assert isinstance(savings, int) and isinstance(reward, int) and isinstance(buffer, int)
+    assert cap_applied is False
+    assert savings >= 0 and reward >= 0 and buffer >= 0
+    assert savings + reward + buffer == tiny_amount
 
 
 @pytest.mark.parametrize(
@@ -208,7 +282,7 @@ def test_integer_rupiah_rounding_and_allocation_sum_equals_verified_savings(
     assert reward >= 0
     assert buffer >= 0
     assert reward <= cap
-    # Invarian kritis: jumlah alokasi harus tepat sama dengan verified savings (residual ke savings)
+    # Invarian kritis: jumlah alokasi harus tepat sama dengan confirmed savings (residual ke savings)
     assert savings + reward + buffer == verified_savings
     # Pastikan residual pembulatan minimal tidak mengurangi savings di bawah floor persentasenya
     assert savings >= (verified_savings * sav_pct) // 100
@@ -216,7 +290,13 @@ def test_integer_rupiah_rounding_and_allocation_sum_equals_verified_savings(
 
 def test_unused_reward_is_never_counted_as_actual_expense() -> None:
     """Reward allowance yang terbuka tetapi belum dipakai tidak pernah menambah actual expense."""
-    period = make_period(year=2026, month=10, monthly_budget=3_000_000, default_daily_budget=100_000)
+    period = make_period(
+        year=2026,
+        month=10,
+        monthly_budget=3_000_000,
+        default_daily_budget=100_000,
+        period_closed=True,
+    )
     txs = [make_tx(date(2026, 10, d), 80_000, tx_id=d) for d in range(1, 32)]  # total 2.480.000
     as_of = date(2026, 11, 1)
 
@@ -230,3 +310,4 @@ def test_unused_reward_is_never_counted_as_actual_expense() -> None:
     assert rw.reward_allowance == 52_000
     assert monthly.expenses_to_date == 2_480_000  # tidak ditambah 52.000!
     assert monthly.reward_expenses_to_date == 0
+    assert monthly.total_cash_outflow == 2_480_000
