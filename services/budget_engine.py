@@ -703,19 +703,19 @@ def build_kpi_report(
     elif monthly.accumulated_rollover == 0:
         roll_label, roll_tone = "Seimbang", "neutral"
     else:
-        roll_label, roll_tone = "Defisit Akumulasi", "red"
+        roll_label, roll_tone = "Defisit Penutupan", "red"
 
     kpi_rollover = KpiMetric(
         key="closing_rollover",
-        label="Closing Rollover",
+        label="Saldo Rollover Penutupan",
         raw_value=monthly.accumulated_rollover,
         formatted_value=format_signed_rupiah(monthly.accumulated_rollover),
         status_label=roll_label,
         status_tone=roll_tone,
         explanation=(
-            "Akumulasi buffer (+) atau defisit (-) harian yang diteruskan ke hari berikutnya."
+            "Saldo rollover penutupan (buffer + atau defisit -) pada hari berjalan terakhir yang diteruskan ke hari berikutnya (bukan penjumlahan rollover harian)."
         ),
-        formula="available_before_monthly_cap - actual_today",
+        formula="closing_rollover hari berjalan terakhir (= available_before_monthly_cap - actual_today)",
     )
 
     return KpiReport(

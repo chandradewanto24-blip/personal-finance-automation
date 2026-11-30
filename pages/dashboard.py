@@ -58,7 +58,7 @@ if focus is not None and focus.is_monthly_cap_applied and focus.guardrail_messag
     render_guardrail_alert(focus.guardrail_message)
 
 # ------------------------------------------------------------------
-# BARIS 1: Fokus Harian (1. Available hari ini, 2. Actual hari ini, 3. Closing rollover)
+# BARIS 1: Fokus Harian — 6 Elemen Rollover UX Terpisah
 # ------------------------------------------------------------------
 day_context_label = (
     f"Hari Ini ({format_indonesian_date(focus.target_date)})"
@@ -69,45 +69,110 @@ day_context_label = (
 )
 st.subheader(f"Ringkasan Harian — {day_context_label}")
 
-col1, col2, col3 = st.columns(3)
 if focus is not None:
-    with col1:
+    d_r1_c1, d_r1_c2, d_r1_c3 = st.columns(3)
+    with d_r1_c1:
+        render_metric_card(
+            "Budget Dasar Harian",
+            format_rupiah(focus.daily_base_budget),
+            "Alokasi standar harian sebelum penyesuaian rollover",
+        )
+    with d_r1_c2:
+        open_label = (
+            "Buffer Positif"
+            if focus.opening_rollover > 0
+            else "Defisit Bawaan"
+            if focus.opening_rollover < 0
+            else "Netral"
+        )
+        open_tone = (
+            "green"
+            if focus.opening_rollover > 0
+            else "red"
+            if focus.opening_rollover < 0
+            else "neutral"
+        )
+        render_metric_card(
+            "Rollover Awal",
+            format_signed_rupiah(focus.opening_rollover),
+            "Saldo rollover penutupan yang dibawa dari hari sebelumnya",
+            status_label=open_label,
+            status_tone=open_tone,
+        )
+    with d_r1_c3:
         avail_subtitle = (
-            f"Base {format_rupiah(focus.daily_base_budget)} "
-            f"+ Opening Rollover {format_signed_rupiah(focus.opening_rollover)}"
+            f"Budget Dasar {format_rupiah(focus.daily_base_budget)} "
+            f"+ Rollover Awal {format_signed_rupiah(focus.opening_rollover)}"
         )
         if focus.is_monthly_cap_applied:
-            avail_subtitle += f" (dibatasi sisa bulanan dari {format_rupiah(focus.available_before_monthly_cap)})"
+            avail_subtitle += (
+                f" (dibatasi sisa bulanan dari {format_rupiah(focus.available_before_monthly_cap)})"
+            )
         render_metric_card(
-            "Available Budget Hari Ini",
+            "Kapasitas Efektif Hari Ini",
             format_rupiah(focus.effective_available_today),
             avail_subtitle,
             status_label="Guardrail Aktif" if focus.is_monthly_cap_applied else "Tersedia",
-            status_tone="yellow" if focus.is_monthly_cap_applied else "green" if focus.effective_available_today >= 0 else "red",
+            status_tone=(
+                "yellow"
+                if focus.is_monthly_cap_applied
+                else "green"
+                if focus.effective_available_today >= 0
+                else "red"
+            ),
         )
-    with col2:
+
+    d_r2_c1, d_r2_c2, d_r2_c3 = st.columns(3)
+    with d_r2_c1:
+        rem_tone = "red" if ms.remaining_budget < 0 else "green"
+        rem_label = "Budget Terlampaui" if ms.remaining_budget < 0 else "Sisa Tersedia"
+        render_metric_card(
+            "Sisa Budget Bulanan",
+            format_rupiah(ms.remaining_budget),
+            f"Dari monthly budget {format_rupiah(ms.monthly_budget)} (sebelum hari ini: {format_rupiah(focus.monthly_remaining_before_today)})",
+            status_label=rem_label,
+            status_tone=rem_tone,
+        )
+    with d_r2_c2:
         actual_sub = (
-            f"Reward expense hari ini: {format_rupiah(focus.reward_spending_today)} (dipisah)"
+            f"Reward hari ini: {format_rupiah(focus.reward_spending_today)} | Total kas keluar: {format_rupiah(focus.total_cash_outflow_today)}"
             if focus.reward_spending_today > 0
-            else "Total eligible expense pada tanggal fokus"
+            else "Pengeluaran budget utama (core expense) pada tanggal fokus"
         )
         render_metric_card(
-            "Actual Spending Hari Ini",
+            "Pengeluaran Hari Ini",
             format_rupiah(focus.actual_today),
             actual_sub,
             status_label=focus.status_label,
             status_tone=focus.status_tone,
         )
-    with col3:
-        roll_type = "Buffer Positif" if focus.closing_rollover > 0 else "Defisit" if focus.closing_rollover < 0 else "Seimbang"
-        roll_tone = "green" if focus.closing_rollover > 0 else "red" if focus.closing_rollover < 0 else "neutral"
+    with d_r2_c3:
+        roll_type = (
+            "Buffer Positif"
+            if focus.closing_rollover > 0
+            else "Defisit"
+            if focus.closing_rollover < 0
+            else "Seimbang"
+        )
+        roll_tone = (
+            "green"
+            if focus.closing_rollover > 0
+            else "red"
+            if focus.closing_rollover < 0
+            else "neutral"
+        )
         render_metric_card(
-            "Closing Buffer / Deficit",
+            "Buffer atau Defisit Penutupan",
             format_signed_rupiah(focus.closing_rollover),
-            "Diteruskan sebagai opening rollover hari berikutnya",
+            "Diteruskan sebagai Rollover Awal hari berikutnya",
             status_label=roll_type,
             status_tone=roll_tone,
         )
+
+    st.info(
+        "**Catatan Rollover:** Rollover positif menunjukkan kapasitas berdasarkan sisa budget hari sebelumnya, "
+        "bukan rekomendasi untuk menghabiskan seluruh nominal tersebut."
+    )
 
 # ------------------------------------------------------------------
 # BARIS ARUS KAS KELUAR BULANAN: Pengeluaran Budget Utama, Pengeluaran Reward, Total Arus Kas Keluar
