@@ -16,18 +16,22 @@ from utils.formatting import format_rupiah
 def build_daily_spending_trend_chart(
     daily_summaries: list[DailyBudgetSummary],
 ) -> go.Figure:
-    """Grafik tren pengeluaran harian versus daily base budget, effective available, dan closing rollover."""
+    """Grafik arus kas keluar harian (Budget Utama + Reward) vs Kapasitas Efektif Budget Utama."""
     rows = []
     for d in daily_summaries:
         rows.append(
             {
                 "tanggal": d.target_date.strftime("%d/%m"),
-                "actual": d.actual_today if d.is_elapsed else None,
+                "core_actual": d.actual_today if d.is_elapsed else None,
+                "reward_actual": d.reward_spending_today if d.is_elapsed else None,
                 "daily_base": d.daily_base_budget,
                 "effective_available": d.effective_available_today,
-                "closing_rollover": d.closing_rollover if d.is_elapsed else None,
                 "status": d.status_label,
-                "actual_fmt": format_rupiah(d.actual_today) if d.is_elapsed else "Belum berjalan",
+                "core_fmt": format_rupiah(d.actual_today) if d.is_elapsed else "Belum berjalan",
+                "reward_fmt": format_rupiah(d.reward_spending_today) if d.is_elapsed else "Belum berjalan",
+                "outflow_fmt": (
+                    format_rupiah(d.total_cash_outflow_today) if d.is_elapsed else "Belum berjalan"
+                ),
                 "avail_fmt": format_rupiah(d.effective_available_today),
                 "roll_fmt": format_rupiah(d.closing_rollover) if d.is_elapsed else "Belum berjalan",
             }
@@ -36,52 +40,66 @@ def build_daily_spending_trend_chart(
     df = pd.DataFrame(rows)
     fig = go.Figure()
 
-    # Batang pengeluaran aktual harian
+    # Batang bertumpuk: Pengeluaran Budget Utama (Core) + Pengeluaran Reward = Total Arus Kas Keluar
     fig.add_trace(
         go.Bar(
             x=df["tanggal"],
-            y=df["actual"],
-            name="Pengeluaran Aktual Harian",
+            y=df["core_actual"],
+            name="Pengeluaran Budget Utama (Core)",
             marker_color="#1B6B52",
             opacity=0.88,
-            customdata=df[["actual_fmt", "avail_fmt", "roll_fmt", "status"]],
+            customdata=df[["core_fmt", "reward_fmt", "outflow_fmt", "avail_fmt", "roll_fmt", "status"]],
             hovertemplate=(
                 "<b>Tanggal %{x}</b><br>"
-                "Aktual: %{customdata[0]}<br>"
-                "Available Efektif: %{customdata[1]}<br>"
-                "Closing Rollover: %{customdata[2]}<br>"
-                "Status: %{customdata[3]}<extra></extra>"
+                "Pengeluaran Budget Utama: %{customdata[0]}<br>"
+                "Pengeluaran Reward: %{customdata[1]}<br>"
+                "Total Arus Kas Keluar: %{customdata[2]}<br>"
+                "Kapasitas Efektif (Core): %{customdata[3]}<br>"
+                "Rollover Penutupan: %{customdata[4]}<br>"
+                "Status Core Budget: %{customdata[5]}<extra></extra>"
             ),
         )
     )
 
-    # Garis Effective Available Budget
+    fig.add_trace(
+        go.Bar(
+            x=df["tanggal"],
+            y=df["reward_actual"],
+            name="Pengeluaran Reward (Terpisah dari Core)",
+            marker_color="#D97706",
+            opacity=0.90,
+            hovertemplate="Tanggal %{x}<br>Pengeluaran Reward: Rp%{y:,.0f}<extra></extra>",
+        )
+    )
+
+    # Garis Kapasitas Efektif Hari Ini (berlaku untuk Core Budget)
     fig.add_trace(
         go.Scatter(
             x=df["tanggal"],
             y=df["effective_available"],
-            name="Effective Available Budget",
+            name="Kapasitas Efektif Hari Ini (Core)",
             mode="lines+markers",
             line={"color": "#0284C7", "width": 2.5},
             marker={"size": 5},
-            hovertemplate="Tanggal %{x}<br>Available Efektif: Rp%{y:,.0f}<extra></extra>",
+            hovertemplate="Tanggal %{x}<br>Kapasitas Efektif: Rp%{y:,.0f}<extra></extra>",
         )
     )
 
-    # Garis Daily Base Budget
+    # Garis Budget Dasar Harian
     fig.add_trace(
         go.Scatter(
             x=df["tanggal"],
             y=df["daily_base"],
-            name="Daily Base Budget",
+            name="Budget Dasar Harian",
             mode="lines",
             line={"color": "#64748B", "width": 1.8, "dash": "dash"},
-            hovertemplate="Tanggal %{x}<br>Daily Base: Rp%{y:,.0f}<extra></extra>",
+            hovertemplate="Tanggal %{x}<br>Budget Dasar Harian: Rp%{y:,.0f}<extra></extra>",
         )
     )
 
     fig.update_layout(
-        title="Tren Pengeluaran Harian vs Available Budget",
+        title="Tren Arus Kas Keluar Harian (Budget Utama + Reward) vs Kapasitas Budget Utama",
+        barmode="stack",
         xaxis_title="Tanggal (Hari/Bulan)",
         yaxis_title="Nominal (Rupiah)",
         yaxis={"tickprefix": "Rp", "separatethousands": True, "gridcolor": "#E2E8F0"},
@@ -89,8 +107,8 @@ def build_daily_spending_trend_chart(
         legend={"orientation": "h", "yanchor": "bottom", "y": 1.02, "xanchor": "left", "x": 0},
         plot_bgcolor="#FFFFFF",
         paper_bgcolor="#FFFFFF",
-        margin={"l": 16, "r": 16, "t": 60, "b": 40},
-        height=390,
+        margin={"l": 16, "r": 16, "t": 65, "b": 40},
+        height=400,
         hovermode="x unified",
     )
     return fig
@@ -99,11 +117,12 @@ def build_daily_spending_trend_chart(
 def build_weekly_plan_vs_actual_chart(
     weekly_summaries: list[WeeklyBudgetSummary],
 ) -> go.Figure:
-    """Grafik perbandingan rencana budget mingguan (planned base & total available) vs aktual."""
+    """Grafik perbandingan mingguan: Planned Base, Total Available, Pengeluaran Budget Utama, dan Total Arus Kas Keluar."""
     labels = []
     planned = []
     available = []
-    actual = []
+    core_actual = []
+    total_outflow = []
     hover_notes = []
 
     for w in weekly_summaries:
@@ -113,9 +132,12 @@ def build_weekly_plan_vs_actual_chart(
         )
         planned.append(w.planned_base_budget)
         available.append(w.total_available)
-        actual.append(w.actual_expenses)
+        core_actual.append(w.actual_expenses)
+        total_outflow.append(w.total_cash_outflow)
         hover_notes.append(
-            f"Status: {w.status_label} | Varians: {format_rupiah(w.variance)}"
+            f"Reward: {format_rupiah(w.reward_expenses)} | "
+            f"Total Kas Keluar: {format_rupiah(w.total_cash_outflow)} | "
+            f"Saldo Rollover Akhir Minggu: {format_rupiah(w.closing_rollover)}"
         )
 
     fig = go.Figure()
@@ -123,33 +145,42 @@ def build_weekly_plan_vs_actual_chart(
         go.Bar(
             x=labels,
             y=planned,
-            name="Planned Base Budget",
+            name="Budget Dasar Mingguan",
             marker_color="#94A3B8",
-            hovertemplate="%{x}<br>Planned Base: Rp%{y:,.0f}<extra></extra>",
+            hovertemplate="%{x}<br>Budget Dasar Mingguan: Rp%{y:,.0f}<extra></extra>",
         )
     )
     fig.add_trace(
         go.Bar(
             x=labels,
             y=available,
-            name="Total Available (Termasuk Rollover)",
+            name="Total Kapasitas (Termasuk Rollover)",
             marker_color="#0284C7",
-            hovertemplate="%{x}<br>Total Available: Rp%{y:,.0f}<extra></extra>",
+            hovertemplate="%{x}<br>Total Kapasitas: Rp%{y:,.0f}<extra></extra>",
         )
     )
     fig.add_trace(
         go.Bar(
             x=labels,
-            y=actual,
-            name="Aktual Pengeluaran",
+            y=core_actual,
+            name="Pengeluaran Budget Utama (Core)",
             marker_color="#1B6B52",
             customdata=hover_notes,
-            hovertemplate="%{x}<br>Aktual: Rp%{y:,.0f}<br>%{customdata}<extra></extra>",
+            hovertemplate="%{x}<br>Pengeluaran Budget Utama: Rp%{y:,.0f}<br>%{customdata}<extra></extra>",
+        )
+    )
+    fig.add_trace(
+        go.Bar(
+            x=labels,
+            y=total_outflow,
+            name="Total Arus Kas Keluar (Core + Reward)",
+            marker_color="#D97706",
+            hovertemplate="%{x}<br>Total Arus Kas Keluar: Rp%{y:,.0f}<extra></extra>",
         )
     )
 
     fig.update_layout(
-        title="Perbandingan Mingguan: Rencana vs Available vs Aktual (Senin–Minggu)",
+        title="Perbandingan Mingguan (Senin–Minggu): Rencana vs Core Expense vs Total Arus Kas Keluar",
         barmode="group",
         xaxis_title="Minggu Kalender",
         yaxis_title="Nominal (Rupiah)",
@@ -157,8 +188,8 @@ def build_weekly_plan_vs_actual_chart(
         legend={"orientation": "h", "yanchor": "bottom", "y": 1.02, "xanchor": "left", "x": 0},
         plot_bgcolor="#FFFFFF",
         paper_bgcolor="#FFFFFF",
-        margin={"l": 16, "r": 16, "t": 60, "b": 40},
-        height=380,
+        margin={"l": 16, "r": 16, "t": 65, "b": 40},
+        height=390,
     )
     return fig
 
@@ -166,7 +197,7 @@ def build_weekly_plan_vs_actual_chart(
 def build_category_breakdown_chart(
     breakdown: list[CategoryBreakdownItem],
 ) -> go.Figure:
-    """Grafik batang horizontal distribusi pengeluaran bulanan per kategori."""
+    """Grafik batang horizontal distribusi Pengeluaran Budget Utama (Core Expense) per kategori."""
     ordered = list(reversed(breakdown))
     names = [item.category_name for item in ordered]
     amounts = [item.total_amount for item in ordered]
@@ -183,14 +214,14 @@ def build_category_breakdown_chart(
             marker_color="#1B6B52",
             text=texts,
             textposition="outside",
-            hovertemplate="<b>%{y}</b><br>Total: Rp%{x:,.0f}<extra></extra>",
+            hovertemplate="<b>%{y}</b><br>Pengeluaran Budget Utama: Rp%{x:,.0f}<extra></extra>",
         )
     )
 
     max_val = max(amounts) if amounts else 0
     fig.update_layout(
-        title="Distribusi Pengeluaran Bulanan per Kategori",
-        xaxis_title="Total Pengeluaran (Rupiah)",
+        title="Distribusi Pengeluaran Budget Utama (Core Expense) per Kategori",
+        xaxis_title="Total Pengeluaran Budget Utama (Rupiah)",
         yaxis_title="",
         xaxis={
             "tickprefix": "Rp",

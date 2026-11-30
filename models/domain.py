@@ -88,6 +88,7 @@ class DailyBudgetSummary:
     is_adherent: bool | None
     status_label: str
     status_tone: str  # "green" | "yellow" | "red" | "neutral"
+    total_cash_outflow_today: int = 0
 
 
 @dataclass(frozen=True)
@@ -110,6 +111,8 @@ class WeeklyBudgetSummary:
     adherence_percentage: float | None
     status_label: str
     status_tone: str
+    reward_expenses: int = 0
+    total_cash_outflow: int = 0
 
 
 @dataclass(frozen=True)
@@ -165,6 +168,9 @@ class MonthlyBudgetSummary:
     weekly_adherence_status_label: str
     weekly_adherence_status_tone: str
     active_transaction_count: int
+    core_budget_expense: int = 0
+    reward_expense: int = 0
+    total_cash_outflow: int = 0
 
 
 @dataclass(frozen=True)

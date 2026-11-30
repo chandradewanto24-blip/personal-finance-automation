@@ -52,14 +52,17 @@ for tx in all_txs:
 active_filtered = [tx for tx in filtered_txs if tx.deleted_at is None]
 eligible_total = sum(tx.amount for tx in active_filtered if not tx.is_reward)
 reward_total = sum(tx.amount for tx in active_filtered if tx.is_reward)
+total_outflow_filtered = eligible_total + reward_total
 
-m1, m2, m3 = st.columns(3)
+m1, m2, m3, m4 = st.columns(4)
 with m1:
     render_metric_card("Jumlah Transaksi Aktif", str(len(active_filtered)), "Sesuai filter saat ini")
 with m2:
-    render_metric_card("Total Eligible Expense", format_rupiah(eligible_total), "Masuk perhitungan budget & KPI")
+    render_metric_card("Pengeluaran Budget Utama", format_rupiah(eligible_total), "Masuk perhitungan budget & KPI")
 with m3:
-    render_metric_card("Total Reward Expense", format_rupiah(reward_total), "Dipisahkan via is_reward = True")
+    render_metric_card("Pengeluaran Reward", format_rupiah(reward_total), "Dipisahkan via is_reward = True")
+with m4:
+    render_metric_card("Total Arus Kas Keluar", format_rupiah(total_outflow_filtered), "Budget Utama + Pengeluaran Reward")
 
 if not filtered_txs:
     render_empty_state(
