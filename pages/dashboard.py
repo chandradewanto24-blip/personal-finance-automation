@@ -1,0 +1,271 @@
+"""Halaman Dashboard Utama — Menampilkan 10 metrik inti + 3 visualisasi utama."""
+
+from __future__ import annotations
+
+import pandas as pd
+import streamlit as st
+
+from components.charts import (
+    build_category_breakdown_chart,
+    build_daily_spending_trend_chart,
+    build_weekly_plan_vs_actual_chart,
+)
+from components.metrics import (
+    render_empty_state,
+    render_guardrail_alert,
+    render_metric_card,
+    render_page_header,
+)
+from components.sidebar import get_active_context
+from utils.formatting import (
+    format_indonesian_date,
+    format_month_year,
+    format_pacing_index,
+    format_percentage,
+    format_rupiah,
+    format_signed_rupiah,
+)
+
+service, year, month, ref_date = get_active_context()
+period_obj, is_saved_period = service.get_or_default_budget_period(year, month)
+snapshot = service.get_dashboard_snapshot(year, month, as_of_date=ref_date)
+
+ms = snapshot.monthly_summary
+fc = snapshot.forecast
+rw = snapshot.reward_evaluation
+focus = snapshot.focus_day
+
+period_status_text = {
+    "past": "Bulan Selesai",
+    "current": "Bulan Berjalan",
+    "future": "Bulan Masa Depan",
+}.get(ms.period_status, "Aktif")
+
+render_page_header(
+    f"Dashboard Kontrol Budget — {format_month_year(year, month)}",
+    f"Status periode: {period_status_text} | Tanggal referensi: {format_indonesian_date(ref_date, include_weekday=True)}",
+)
+
+if not is_saved_period:
+    st.info(
+        f"Periode **{format_month_year(year, month)}** belum memiliki pengaturan budget tersimpan. "
+        f"Saat ini menampilkan simulasi default ({format_rupiah(period_obj.monthly_budget)}/bulan, "
+        f"{format_rupiah(period_obj.default_daily_budget)}/hari). Buka menu **Pengaturan Budget** untuk menyimpan target khusus."
+    )
+
+# Tampilkan guardrail jika effective available budget dibatasi oleh sisa budget bulanan
+if focus is not None and focus.is_monthly_cap_applied and focus.guardrail_message:
+    render_guardrail_alert(focus.guardrail_message)
+
+# ------------------------------------------------------------------
+# BARIS 1: Fokus Harian (1. Available hari ini, 2. Actual hari ini, 3. Closing rollover)
+# ------------------------------------------------------------------
+day_context_label = (
+    f"Hari Ini ({format_indonesian_date(focus.target_date)})"
+    if focus and ms.period_status == "current"
+    else f"Hari Referensi ({format_indonesian_date(focus.target_date)})"
+    if focus
+    else "Hari Fokus"
+)
+st.subheader(f"Ringkasan Harian — {day_context_label}")
+
+col1, col2, col3 = st.columns(3)
+if focus is not None:
+    with col1:
+        avail_subtitle = (
+            f"Base {format_rupiah(focus.daily_base_budget)} "
+            f"+ Opening Rollover {format_signed_rupiah(focus.opening_rollover)}"
+        )
+        if focus.is_monthly_cap_applied:
+            avail_subtitle += f" (dibatasi sisa bulanan dari {format_rupiah(focus.available_before_monthly_cap)})"
+        render_metric_card(
+            "Available Budget Hari Ini",
+            format_rupiah(focus.effective_available_today),
+            avail_subtitle,
+            status_label="Guardrail Aktif" if focus.is_monthly_cap_applied else "Tersedia",
+            status_tone="yellow" if focus.is_monthly_cap_applied else "green" if focus.effective_available_today >= 0 else "red",
+        )
+    with col2:
+        actual_sub = (
+            f"Reward expense hari ini: {format_rupiah(focus.reward_spending_today)} (dipisah)"
+            if focus.reward_spending_today > 0
+            else "Total eligible expense pada tanggal fokus"
+        )
+        render_metric_card(
+            "Actual Spending Hari Ini",
+            format_rupiah(focus.actual_today),
+            actual_sub,
+            status_label=focus.status_label,
+            status_tone=focus.status_tone,
+        )
+    with col3:
+        roll_type = "Buffer Positif" if focus.closing_rollover > 0 else "Defisit" if focus.closing_rollover < 0 else "Seimbang"
+        roll_tone = "green" if focus.closing_rollover > 0 else "red" if focus.closing_rollover < 0 else "neutral"
+        render_metric_card(
+            "Closing Buffer / Deficit",
+            format_signed_rupiah(focus.closing_rollover),
+            "Diteruskan sebagai opening rollover hari berikutnya",
+            status_label=roll_type,
+            status_tone=roll_tone,
+        )
+
+# ------------------------------------------------------------------
+# BARIS 2: Bulanan & Pacing (4. Remaining monthly, 5. Budget utilization, 6. Pacing status, 9. Daily adherence)
+# ------------------------------------------------------------------
+st.subheader("Kesehatan Budget Bulanan & KPI")
+c4, c5, c6, c7 = st.columns(4)
+
+with c4:
+    rem_tone = "red" if ms.remaining_budget < 0 else "green"
+    rem_label = "Budget Terlampaui" if ms.remaining_budget < 0 else "Sisa Tersedia"
+    req_limit_note = (
+        f"Batas aman sisa {ms.remaining_days} hari: {format_rupiah(ms.required_daily_spending_limit)}/hari"
+        if ms.required_daily_spending_limit is not None
+        else "Hari terakhir bulan berjalan"
+        if ms.period_status == "current"
+        else "Periode bulan sudah selesai"
+    )
+    render_metric_card(
+        "Remaining Monthly Budget",
+        format_rupiah(ms.remaining_budget),
+        f"Dari {format_rupiah(ms.monthly_budget)} | {req_limit_note}",
+        status_label=rem_label,
+        status_tone=rem_tone,
+    )
+
+with c5:
+    render_metric_card(
+        "Budget Utilization",
+        format_percentage(ms.budget_utilization_pct),
+        f"Terpakai {format_rupiah(ms.expenses_to_date)} | Waktu berjalan {format_percentage(ms.time_elapsed_pct)}",
+        status_label=snapshot.kpi_report.budget_utilization.status_label,
+        status_tone=snapshot.kpi_report.budget_utilization.status_tone,
+    )
+
+with c6:
+    render_metric_card(
+        "Pacing Status",
+        format_pacing_index(ms.pacing_index, empty_label="Belum Dimulai"),
+        "Rasio serapan budget terhadap porsi waktu berjalan",
+        status_label=ms.pacing_status_label,
+        status_tone=ms.pacing_status_tone,
+    )
+
+with c7:
+    adh_sub = (
+        f"{ms.adherent_days_count} dari {ms.elapsed_days} hari berjalan patuh budget"
+        if ms.elapsed_days > 0
+        else "Belum ada hari berjalan pada periode ini"
+    )
+    render_metric_card(
+        "Daily Adherence",
+        format_percentage(ms.daily_adherence_pct, empty_label="Belum Dimulai"),
+        adh_sub,
+        status_label=ms.daily_adherence_status_label,
+        status_tone=ms.daily_adherence_status_tone,
+    )
+
+# ------------------------------------------------------------------
+# BARIS 3: Forecast & Reward (7. Forecast akhir bulan, 8. Projected surplus/deficit, 10. Reward status)
+# ------------------------------------------------------------------
+c8, c9, c10 = st.columns(3)
+
+with c8:
+    render_metric_card(
+        "Forecast Akhir Bulan",
+        format_rupiah(fc.projected_end_of_month_spending),
+        f"Rata-rata harian: {format_rupiah(fc.average_daily_spending)}/hari ({fc.elapsed_days}/{fc.total_days_in_month} hari)",
+        status_label=fc.status_label,
+        status_tone=fc.status_tone,
+    )
+
+with c9:
+    proj_title = "Proyeksi Defisit Akhir Bulan" if fc.is_projected_deficit else "Proyeksi Surplus Akhir Bulan"
+    proj_val = (
+        f"-{format_rupiah(abs(fc.projected_surplus_or_deficit))}"
+        if fc.is_projected_deficit
+        else format_signed_rupiah(fc.projected_surplus_or_deficit)
+    )
+    render_metric_card(
+        proj_title,
+        proj_val,
+        f"Target monthly budget: {format_rupiah(ms.monthly_budget)}",
+        status_label="Defisit Diproyeksikan" if fc.is_projected_deficit else "Surplus Diproyeksikan",
+        status_tone="red" if fc.is_projected_deficit else "green",
+    )
+
+with c10:
+    if rw.is_unlocked:
+        rw_val = format_rupiah(rw.reward_allowance)
+        rw_sub = (
+            f"Verified savings: {format_rupiah(rw.verified_monthly_savings)} | "
+            f"Tabungan: {format_rupiah(rw.savings_allocation)} | Buffer: {format_rupiah(rw.next_month_buffer)}"
+        )
+    else:
+        rw_val = format_rupiah(0)
+        first_reason = rw.lock_reasons[0] if rw.lock_reasons else "Syarat kelayakan belum terpenuhi."
+        rw_sub = f"Alasan terkunci: {first_reason}"
+    render_metric_card(
+        "Status Reward Bulanan",
+        rw_val,
+        rw_sub,
+        status_label=rw.status_label,
+        status_tone=rw.status_tone,
+    )
+
+if ms.reward_expenses_to_date > 0:
+    st.caption(
+        f"Catatan: Terdapat pengeluaran reward sebesar **{format_rupiah(ms.reward_expenses_to_date)}** "
+        f"pada bulan ini (`is_reward = True`), dipisahkan dari eligible expense budget reguler."
+    )
+
+st.divider()
+
+# ------------------------------------------------------------------
+# VISUALISASI UTAMA (11. Daily spending trend, 12. Weekly plan vs actual, 13. Category breakdown)
+# ------------------------------------------------------------------
+if ms.active_transaction_count == 0:
+    render_empty_state(
+        f"Belum Ada Transaksi pada {format_month_year(year, month)}",
+        "Mulai catat pengeluaran harian melalui menu Catat Pengeluaran, atau muat dummy data di menu Pengaturan & Dummy Data.",
+    )
+
+st.plotly_chart(
+    build_daily_spending_trend_chart(snapshot.daily_summaries),
+    width="stretch",
+)
+
+left_col, right_col = st.columns([1.25, 1.0])
+
+with left_col:
+    st.plotly_chart(
+        build_weekly_plan_vs_actual_chart(snapshot.weekly_summaries),
+        width="stretch",
+    )
+
+with right_col:
+    if snapshot.category_breakdown:
+        st.plotly_chart(
+            build_category_breakdown_chart(snapshot.category_breakdown),
+            width="stretch",
+        )
+    else:
+        render_empty_state(
+            "Belum Ada Distribusi Kategori",
+            "Distribusi kategori akan muncul otomatis setelah ada pengeluaran eligible tercatat pada periode ini.",
+        )
+
+if snapshot.category_breakdown:
+    with st.expander("Lihat Tabel Rincian Kategori Bulanan", expanded=False):
+        cat_df = pd.DataFrame(
+            [
+                {
+                    "Kategori": item.category_name,
+                    "Jumlah Transaksi": item.transaction_count,
+                    "Total Pengeluaran": format_rupiah(item.total_amount),
+                    "Porsi (%)": format_percentage(item.percentage_of_expenses),
+                }
+                for item in snapshot.category_breakdown
+            ]
+        )
+        st.dataframe(cat_df, width="stretch", hide_index=True)

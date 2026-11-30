@@ -221,3 +221,21 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Phase 1 Database & Local Storage (never commit development databases)
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.sqlite3-journal
+data/*.db
+data/*.sqlite
+data/*.sqlite3
+
+# Private Financial Files, Exports, Imports, Receipts, and Backups
+exports/
+imports/
+receipts/
+backups/
+

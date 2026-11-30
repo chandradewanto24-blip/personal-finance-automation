@@ -1,0 +1,157 @@
+"""Inisialisasi dan migrasi skema SQLite yang idempotent (aman dijalankan ulang).
+
+Source of Truth:
+- `budget_periods`: konfigurasi target bulanan, harian, dan aturan reward per bulan.
+- `categories`: daftar kategori pengeluaran.
+- `transactions`: catatan transaksi sumber (mendukung soft delete via `deleted_at`).
+- `application_settings`: konfigurasi threshold KPI dan default sistem.
+
+Catatan arsitektur:
+Tabel `daily_budget_snapshots` sengaja TIDAK dibuat pada Phase 1. Seluruh
+rollover harian, agregasi mingguan, bulanan, forecast, KPI, dan reward dihitung
+secara deterministik langsung dari `transactions` dan `budget_periods` untuk
+menghindari ketidakkonsistenan data turunan saat transaksi masa lalu diubah.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from pathlib import Path
+
+from config.settings import DEFAULT_CATEGORIES, DEFAULT_SETTINGS_RECORDS
+from database.connection import SQLiteConnectionManager
+
+MIGRATIONS: tuple[tuple[str, str, str], ...] = (
+    (
+        "001",
+        "create_phase1_core_tables",
+        """
+        CREATE TABLE IF NOT EXISTS budget_periods (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            year INTEGER NOT NULL CHECK (year >= 2000 AND year <= 2100),
+            month INTEGER NOT NULL CHECK (month >= 1 AND month <= 12),
+            monthly_budget INTEGER NOT NULL CHECK (monthly_budget > 0),
+            default_daily_budget INTEGER NOT NULL CHECK (default_daily_budget > 0),
+            savings_percentage INTEGER NOT NULL DEFAULT 80
+                CHECK (savings_percentage >= 0 AND savings_percentage <= 100),
+            reward_percentage INTEGER NOT NULL DEFAULT 10
+                CHECK (reward_percentage >= 0 AND reward_percentage <= 100),
+            next_month_buffer_percentage INTEGER NOT NULL DEFAULT 10
+                CHECK (next_month_buffer_percentage >= 0 AND next_month_buffer_percentage <= 100),
+            maximum_reward INTEGER NOT NULL DEFAULT 100000 CHECK (maximum_reward >= 0),
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            CHECK (savings_percentage + reward_percentage + next_month_buffer_percentage = 100),
+            UNIQUE (year, month)
+        );
+
+        CREATE TABLE IF NOT EXISTS categories (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL UNIQUE,
+            transaction_type TEXT NOT NULL DEFAULT 'expense'
+                CHECK (transaction_type IN ('expense')),
+            is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS transactions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            transaction_date TEXT NOT NULL CHECK (length(transaction_date) = 10),
+            transaction_type TEXT NOT NULL DEFAULT 'expense'
+                CHECK (transaction_type IN ('expense')),
+            amount INTEGER NOT NULL CHECK (amount > 0),
+            category_id INTEGER NULL REFERENCES categories(id) ON DELETE RESTRICT,
+            description TEXT NOT NULL DEFAULT '',
+            is_reward INTEGER NOT NULL DEFAULT 0 CHECK (is_reward IN (0, 1)),
+            is_complete INTEGER NOT NULL DEFAULT 1 CHECK (is_complete IN (0, 1)),
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            deleted_at TEXT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS application_settings (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL,
+            description TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_categories_active_type
+            ON categories (is_active, transaction_type);
+
+        CREATE INDEX IF NOT EXISTS idx_transactions_date
+            ON transactions (transaction_date);
+
+        CREATE INDEX IF NOT EXISTS idx_transactions_active_date
+            ON transactions (deleted_at, transaction_date);
+
+        CREATE INDEX IF NOT EXISTS idx_transactions_category
+            ON transactions (category_id);
+        """,
+    ),
+)
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def initialize_database(
+    db_path: str | Path | None = None,
+    *,
+    seed_defaults: bool = True,
+) -> Path:
+    """Menginisialisasi database, menjalankan migrasi tertunda, dan mengisi default dasar.
+
+    Fungsi ini 100% idempotent: aman dijalankan berulang kali tanpa menghapus data
+    atau menimpa pengaturan yang sudah diubah pengguna.
+    """
+    manager = SQLiteConnectionManager(db_path)
+    now_iso = _utc_now_iso()
+
+    with manager.connection() as conn:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS schema_migrations (
+                version TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                applied_at TEXT NOT NULL
+            );
+            """
+        )
+
+        applied_rows = conn.execute("SELECT version FROM schema_migrations;").fetchall()
+        applied_versions = {row["version"] for row in applied_rows}
+
+        for version, name, sql_script in MIGRATIONS:
+            if version not in applied_versions:
+                conn.executescript(sql_script)
+                conn.execute(
+                    """
+                    INSERT INTO schema_migrations (version, name, applied_at)
+                    VALUES (?, ?, ?);
+                    """,
+                    (version, name, now_iso),
+                )
+
+        if seed_defaults:
+            for category_name, tx_type in DEFAULT_CATEGORIES:
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO categories (name, transaction_type, is_active, created_at, updated_at)
+                    VALUES (?, ?, 1, ?, ?);
+                    """,
+                    (category_name, tx_type, now_iso, now_iso),
+                )
+
+            for key, value, description in DEFAULT_SETTINGS_RECORDS:
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO application_settings (key, value, description, updated_at)
+                    VALUES (?, ?, ?, ?);
+                    """,
+                    (key, value, description, now_iso),
+                )
+
+    return manager.db_path
