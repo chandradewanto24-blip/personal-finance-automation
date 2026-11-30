@@ -1,6 +1,6 @@
 # Personal Finance Automation — Phase 1 Budget Control MVP
 
-Aplikasi **kontrol budget pribadi dinamis** berbasis Python, Streamlit, SQLite, Pandas, dan Plotly yang dirancang untuk membantu pengendalian pengeluaran harian secara disiplin melalui mekanisme **daily rollover (buffer/deficit)**, **agregasi mingguan & bulanan**, **monitoring KPI**, **forecast akhir bulan**, serta **mekanisme reward yang bertanggung jawab**.
+Aplikasi **kontrol budget pribadi dinamis** berbasis Python, Streamlit, SQLite, Pandas, dan Plotly yang dirancang untuk membantu pengendalian pengeluaran harian secara disiplin melalui mekanisme **daily rollover (buffer/deficit)**, pemisahan transparan **Pengeluaran Budget Utama vs Pengeluaran Reward vs Total Arus Kas Keluar**, **agregasi mingguan & bulanan**, **monitoring 8 KPI**, **forecast akhir bulan**, serta **konfirmasi penutupan periode akhir bulan dan reward bertanggung jawab**.
 
 > **Penting (Mode Phase 1):** Aplikasi ini berjalan lokal menggunakan **SQLite** dan **dummy data sintetis**. Jangan memasukkan data finansial pribadi nyata, nomor rekening, nomor kartu, maupun kredensial pada Phase 1.
 
@@ -8,82 +8,61 @@ Aplikasi **kontrol budget pribadi dinamis** berbasis Python, Streamlit, SQLite, 
 
 ## 1. Tujuan Aplikasi
 
-Membantu pengguna mengubah target budget bulanan menjadi panduan belanja harian yang konkret dan adaptif:
-- Berhemat hari ini menghasilkan **buffer positif** untuk hari berikutnya.
-- Melebihi budget hari ini menghasilkan **defisit negatif** yang otomatis mengurangi jatah hari berikutnya (tanpa menyembunyikan angka pengeluaran aktual).
-- Penghematan bulanan yang terverifikasi tidak langsung dihabiskan seluruhnya, melainkan diprioritaskan ke tabungan (80%) dengan batas reward yang sehat (maksimal 10% dan cap Rp100.000/bulan).
+Membantu pengguna mengubah target budget bulanan menjadi panduan belanja harian yang jelas dan jujur terhadap arus kas:
+- Membedakan **Budget Dasar Harian**, **Rollover Awal**, **Kapasitas Efektif Hari Ini**, **Sisa Budget Bulanan**, **Pengeluaran Hari Ini**, dan **Buffer/Defisit Penutupan**.
+- Menunjukkan secara jujur bahwa **rollover positif adalah kapasitas berdasarkan sisa budget hari sebelumnya, bukan rekomendasi untuk menghabiskan seluruh nominal tersebut**.
+- Memisahkan **Pengeluaran Reward** dari **Pengeluaran Budget Utama** agar penggunaan reward tidak merusak *adherence* budget utama, tetapi tetap mencatatnya pada **Total Arus Kas Keluar** tanpa *double counting*.
+- Mewajibkan **penutupan & konfirmasi periode akhir bulan** sebelum reward dapat dibuka (*unlocked*).
 
 ---
 
 ## 2. Scope Phase 1
 
 **Termasuk dalam Phase 1:**
-- Budget bulanan & daily base budget per periode bulan
-- Daily rollover (buffer & deficit) dengan guardrail sisa budget bulanan
-- Agregasi mingguan (kalender Senin–Minggu termasuk *partial week*)
-- Agregasi bulanan, *required daily spending limit*, dan forecast akhir bulan
-- Monitoring 8 KPI budgeting dengan threshold terpusat
-- Mekanisme reward bertanggung jawab (7 syarat *unlock*, alasan *lock*, pembulatan integer rupiah)
+- Budget bulanan & *daily base budget* per periode bulan
+- Full daily rollover (buffer & deficit) dengan guardrail batas sisa bulanan dan Rollover UX 6 komponen
+- Pemisahan `core_budget_expense`, `reward_expense`, dan `total_cash_outflow = core_budget_expense + reward_expense`
+- Agregasi mingguan (kalender Senin–Minggu, *partial week*, dan **Saldo Rollover Akhir Minggu** non-penjumlahan)
+- Agregasi bulanan, *required daily spending limit*, forecast akhir bulan, dan monitoring 8 KPI
+- **Period Closing & Reopening** (`period_closed`, `closed_at`) dengan konfirmasi akhir bulan dan kunci mutasi pada periode tertutup
+- Mekanisme reward bertanggung jawab dengan pembulatan integer langsung (`amount * percentage // 100`), cap Rp100.000, serta label dinamis (*Surplus berdasarkan transaksi tercatat* → *Penghematan periode terkonfirmasi*)
 - Pencatatan pengeluaran harian, edit transaksi, *soft delete*, dan *restore*
-- Dummy seed data sintetis (3 periode: selesai-berisiko, selesai-sehat/reward terbuka, bulan berjalan)
-- Automated test suite Pytest terisolasi + dokumentasi lengkap
+- Dummy seed data sintetis (4 periode UAT) + automated test suite Pytest terisolasi + dokumentasi lengkap
 
 **Di luar scope Phase 1 (disiapkan untuk Phase 2+):**
+- *Configurable rollover release percentage*, *maximum usable daily rollover*, *protected savings buffer*
 - Supabase / PostgreSQL / cloud database, deployment production, authentication, multi-user, Row Level Security
-- Account & saldo, pencatatan income, transfer antar-account, rekonsiliasi saldo
+- Account & saldo, pencatatan income, transfer antar-account, rekonsiliasi saldo, buku besar dompet reward
 - OCR struk, import rekening bank, AI categorization, external API, WhatsApp/Telegram bot, native mobile app
 
 ---
 
 ## 3. Fitur yang Tersedia
 
-1. **Dashboard**: 10 metrik inti + grafik tren harian, grafik mingguan rencana vs aktual, dan distribusi kategori bulanan.
-2. **Catat Pengeluaran**: Form input transaksi dengan validasi ketat integer rupiah, kategori wajib, penanda `is_reward`, dan penambahan kategori baru.
-3. **Riwayat Transaksi**: Filter kategori/jenis, **Edit Transaksi** (langsung menghitung ulang rollover historis), **Soft Delete**, dan **Restore**.
-4. **Ringkasan Harian**: Audit lengkap setiap hari kalender termasuk *guardrail* batas bulanan.
-5. **Ringkasan Mingguan**: Agregasi kalender Senin–Minggu dengan penanda *partial week* awal & akhir bulan.
-6. **Ringkasan Bulanan & KPI**: Audit 8 KPI beserta status, penjelasan, formula, dan forecast akhir bulan.
-7. **Evaluasi Reward**: Tampilan terpisah *Verified Savings*, *Savings Allocation*, *Reward Allowance*, *Next-Month Buffer*, *Maksimum Reward*, serta daftar syarat terpenuhi & alasan reward terkunci.
-8. **Pengaturan Budget**: Pengaturan target bulanan, harian, persentase 80/10/10, dan cap reward per periode.
-9. **Pengaturan & Dummy Data**: Pengaturan default `application_settings` serta tombol *Init*, *Seed*, dan *Reset Dummy DB* dengan pengaman khusus database dummy.
+1. **Dashboard**: 6 komponen Rollover UX harian + 3 kartu Arus Kas Keluar (*Pengeluaran Budget Utama*, *Pengeluaran Reward*, *Total Arus Kas Keluar*) + KPI + Forecast + Status Reward + 3 grafik Plotly interaktif berlabel jelas.
+2. **Catat Pengeluaran**: Form input integer rupiah dengan validasi ketat, kategori wajib, `is_reward`, `is_complete`, dan penolakan otomatis pada periode tertutup.
+3. **Riwayat Transaksi**: Filter, 4 kartu ringkasan termasuk *Total Arus Kas Keluar*, **Edit Transaksi**, **Soft Delete**, dan **Restore** (dikunci pada periode tertutup).
+4. **Ringkasan Harian**: Audit 6 komponen harian, guardrail batas bulanan, dan tabel harian lengkap termasuk *Total Arus Kas Keluar*.
+5. **Ringkasan Mingguan**: Agregasi Senin–Minggu termasuk *partial week* dan **Saldo Rollover Akhir Minggu**.
+6. **Ringkasan Bulanan & KPI**: Ringkasan Arus Kas Keluar bulanan, 8 KPI dengan formula & status, batas belanja sisa bulan, dan forecast.
+7. **Evaluasi Reward**: Panel **Konfirmasi & Penutupan Periode Akhir Bulan** (*"Saya mengonfirmasi bahwa seluruh transaksi untuk periode ini sudah dicatat."*), tombol Tutup/Buka Kembali Periode via service layer, alokasi tabungan/reward/buffer, dan daftar alasan terkunci.
+8. **Pengaturan Budget**: Pengaturan target bulanan, harian, split 80/10/10, cap reward, dan status penutupan periode.
+9. **Pengaturan & Dummy Data**: Pengaturan default `application_settings` serta manajemen *init*, *seed*, dan *reset* database dummy.
 
 ---
 
-## 4. Arsitektur
+## 4. Arsitektur & Struktur Repository
 
-Aplikasi menerapkan **layered architecture** (*arsitektur berlapis*) dan **Repository Pattern** agar lapisan logika bisnis (`services/`) **tidak bergantung pada Streamlit maupun SQLite**:
-
-```text
-Streamlit UI (app.py, pages/, components/)
-        ↓
-Application & Domain Services (services/budget_service.py, budget_engine.py, reward_engine.py)
-        ↓                                  ↓
-Models & Validators (models/)     Repository Interfaces (repositories/interfaces.py)
-                                           ↑
-                            SQLite Repositories & Migrations
-                        (repositories/sqlite_repositories.py, database/)
-```
-
-- **Source of Truth**: Tabel `transactions` dan `budget_periods`. Tidak menggunakan `daily_budget_snapshots` agar perubahan transaksi masa lalu selalu menghasilkan perhitungan ulang yang deterministik dan bebas inkonsistensi.
-- **Siap Phase 2**: Migrasi ke PostgreSQL / Supabase cukup dengan membuat implementasi repository baru terhadap `repositories/interfaces.py`.
-
-Detail lengkap tersedia di [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) dan [docs/DECISIONS.md](docs/DECISIONS.md).
-
----
-
-## 5. Struktur Repository
+Aplikasi menerapkan **layered architecture** dan **Repository Pattern** agar `services/` bebas dari ketergantungan Streamlit maupun SQLite:
 
 ```text
 personal-finance-automation/
 ├── app.py                        # Entry point multipage Streamlit (st.navigation)
-├── requirements.txt              # Dependency Python Phase 1
-├── pyproject.toml                # Konfigurasi proyek dan Pytest
-├── .streamlit/config.toml        # Konfigurasi tema & tampilan Streamlit
 ├── config/                       # Sumber kebenaran tunggal threshold KPI & default
 ├── models/                       # Dataclass domain & validator ketat integer rupiah
-├── database/                     # Koneksi SQLite, migrasi idempotent, seed dummy, CLI
+├── database/                     # Koneksi SQLite, migrasi idempotent (001 & 002), seed 4 periode, CLI
 ├── repositories/                 # Kontrak interface repository & implementasi SQLite
-├── services/                     # Engine budget, rollover, KPI, forecast, reward & orkestrasi
+├── services/                     # Engine budget, cash outflow, rollover, KPI, forecast, reward & period closing
 ├── components/                   # Komponen UI dapat ulang (CSS, kartu metrik, grafik Plotly, sidebar)
 ├── pages/                        # 9 halaman Streamlit (nama file Inggris, label UI Bahasa Indonesia)
 ├── utils/                        # Utilitas format rupiah Indonesia & kalender deterministik
@@ -93,155 +72,76 @@ personal-finance-automation/
 
 ---
 
-## 6. Prasyarat
-
-- Python **3.11** atau lebih baru (teruji pada Python 3.12)
-- `pip` dan `venv`
-- Git
-
----
-
-## 7. Setup Environment
+## 5. Setup, Menjalankan Aplikasi, dan Pengujian
 
 ```bash
-git clone https://github.com/chandradewanto24-blip/personal-finance-automation.git
-cd personal-finance-automation
-git checkout feat/phase-1-budget-control
-
+# 1. Setup & install dependency
 python3 -m venv .venv
 source .venv/bin/activate
-```
-
----
-
-## 8. Install Dependency
-
-```bash
 pip install -r requirements.txt
-```
 
----
-
-## 9. Initialize Database
-
-Menjalankan migrasi skema secara aman (*idempotent*, aman dijalankan ulang):
-
-```bash
+# 2. Initialize / migrate database (idempotent, aman dijalankan ulang)
 python3 -m database.cli init
-```
 
-File database lokal tersimpan di `data/phase1_dummy_finance.db` (diabaikan oleh `.gitignore`).
-
----
-
-## 10. Load Dummy Data
-
-Memuat 3 periode bulan dummy sintetis (bulan selesai-berisiko, bulan selesai-sehat/reward terbuka, dan bulan berjalan):
-
-```bash
+# 3. Muat dummy data sintetis (4 periode UAT)
 python3 -m database.cli seed
-```
 
-Untuk mereset database dummy development ke kondisi awal:
+# 4. Jalankan aplikasi Streamlit
+streamlit run app.py
 
-```bash
+# 5. Jalankan seluruh automated tests (temporary DB terpisah)
+pytest
+
+# 6. Reset database dummy ke kondisi awal
 python3 -m database.cli reset
 ```
 
-Untuk memeriksa status isi database lokal:
+---
 
-```bash
-python3 -m database.cli status
-```
+## 6. Formula Budgeting Utama (Dengan Contoh Angka)
+
+Semua nominal uang disimpan sebagai **integer rupiah** (`Rp100.000` → `100000`).
+
+### A. Core Expense, Reward Expense, dan Total Cash Outflow
+- `total_cash_outflow = core_budget_expense + reward_expense` (tanpa *double counting*).
+- **Contoh**: `core_budget_expense = Rp2.500.000` + `reward_expense = Rp100.000` → **`total_cash_outflow = Rp2.600.000`**.
+
+### B. Daily Budget & Rollover (`monthly_budget = Rp3.000.000`, `daily_base_budget = Rp100.000`)
+- **Hari 1**: Budget Dasar `Rp100.000`, Rollover Awal `Rp0`, Pengeluaran `Rp70.000` → Penutupan **`+Rp30.000`**
+- **Hari 2**: Budget Dasar `Rp100.000`, Rollover Awal `+Rp30.000`, Kapasitas Efektif `Rp130.000`, Pengeluaran `Rp150.000` → Defisit Penutupan **`-Rp20.000`**
+- **Hari 3**: Budget Dasar `Rp100.000`, Rollover Awal `-Rp20.000` → Kapasitas Efektif **`Rp80.000`**
+- **Guardrail**: `effective_available_today = min(daily_base_budget + opening_rollover, max(0, monthly_remaining_before_today))`.
+
+### C. Weekly Closing Rollover (Saldo Rollover Akhir Minggu)
+- **Saldo Rollover Akhir Minggu** adalah `closing_rollover` pada hari berjalan terakhir yang relevan dalam minggu tersebut (**bukan** penjumlahan rollover harian).
+- **Contoh**: Hari 1 closing `Rp30.000`, Hari 2 closing `Rp20.000` → Saldo Rollover Akhir Minggu = **`Rp20.000`** (bukan `Rp50.000`).
+
+### D. Period Closing & Pembulatan Reward Integer (`amount * percentage // 100`)
+- Reward hanya **Terbuka** jika bulan sudah selesai, **periode sudah ditutup & dikonfirmasi oleh pengguna**, tidak over-budget, daily adherence `>= 80%`, surplus positif, 0 transaksi incomplete/uncategorized, dan integritas data memadai.
+- Sebelum ditutup: dilabeli **"Surplus berdasarkan transaksi tercatat"**; setelah ditutup: **"Penghematan periode terkonfirmasi"**.
+- **Contoh Pembulatan**: Penghematan terkonfirmasi `Rp333.333` (80% Tabungan / 10% Reward / 10% Buffer, cap `Rp100.000`):
+  - `reward_allowance = 333333 * 10 // 100 = Rp33.333` (**bukan** `Rp33.300`)
+  - `next_month_buffer = 333333 * 10 // 100 = Rp33.333`
+  - `savings_allocation = 333333 - 33333 - 33333 = Rp266.667` (menyerap +Rp1 residual)
+  - Total = `Rp333.333`.
+
+Detail lengkap tersedia di [docs/BUDGET_RULES.md](docs/BUDGET_RULES.md).
 
 ---
 
-## 11. Menjalankan Aplikasi
+## 7. Known Limitations & Security Notes
 
-```bash
-streamlit run app.py
-```
-
-Aplikasi akan terbuka melalui browser pada alamat lokal Streamlit (default port `8501`).
+- **Known Limitations**: SQLite lokal single-user tanpa autentikasi/RLS; hanya mendukung tipe `expense` (belum ada income/account/saldo/transfer/rekonsiliasi); forecast masih linear sederhana; belum ada batas pelepasan rollover parsial (*rollover release cap*).
+- **Security & Privacy**: Jangan gunakan data finansial nyata. Seluruh file database (`*.db`, `*.sqlite*`), `.env`, `.streamlit/secrets.toml`, `exports/`, `imports/`, `receipts/`, dan `backups/` dikecualikan di `.gitignore`. Reset DB dibatasi khusus database dummy melalui `is_safe_dummy_db_path()`.
 
 ---
 
-## 12. Menjalankan Test
+## 8. Rencana Phase 2 (Menunggu Persetujuan Product Owner)
 
-Seluruh test menggunakan temporary SQLite database terpisah (`tmp_path`) dan tidak menyentuh database development:
-
-```bash
-pytest
-```
-
----
-
-## 13. Formula Budgeting (Ringkasan & Contoh Angka)
-
-Semua nominal uang disimpan sebagai **integer rupiah** (contoh: `Rp100.000` → `100000`).
-
-### A. Daily Budget & Rollover
-- `available_before_monthly_cap = daily_base_budget + opening_rollover`
-- `effective_available_today = min(available_before_monthly_cap, max(0, monthly_remaining_before_today))`
-- `closing_rollover = available_before_monthly_cap - actual_today`
-
-**Contoh (`daily_base_budget = Rp100.000`):**
-- **Hari 1**: Opening `Rp0` → Available `Rp100.000` → Actual `Rp70.000` → Closing **`+Rp30.000`** (buffer)
-- **Hari 2**: Opening `+Rp30.000` → Available `Rp130.000` → Actual `Rp110.000` → Closing **`+Rp20.000`** (buffer)
-- **Hari 3**: Opening `+Rp20.000` → Available `Rp120.000` → Actual `Rp150.000` → Closing **`-Rp30.000`** (defisit)
-- **Hari 4**: Opening `-Rp30.000` → Available **`Rp70.000`**
-
-### B. Weekly & Monthly Aggregation
-- **Minggu kalender**: Senin–Minggu (dipotong mengikuti batas bulan aktif untuk *partial week*).
-- `weekly_variance = total_available - actual_expenses`
-- `budget_utilization = (eligible_expenses_to_date / monthly_budget) × 100%`
-- `time_elapsed = (elapsed_days / total_days_in_month) × 100%`
-- `pacing_index = budget_utilization / time_elapsed`
-  - `<= 0,90`: **Lebih Hemat dari Rencana** | `<= 1,05`: **Sesuai Rencana** | `<= 1,20`: **Berisiko** | `> 1,20`: **Keluar Jalur**
-
-### C. Forecast Akhir Bulan
-- `projected_end_of_month_spending = round_half_up((actual_to_date / elapsed_days) × total_days_in_month)`
-- `projected_surplus_or_deficit = monthly_budget - projected_end_of_month_spending`
-- **Contoh**: Bulan 30 hari, budget `Rp3.000.000`, 10 hari berjalan dengan belanja `Rp1.100.000` → rata-rata `Rp110.000/hari` → proyeksi akhir bulan **`Rp3.300.000`** → **Proyeksi Defisit Rp300.000**.
-
-### D. Mekanisme Reward (80% Tabungan / 10% Reward / 10% Buffer, Cap Rp100.000)
-- `verified_monthly_savings = monthly_budget - eligible_monthly_expenses`
-- Reward hanya **Terbuka** jika seluruh 7 syarat terpenuhi: bulan selesai, tidak over-budget, daily adherence `>= 80%`, savings positif, tidak ada transaksi incomplete, tidak ada transaksi uncategorized, dan integritas data periode memadai.
-- Pembulatan menggunakan *floor integer* (`// 100`) untuk reward dan buffer; sisa rupiah pembulatan dan kelebihan di atas cap otomatis masuk ke `savings_allocation`.
-- **Contoh**: `verified_monthly_savings = Rp333.333` → Reward `Rp33.333`, Buffer `Rp33.333`, Savings `Rp266.667` (total tepat `Rp333.333`).
-
-Dokumentasi formula lengkap tersedia di [docs/BUDGET_RULES.md](docs/BUDGET_RULES.md).
-
----
-
-## 14. Known Limitations (Keterbatasan Phase 1)
-
-- Hanya berjalan lokal dengan **SQLite** single-user tanpa autentikasi.
-- Hanya mencatat transaksi tipe pengeluaran (`expense`); belum mencakup income, saldo dompet/rekening, transfer antar-account, dan rekonsiliasi saldo.
-- Forecast Phase 1 menggunakan metode linear sederhana (rata-rata harian × total hari), belum memisahkan pengeluaran tetap (*fixed bills*) vs variabel.
-- Saldo kumulatif dompet reward lintas bulan belum disimpan sebagai akun terpisah.
-- Belum mendukung import bank, OCR struk, maupun notifikasi eksternal.
-
----
-
-## 15. Security and Privacy Notes
-
-- **Jangan gunakan data finansial nyata** pada Phase 1.
-- Seluruh file database lokal (`*.db`, `*.sqlite`, `*.sqlite3`), `.env`, `.streamlit/secrets.toml`, serta folder `exports/`, `imports/`, `receipts/`, dan `backups/` dikecualikan di `.gitignore`.
-- Seluruh query SQLite menggunakan *parameterized query* untuk mencegah SQL injection.
-- Operasi reset database dilindungi guardrail `is_safe_dummy_db_path()` agar hanya dapat dijalankan pada database dummy/development/test.
-
----
-
-## 16. Rencana Phase 2
-
-Tahap selanjutnya (menunggu keputusan Product Owner) diprioritaskan pada:
-1. Manajemen **Account & Saldo** (dompet, bank, e-wallet)
-2. Pencatatan **Income** dan **Transfer antar-account**
-3. **Reconciliation** saldo periodik
-4. Migrasi database dari SQLite ke **PostgreSQL / Supabase** melalui kontrak `repositories/interfaces.py`
-5. **Authentication** dan **Row Level Security (RLS)**
-6. **Deployment** terkontrol
+1. Kontrol rollover lanjutan: **configurable rollover release percentage**, **maximum usable daily rollover**, dan **protected savings buffer**
+2. **Account & Saldo**, **Income**, **Transfer antar-account**, **Reconciliation**, dan buku besar saldo reward
+3. Migrasi database ke **PostgreSQL / Supabase** melalui `repositories/interfaces.py`
+4. **Authentication**, **Row Level Security (RLS)**, dan **Deployment** terkontrol
 
 ---
 
