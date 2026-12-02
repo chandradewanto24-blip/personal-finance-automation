@@ -1,4 +1,8 @@
-"""Halaman Akun & Saldo — Multi-Account Personal Ledger, Pemasukan, Transfer, dan Rekonsiliasi."""
+"""Halaman 3 — Dompet & Saldo (Multi-Account Personal Ledger).
+
+Menampilkan grid kartu akun modern (Bank, E-Wallet, Cash, Savings, Reward Wallet)
+serta tab operasi Catat Pemasukan, Transfer Antar-Akun, Rekonsiliasi, dan Tambah Akun.
+"""
 
 from __future__ import annotations
 
@@ -7,7 +11,8 @@ from datetime import date
 import pandas as pd
 import streamlit as st
 
-from components.metrics import render_empty_state, render_metric_card, render_page_header
+from components.metrics import render_empty_state
+from components.quick_input import default_entry_date, flush_toast, queue_toast
 from components.sidebar import get_active_context
 from config.settings import (
     ACCOUNT_TYPE_LABELS,
@@ -23,10 +28,19 @@ from utils.formatting import (
     format_rupiah,
     format_signed_rupiah,
 )
+from utils.ui_theme import (
+    account_card_html,
+    account_grid_html,
+    appbar_html,
+    badge_html,
+    note_html,
+    stat_strip_html,
+)
 
+flush_toast()
 service, year, month, ref_date = get_active_context()
 month_start, month_end = get_month_date_range(year, month)
-default_entry_date = ref_date if month_start <= ref_date <= month_end else month_end
+default_dt = default_entry_date(ref_date, month_start, month_end)
 
 ledger = service.get_ledger_summary()
 all_accounts = service.list_accounts(active_only=False)
@@ -35,94 +49,73 @@ month_incomes = service.list_month_incomes(year, month, include_deleted=False)
 all_transfers = service.list_transfers()
 all_reconciliations = service.list_reconciliations()
 
-render_page_header(
-    f"Akun & Saldo Personal Ledger — {format_month_year(year, month)}",
-    "Pantau saldo real-time antar-akun, catat pemasukan tanpa mengubah target budget, lakukan transfer beserta biaya admin, dan rekonsiliasi saldo aktual.",
+st.markdown(
+    appbar_html(
+        f"Dompet & Saldo — {format_month_year(year, month)}",
+        "Pantau saldo real-time seluruh akun, catat pemasukan, transfer antar-akun, dan rekonsiliasi.",
+        pills=[
+            badge_html(f"{ledger.active_account_count} Akun Aktif", "teal", icon=False),
+            badge_html(f"Net Worth {format_rupiah(ledger.total_net_worth)}", "green" if ledger.total_net_worth >= 0 else "red", icon=False),
+        ],
+    ),
+    unsafe_allow_html=True,
 )
 
-if "ledger_feedback" in st.session_state:
-    kind, msg = st.session_state.pop("ledger_feedback")
-    if kind == "success":
-        st.success(msg)
-    else:
-        st.info(msg)
+# ------------------------------------------------------------------
+# Ringkasan 4 angka utama ledger
+# ------------------------------------------------------------------
+st.markdown(
+    stat_strip_html(
+        [
+            ("Total Kekayaan Bersih", format_rupiah(ledger.total_net_worth), f"{ledger.active_account_count} akun aktif", "teal"),
+            ("Saldo Likuid", format_rupiah(ledger.liquid_balance), "Bank + E-Wallet + Tunai", ""),
+            ("Saldo Tabungan", format_rupiah(ledger.savings_balance), "Akun bertipe savings", "green" if ledger.savings_balance > 0 else ""),
+            ("Dompet Reward ★", format_rupiah(ledger.reward_wallet_balance), "Siap dibelanjakan sebagai reward", "amber" if ledger.reward_wallet_balance > 0 else ""),
+        ]
+    ),
+    unsafe_allow_html=True,
+)
 
 # ------------------------------------------------------------------
-# Ringkasan Saldo Utama (Net Worth, Likuid, Tabungan, Dompet Reward)
+# Grid Kartu Akun Modern
 # ------------------------------------------------------------------
-k1, k2, k3, k4 = st.columns(4)
-with k1:
-    render_metric_card(
-        "Total Kekayaan Bersih (Net Worth)",
-        format_rupiah(ledger.total_net_worth),
-        f"Total saldo dari {ledger.active_account_count} akun aktif",
-        status_label="Ledger Aktif",
-        status_tone="green" if ledger.total_net_worth >= 0 else "red",
-    )
-with k2:
-    render_metric_card(
-        "Saldo Likuid Operasional",
-        format_rupiah(ledger.liquid_balance),
-        "Gabungan Rekening Bank, E-Wallet, dan Kas/Tunai",
-    )
-with k3:
-    render_metric_card(
-        "Saldo Tabungan",
-        format_rupiah(ledger.savings_balance),
-        "Akun khusus tipe Tabungan (savings)",
-        status_label="Tabungan",
-        status_tone="green" if ledger.savings_balance > 0 else "neutral",
-    )
-with k4:
-    render_metric_card(
-        "Saldo Dompet Reward",
-        format_rupiah(ledger.reward_wallet_balance),
-        "Dana alokasi reward terkonfirmasi yang siap dibelanjakan",
-        status_label="Reward Wallet",
-        status_tone="neutral",
-    )
-
-st.divider()
-
-# ------------------------------------------------------------------
-# Daftar Akun & Saldo Saat Ini
-# ------------------------------------------------------------------
-st.subheader("Daftar Akun & Saldo Terkini")
+st.markdown('<div class="pfa-section-title">Kartu Akun &amp; Saldo Terkini</div>', unsafe_allow_html=True)
 if all_accounts:
-    acc_rows = [
-        {
-            "ID": acc.id,
-            "Nama Akun": acc.name,
-            "Tipe Akun": ACCOUNT_TYPE_LABELS.get(acc.account_type, acc.account_type),
-            "Saldo Awal": format_rupiah(acc.initial_balance),
-            "Saldo Saat Ini": format_rupiah(acc.current_balance),
-            "Status": "Aktif" if acc.is_active else "Nonaktif",
-        }
-        for acc in all_accounts
-    ]
-    st.dataframe(pd.DataFrame(acc_rows), width="stretch", hide_index=True)
+    cards = []
+    for acc in all_accounts:
+        delta = acc.current_balance - acc.initial_balance
+        delta_text = f"Saldo awal {format_rupiah(acc.initial_balance)} ({format_signed_rupiah(delta)})"
+        cards.append(
+            account_card_html(
+                name=acc.name,
+                account_type=acc.account_type,
+                type_label=ACCOUNT_TYPE_LABELS.get(acc.account_type, acc.account_type),
+                balance_text=format_rupiah(acc.current_balance),
+                subtitle=delta_text,
+                is_active=acc.is_active,
+            )
+        )
+    st.markdown(account_grid_html(cards), unsafe_allow_html=True)
 else:
     render_empty_state(
-        "Belum Ada Akun Terdaftar",
-        "Buat akun pertama Anda melalui tab Tambah / Kelola Akun di bawah, atau muat dummy data di menu Pengaturan & Dummy Data.",
+        "Belum Ada Akun",
+        "Buat akun pertama Anda melalui tab Tambah Akun di bawah.",
     )
 
-st.divider()
-
 # ------------------------------------------------------------------
-# Tab Operasi Personal Ledger
+# Tab Operasi Ledger
 # ------------------------------------------------------------------
-tab_income, tab_transfer, tab_reconcile, tab_accounts = st.tabs(
+tab_income, tab_transfer, tab_reconcile, tab_add = st.tabs(
     [
         "Catat Pemasukan",
         "Transfer Antar-Akun",
-        "Rekonsiliasi Saldo",
-        "Tambah / Kelola Akun",
+        "Rekonsiliasi",
+        "Tambah Akun",
     ]
 )
 
 acc_options = {
-    f"{a.name} ({ACCOUNT_TYPE_LABELS.get(a.account_type, a.account_type)} — {format_rupiah(a.current_balance)})": int(
+    f"{a.name} ({ACCOUNT_TYPE_LABELS.get(a.account_type, a.account_type)} • {format_rupiah(a.current_balance)})": int(
         a.id
     )
     for a in active_accounts
@@ -132,54 +125,47 @@ acc_labels = list(acc_options.keys())
 
 # --- TAB 1: CATAT PEMASUKAN ---
 with tab_income:
-    st.subheader(f"Catat Pemasukan — {format_month_year(year, month)}")
-    st.info(
-        "**Aturan Produk:** Pemasukan menambah saldo akun dan `total_cash_inflow` serta `net_cash_flow`, "
-        "namun **tidak pernah mengubah target `monthly_budget` secara otomatis**."
-    )
-
     if not acc_labels:
-        st.warning("Buat minimal satu akun aktif terlebih dahulu pada tab **Tambah / Kelola Akun**.")
+        st.markdown(note_html("Buat minimal satu akun aktif pada tab Tambah Akun.", "warn"), unsafe_allow_html=True)
     else:
-        with st.form("record_income_form", clear_on_submit=True):
+        with st.form("record_income_form", clear_on_submit=True, border=True):
             c1, c2 = st.columns(2)
             with c1:
-                inc_date = st.date_input("Tanggal Pemasukan", value=default_entry_date)
-                inc_account = st.selectbox("Akun Tujuan Pemasukan", options=acc_labels)
+                inc_date = st.date_input("Tanggal Pemasukan", value=default_dt)
+                inc_account = st.selectbox("Akun Tujuan", options=acc_labels)
             with c2:
                 inc_amount = st.text_input(
-                    "Nominal Pemasukan (Rp, bilangan bulat)",
+                    "Nominal Pemasukan (Rp)",
                     placeholder="Contoh: 8500000",
+                    help="Menambah saldo akun & Cash Inflow tanpa mengubah target monthly_budget secara otomatis.",
                 )
-                inc_source = st.selectbox(
-                    "Sumber / Kategori Pemasukan",
-                    options=list(DEFAULT_INCOME_SOURCES),
-                )
+                inc_source = st.selectbox("Sumber Pemasukan", options=list(DEFAULT_INCOME_SOURCES))
             inc_notes = st.text_input(
-                "Catatan Pemasukan (opsional)",
+                "Catatan (opsional)",
                 max_chars=VALIDATION_LIMITS.max_description_length,
-                placeholder="Contoh: Gaji bulanan sintetis (dummy)",
+                placeholder="Contoh: Gaji bulanan",
             )
-            submit_inc = st.form_submit_button("Simpan Pemasukan", type="primary")
-            if submit_inc:
+            if st.form_submit_button("Simpan Pemasukan", type="primary"):
                 try:
                     saved_inc = service.record_income(
                         account_id=acc_options[inc_account],
-                        entry_date=inc_date if isinstance(inc_date, date) else default_entry_date,
+                        entry_date=inc_date if isinstance(inc_date, date) else default_dt,
                         amount=inc_amount,  # type: ignore[arg-type]
                         source=inc_source,
                         notes=inc_notes,
                     )
-                    st.session_state["ledger_feedback"] = (
-                        "success",
+                    queue_toast(
                         f"Pemasukan #{saved_inc.id} sebesar {format_rupiah(saved_inc.amount)} "
-                        f"berhasil dicatat ke {saved_inc.account_name or 'akun tujuan'}.",
+                        f"ke {saved_inc.account_name or 'akun tujuan'} tersimpan."
                     )
                     st.rerun()
                 except ValidationError as exc:
                     st.error(f"Gagal menyimpan pemasukan: {exc}")
 
-    st.subheader(f"Riwayat Pemasukan — {format_month_year(year, month)}")
+    st.markdown(
+        f'<div class="pfa-section-title">Riwayat Pemasukan — {format_month_year(year, month)}</div>',
+        unsafe_allow_html=True,
+    )
     if month_incomes:
         inc_df = pd.DataFrame(
             [
@@ -197,25 +183,20 @@ with tab_income:
         st.dataframe(inc_df, width="stretch", hide_index=True)
 
         inc_del_map = {
-            f"#{inc.id} | {format_indonesian_date(inc.entry_date)} | {format_rupiah(inc.amount)} | {inc.source}": int(
+            f"#{inc.id} • {format_indonesian_date(inc.entry_date)} • {format_rupiah(inc.amount)} • {inc.source}": int(
                 inc.id
             )
             for inc in reversed(month_incomes)
             if inc.id is not None
         }
-        del_col1, del_col2 = st.columns([3, 1])
-        with del_col1:
+        d1, d2 = st.columns([3, 1], vertical_alignment="bottom")
+        with d1:
             sel_inc_del = st.selectbox("Pilih Pemasukan untuk Dihapus Lembut", options=list(inc_del_map.keys()))
-        with del_col2:
-            st.write("")
-            st.write("")
+        with d2:
             if st.button("Hapus Pemasukan", type="secondary", width="stretch"):
                 try:
                     service.soft_delete_income(inc_del_map[sel_inc_del])
-                    st.session_state["ledger_feedback"] = (
-                        "info",
-                        "Catatan pemasukan berhasil dihapus lembut dan saldo akun telah dihitung ulang.",
-                    )
+                    queue_toast("Catatan pemasukan dihapus lembut dan saldo akun dihitung ulang.")
                     st.rerun()
                 except ValidationError as exc:
                     st.error(str(exc))
@@ -224,66 +205,54 @@ with tab_income:
 
 # --- TAB 2: TRANSFER ANTAR-AKUN ---
 with tab_transfer:
-    st.subheader("Transfer Antar-Akun")
-    st.caption(
-        "Pokok transfer memindahkan saldo antar-akun tanpa dihitung sebagai pengeluaran budget (tidak terjadi double counting). "
-        "Apabila ada **Biaya Admin (> Rp0)**, hanya biaya admin tersebut yang otomatis dicatat sebagai pengeluaran kas nyata."
-    )
-
     if len(acc_labels) < 2:
-        st.warning("Minimal diperlukan 2 akun aktif untuk melakukan transfer antar-akun.")
+        st.markdown(note_html("Diperlukan minimal 2 akun aktif untuk transfer antar-akun.", "warn"), unsafe_allow_html=True)
     else:
-        with st.form("record_transfer_form", clear_on_submit=True):
+        with st.form("record_transfer_form", clear_on_submit=True, border=True):
             t1, t2 = st.columns(2)
             with t1:
                 tr_from = st.selectbox("Akun Asal", options=acc_labels, index=0)
-                tr_date = st.date_input("Tanggal Transfer", value=default_entry_date)
+                tr_date = st.date_input("Tanggal Transfer", value=default_dt)
             with t2:
                 tr_to = st.selectbox("Akun Tujuan", options=acc_labels, index=min(1, len(acc_labels) - 1))
                 tr_amount = st.text_input(
-                    "Nominal Pokok Transfer (Rp, bilangan bulat)",
+                    "Nominal Pokok Transfer (Rp)",
                     placeholder="Contoh: 200000",
+                    help="Pokok transfer memindahkan saldo antar-akun tanpa dihitung sebagai pengeluaran budget.",
                 )
             t3, t4 = st.columns(2)
             with t3:
                 tr_fee = st.text_input(
-                    "Biaya Admin Transfer (Rp, 0 jika gratis)",
+                    "Biaya Admin (Rp, 0 jika gratis)",
                     value="0",
-                    placeholder="Contoh: 2500",
+                    help="Bila > Rp0, hanya biaya admin yang otomatis dicatat sebagai pengeluaran kas nyata.",
                 )
             with t4:
                 tr_notes = st.text_input(
-                    "Catatan Transfer (opsional)",
+                    "Catatan (opsional)",
                     max_chars=VALIDATION_LIMITS.max_description_length,
-                    placeholder="Contoh: Top-up GoPay bulanan",
+                    placeholder="Contoh: Top-up GoPay",
                 )
-
-            submit_tr = st.form_submit_button("Simpan Transfer", type="primary")
-            if submit_tr:
+            if st.form_submit_button("Simpan Transfer", type="primary"):
                 try:
                     saved_tr = service.record_transfer(
                         from_account_id=acc_options[tr_from],
                         to_account_id=acc_options[tr_to],
-                        transfer_date=tr_date if isinstance(tr_date, date) else default_entry_date,
+                        transfer_date=tr_date if isinstance(tr_date, date) else default_dt,
                         amount=tr_amount,  # type: ignore[arg-type]
                         fee_amount=tr_fee or 0,  # type: ignore[arg-type]
                         notes=tr_notes,
                     )
-                    fee_note = (
-                        f" + biaya admin {format_rupiah(saved_tr.fee_amount)} dicatat sebagai pengeluaran."
-                        if saved_tr.fee_amount > 0
-                        else " (tanpa biaya admin)."
-                    )
-                    st.session_state["ledger_feedback"] = (
-                        "success",
-                        f"Transfer #{saved_tr.id} sebesar {format_rupiah(saved_tr.amount)} "
-                        f"dari {saved_tr.from_account_name} ke {saved_tr.to_account_name} berhasil disimpan{fee_note}",
+                    fee_note = f" (+ admin {format_rupiah(saved_tr.fee_amount)})" if saved_tr.fee_amount > 0 else ""
+                    queue_toast(
+                        f"Transfer #{saved_tr.id} {format_rupiah(saved_tr.amount)} "
+                        f"{saved_tr.from_account_name} → {saved_tr.to_account_name}{fee_note} tersimpan."
                     )
                     st.rerun()
                 except ValidationError as exc:
                     st.error(f"Gagal menyimpan transfer: {exc}")
 
-    st.subheader("Riwayat Transfer Antar-Akun")
+    st.markdown('<div class="pfa-section-title">Riwayat Transfer Antar-Akun</div>', unsafe_allow_html=True)
     if all_transfers:
         tr_df = pd.DataFrame(
             [
@@ -305,32 +274,26 @@ with tab_transfer:
 
 # --- TAB 3: REKONSILIASI SALDO ---
 with tab_reconcile:
-    st.subheader("Rekonsiliasi Saldo Akun")
-    st.caption(
-        "Cocokkan saldo tercatat sistem dengan saldo fisik / mutasi m-banking aktual. "
-        "Selisih (`actual_balance - system_balance`) tercatat rapi pada tabel audit `balance_reconciliations`."
-    )
-
     if not acc_labels:
-        st.warning("Belum ada akun aktif untuk direkonsiliasi.")
+        st.markdown(note_html("Belum ada akun aktif untuk direkonsiliasi.", "warn"), unsafe_allow_html=True)
     else:
-        with st.form("reconcile_form", clear_on_submit=True):
+        with st.form("reconcile_form", clear_on_submit=True, border=True):
             r1, r2 = st.columns(2)
             with r1:
                 rec_acc_label = st.selectbox("Pilih Akun", options=acc_labels)
                 rec_date = st.date_input("Tanggal Rekonsiliasi", value=ref_date)
             with r2:
                 rec_actual = st.text_input(
-                    "Saldo Aktual Sebenarnya (Rp, bilangan bulat)",
+                    "Saldo Aktual Sebenarnya (Rp)",
                     placeholder="Contoh: 450000",
+                    help="Selisih (saldo aktual − saldo sistem) dicatat sebagai audit di `balance_reconciliations`.",
                 )
                 rec_notes = st.text_input(
                     "Catatan Rekonsiliasi (opsional)",
                     max_chars=VALIDATION_LIMITS.max_description_length,
-                    placeholder="Contoh: Cek saldo m-banking akhir pekan",
+                    placeholder="Contoh: Cek saldo m-banking",
                 )
-            submit_rec = st.form_submit_button("Simpan Rekonsiliasi Saldo", type="primary")
-            if submit_rec:
+            if st.form_submit_button("Simpan Rekonsiliasi", type="primary"):
                 try:
                     saved_rec = service.reconcile_account_balance(
                         account_id=acc_options[rec_acc_label],
@@ -338,18 +301,15 @@ with tab_reconcile:
                         reconciliation_date=rec_date if isinstance(rec_date, date) else ref_date,
                         notes=rec_notes,
                     )
-                    st.session_state["ledger_feedback"] = (
-                        "success",
-                        f"Rekonsiliasi #{saved_rec.id} untuk {saved_rec.account_name} selesai: "
-                        f"Saldo sistem {format_rupiah(saved_rec.system_balance)} → "
-                        f"Aktual {format_rupiah(saved_rec.actual_balance)} "
-                        f"(selisih {format_signed_rupiah(saved_rec.discrepancy_amount)}).",
+                    queue_toast(
+                        f"Rekonsiliasi {saved_rec.account_name} selesai "
+                        f"(selisih {format_signed_rupiah(saved_rec.discrepancy_amount)})."
                     )
                     st.rerun()
                 except ValidationError as exc:
                     st.error(f"Gagal menyimpan rekonsiliasi: {exc}")
 
-    st.subheader("Riwayat Audit Rekonsiliasi Saldo")
+    st.markdown('<div class="pfa-section-title">Riwayat Audit Rekonsiliasi</div>', unsafe_allow_html=True)
     if all_reconciliations:
         rec_df = pd.DataFrame(
             [
@@ -369,10 +329,9 @@ with tab_reconcile:
     else:
         st.caption("Belum ada riwayat rekonsiliasi saldo.")
 
-# --- TAB 4: TAMBAH / KELOLA AKUN ---
-with tab_accounts:
-    st.subheader("Tambah Akun Keuangan Baru")
-    with st.form("create_account_form", clear_on_submit=True):
+# --- TAB 4: TAMBAH AKUN ---
+with tab_add:
+    with st.form("create_account_form", clear_on_submit=True, border=True):
         a1, a2, a3 = st.columns(3)
         with a1:
             new_acc_name = st.text_input(
@@ -388,22 +347,19 @@ with tab_accounts:
             )
         with a3:
             new_acc_balance = st.text_input(
-                "Saldo Awal (Rp, bilangan bulat)",
+                "Saldo Awal (Rp)",
                 value="0",
-                placeholder="Contoh: 1000000",
+                help="Bilangan bulat rupiah tanpa desimal.",
             )
-        submit_acc = st.form_submit_button("Tambah Akun", type="primary")
-        if submit_acc:
+        if st.form_submit_button("Tambah Akun", type="primary"):
             try:
                 created_acc = service.create_account(
                     name=new_acc_name,
                     account_type=new_acc_type,
                     initial_balance=new_acc_balance or 0,  # type: ignore[arg-type]
                 )
-                st.session_state["ledger_feedback"] = (
-                    "success",
-                    f"Akun '{created_acc.name}' ({ACCOUNT_TYPE_LABELS.get(created_acc.account_type, created_acc.account_type)}) "
-                    f"berhasil dibuat dengan saldo awal {format_rupiah(created_acc.initial_balance)}.",
+                queue_toast(
+                    f"Akun '{created_acc.name}' dibuat dengan saldo awal {format_rupiah(created_acc.initial_balance)}."
                 )
                 st.rerun()
             except ValidationError as exc:
