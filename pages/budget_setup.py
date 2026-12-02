@@ -110,6 +110,42 @@ with st.form("budget_period_form"):
     pct_total = int(savings_pct) + int(reward_pct) + int(buffer_pct)
     st.caption(f"Total persentase alokasi saat ini: **{pct_total}%** (wajib tepat **100%**).")
 
+    st.divider()
+    st.subheader("Kontrol Rollover Lanjutan (Rollover Guardrails — Phase 2)")
+    st.caption(
+        "Aturan berikut hanya membatasi pelepasan rollover **positif** agar surplus harian tidak memicu belanja berlebih. "
+        "Defisit (rollover negatif) tetap diterapkan 100% penuh."
+    )
+    g1, g2, g3 = st.columns(3)
+    with g1:
+        rollover_release_pct = st.number_input(
+            "Pelepasan Rollover Positif (%)",
+            min_value=0,
+            max_value=100,
+            value=int(period.rollover_release_percentage),
+            step=10,
+            format="%d",
+            help="Persentase rollover positif yang dilepas ke kapasitas harian (default 100%, misal 50% untuk lebih konservatif).",
+        )
+    with g2:
+        max_rollover_cap = st.number_input(
+            "Maksimum Rollover Harian (Rp, 0 = Tanpa Batas)",
+            min_value=0,
+            value=int(period.max_daily_rollover_cap or 0),
+            step=25_000,
+            format="%d",
+            help="Batas atas nominal rollover positif yang bisa dipakai dalam satu hari (0 berarti tanpa batas).",
+        )
+    with g3:
+        protected_savings_buf = st.number_input(
+            "Protected Savings Buffer (Rp)",
+            min_value=0,
+            value=int(period.protected_savings_buffer),
+            step=50_000,
+            format="%d",
+            help="Nominal penghematan yang dikunci dan tidak boleh digunakan untuk kapasitas belanja harian.",
+        )
+
     submitted = st.form_submit_button("Simpan Pengaturan Budget", type="primary")
     if submitted:
         try:
@@ -122,10 +158,14 @@ with st.form("budget_period_form"):
                 reward_percentage=int(reward_pct),
                 next_month_buffer_percentage=int(buffer_pct),
                 maximum_reward=int(maximum_reward),
+                rollover_release_percentage=int(rollover_release_pct),
+                max_daily_rollover_cap=int(max_rollover_cap) if int(max_rollover_cap) > 0 else None,
+                protected_savings_buffer=int(protected_savings_buf),
             )
             st.success(
                 f"Pengaturan budget {format_month_year(saved.year, saved.month)} berhasil disimpan: "
-                f"Monthly {format_rupiah(saved.monthly_budget)} | Daily {format_rupiah(saved.default_daily_budget)}."
+                f"Monthly {format_rupiah(saved.monthly_budget)} | Daily {format_rupiah(saved.default_daily_budget)} | "
+                f"Rollover Release {saved.rollover_release_percentage}%."
             )
             st.rerun()
         except ValidationError as exc:
@@ -142,6 +182,11 @@ if all_periods:
                 "Status Penutupan": "Tertutup (Terkonfirmasi)" if p.period_closed else "Terbuka",
                 "Monthly Budget": format_rupiah(p.monthly_budget),
                 "Daily Base Budget": format_rupiah(p.default_daily_budget),
+                "Rollover Release": f"{p.rollover_release_percentage}%",
+                "Cap Rollover/Hari": (
+                    format_rupiah(p.max_daily_rollover_cap) if p.max_daily_rollover_cap else "Tanpa Batas"
+                ),
+                "Protected Buffer": format_rupiah(p.protected_savings_buffer),
                 "Split (Tabungan / Reward / Buffer)": (
                     f"{p.savings_percentage}% / {p.reward_percentage}% / {p.next_month_buffer_percentage}%"
                 ),

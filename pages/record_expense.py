@@ -73,6 +73,13 @@ if not categories:
 else:
     cat_options = {f"{c.name}": int(c.id) for c in categories if c.id is not None}
     cat_names = list(cat_options.keys())
+    accounts = service.list_accounts(active_only=True)
+    acc_options = {
+        f"{a.name} (Saldo: {format_rupiah(a.current_balance)})": int(a.id)
+        for a in accounts
+        if a.id is not None
+    }
+    acc_labels = ["(Tanpa Akun — hanya catat budget)"] + list(acc_options.keys())
 
     with st.form("record_expense_form", clear_on_submit=True):
         st.subheader("Formulir Transaksi Pengeluaran")
@@ -92,12 +99,21 @@ else:
                 help="Masukkan bilangan bulat rupiah tanpa desimal (misal 45000 untuk Rp45.000).",
             )
 
-        selected_cat_name = st.selectbox(
-            "Kategori Pengeluaran",
-            options=["-- Pilih Kategori --"] + cat_names,
-            index=0,
-            help="Kategori wajib dipilih untuk menjaga integritas data dan kelayakan reward.",
-        )
+        ca1, ca2 = st.columns(2)
+        with ca1:
+            selected_cat_name = st.selectbox(
+                "Kategori Pengeluaran",
+                options=["-- Pilih Kategori --"] + cat_names,
+                index=0,
+                help="Kategori wajib dipilih untuk menjaga integritas data dan kelayakan reward.",
+            )
+        with ca2:
+            selected_acc_label = st.selectbox(
+                "Akun Sumber Dana (opsional)",
+                options=acc_labels,
+                index=0,
+                help="Jika dipilih, saldo akun terkait akan otomatis dikurangi secara deterministik.",
+            )
 
         description = st.text_input(
             "Deskripsi Transaksi",
@@ -132,6 +148,7 @@ else:
                 if not amount_text.strip():
                     raise ValidationError("Nominal pengeluaran wajib diisi dan lebih besar dari Rp0.")
 
+                chosen_account_id = acc_options.get(selected_acc_label)
                 saved_tx = service.record_expense(
                     transaction_date=tx_date if isinstance(tx_date, date) else default_tx_date,
                     amount=amount_text,  # divalidasi ketat sebagai integer rupiah (menolak float!)
@@ -140,11 +157,13 @@ else:
                     is_reward=bool(is_reward),
                     is_complete=bool(is_complete),
                     require_category=True,
+                    account_id=chosen_account_id,
                 )
+                acc_note = f" | Akun: {saved_tx.account_name}" if saved_tx.account_name else ""
                 st.session_state["last_saved_tx_message"] = (
                     f"Transaksi berhasil disimpan (#{saved_tx.id}): "
                     f"{format_rupiah(saved_tx.amount)} pada {format_indonesian_date(saved_tx.transaction_date)} "
-                    f"[{selected_cat_name}]"
+                    f"[{selected_cat_name}]{acc_note}"
                     + (" — Pengeluaran Reward" if saved_tx.is_reward else "")
                 )
                 st.rerun()

@@ -431,17 +431,47 @@ def _build_current_month_txs(
     return txs
 
 
+def _pick_dummy_account_id(
+    cat_name: str,
+    amount: int,
+    is_reward: bool,
+    acc_ids: dict[str, int],
+) -> int | None:
+    """Memilih akun dummy sintetis yang realistis untuk setiap kategori transaksi."""
+    if is_reward:
+        return acc_ids.get("Dompet Reward")
+    if cat_name in ("Tagihan & Utilitas", "Pendidikan & Pengembangan"):
+        return acc_ids.get("Bank BCA")
+    if cat_name in ("Transportasi", "Hiburan & Gaya Hidup"):
+        return acc_ids.get("GoPay")
+    if cat_name == "Makanan & Minuman":
+        return acc_ids.get("Dompet Tunai") if amount <= 45_000 else acc_ids.get("GoPay")
+    if cat_name in ("Kebutuhan Harian", "Kesehatan"):
+        return acc_ids.get("Bank Mandiri")
+    return acc_ids.get("Bank BCA")
+
+
 def load_dummy_data(
     db_path: str | Path | None = None,
     *,
     reference_date: date | None = None,
     replace_existing: bool = False,
 ) -> dict[str, int]:
-    """Memuat dummy seed data sintetis untuk 3 periode bulan (M-2, M-1, M).
+    """Memuat dummy seed data sintetis untuk 4 periode bulan (M-3, M-2, M-1, M) + Personal Ledger Phase 2.
 
     Jika `replace_existing=False` dan sudah ada transaksi pada database,
     fungsi tidak menggandakan data dan mengembalikan jumlah penambahan 0.
     """
+    from datetime import datetime, timezone
+
+    from models.domain import Account, AccountTransfer, BalanceReconciliation, IncomeEntry
+    from repositories.sqlite_repositories import (
+        SQLiteAccountRepository,
+        SQLiteIncomeRepository,
+        SQLiteReconciliationRepository,
+        SQLiteTransferRepository,
+    )
+
     resolved_path = initialize_database(db_path, seed_defaults=True)
     ref = reference_date or date.today()
 
@@ -449,6 +479,10 @@ def load_dummy_data(
     period_repo = SQLiteBudgetPeriodRepository(cm)
     cat_repo = SQLiteCategoryRepository(cm)
     tx_repo = SQLiteTransactionRepository(cm)
+    acc_repo = SQLiteAccountRepository(cm)
+    inc_repo = SQLiteIncomeRepository(cm)
+    tr_repo = SQLiteTransferRepository(cm)
+    recon_repo = SQLiteReconciliationRepository(cm)
 
     with cm.connection() as conn:
         existing_tx_count = int(
@@ -461,6 +495,10 @@ def load_dummy_data(
             return {
                 "periods_created": 0,
                 "transactions_created": 0,
+                "accounts_created": 0,
+                "incomes_created": 0,
+                "transfers_created": 0,
+                "reconciliations_created": 0,
                 "existing_periods": existing_periods,
                 "existing_transactions": existing_tx_count,
             }
@@ -470,18 +508,52 @@ def load_dummy_data(
                 raise PermissionError(
                     f"Penghapusan data ditolak: '{resolved_path}' bukan file database dummy/test yang aman."
                 )
+            conn.execute("DELETE FROM balance_reconciliations;")
+            conn.execute("DELETE FROM account_transfers;")
+            conn.execute("DELETE FROM income_entries;")
             conn.execute("DELETE FROM transactions;")
+            conn.execute("DELETE FROM accounts;")
             conn.execute("DELETE FROM budget_periods;")
+
+    # 1. Buat 6 akun sintetis Phase 2 Personal Ledger
+    dummy_accounts_spec = (
+        ("Bank BCA", "bank", 6_500_000),
+        ("Bank Mandiri", "bank", 3_200_000),
+        ("GoPay", "ewallet", 650_000),
+        ("Dompet Tunai", "cash", 450_000),
+        ("Tabungan Utama", "savings", 12_000_000),
+        ("Dompet Reward", "reward_wallet", 200_000),
+    )
+    acc_ids: dict[str, int] = {}
+    accounts_created = 0
+    for acc_name, acc_type, init_bal in dummy_accounts_spec:
+        existing_acc = acc_repo.get_by_name(acc_name)
+        if existing_acc is None:
+            created_acc = acc_repo.create(
+                Account(
+                    id=None,
+                    name=acc_name,
+                    account_type=acc_type,
+                    initial_balance=init_bal,
+                    current_balance=init_bal,
+                    is_active=True,
+                )
+            )
+            assert created_acc.id is not None
+            acc_ids[acc_name] = created_acc.id
+            accounts_created += 1
+        else:
+            assert existing_acc.id is not None
+            acc_ids[acc_name] = existing_acc.id
 
     categories = cat_repo.list_all(active_only=False)
     cat_ids = {cat.name: int(cat.id) for cat in categories if cat.id is not None}
+    id_to_cat_name = {cid: cname for cname, cid in cat_ids.items()}
 
     y_prev3, m_prev3 = shift_year_month(ref.year, ref.month, -3)
     y_prev2, m_prev2 = shift_year_month(ref.year, ref.month, -2)
     y_prev1, m_prev1 = shift_year_month(ref.year, ref.month, -1)
     y_curr, m_curr = ref.year, ref.month
-
-    from datetime import datetime, timezone
 
     closed_m1_timestamp = datetime(y_curr, m_curr, 1, 9, 0, tzinfo=timezone.utc)
 
@@ -514,7 +586,7 @@ def load_dummy_data(
             period_closed=False,
             closed_at=None,
         ),
-        # M-1: Bulan selesai, SUDAH DITUTUP & TERKONFIRMASI -> reward terbuka & edit ditolak sampai reopen
+        # M-1: Bulan selesai, SUDAH DITUTUP & TERKONFIRMASI -> reward terbuka & siap disalurkan ke Tabungan/Dompet Reward
         BudgetPeriod(
             id=None,
             year=y_prev1,
@@ -543,9 +615,12 @@ def load_dummy_data(
             closed_at=None,
         ),
     ]
+    saved_periods: dict[tuple[int, int], BudgetPeriod] = {}
     for period in periods:
-        period_repo.upsert(period)
+        saved_p = period_repo.upsert(period)
+        saved_periods[(saved_p.year, saved_p.month)] = saved_p
 
+    # 2. Catat seluruh transaksi pengeluaran dummy (terhubung ke akun)
     all_txs: list[Transaction] = []
     all_txs.extend(_build_healthy_completed_month_txs(y_prev3, m_prev3, cat_ids))
     all_txs.extend(_build_at_risk_completed_month_txs(y_prev2, m_prev2, cat_ids))
@@ -561,18 +636,169 @@ def load_dummy_data(
             description="Hadiah kopi dan buku dari alokasi reward periode sebelumnya (dummy)",
             is_reward=True,
             is_complete=True,
+            account_id=acc_ids["Dompet Reward"],
         )
     )
     all_txs.extend(_build_current_month_txs(y_curr, m_curr, ref.day, cat_ids))
 
     for tx in all_txs:
+        if tx.account_id is None and tx.category_id is not None:
+            cat_name = id_to_cat_name.get(tx.category_id, "Lainnya")
+            tx.account_id = _pick_dummy_account_id(cat_name, tx.amount, tx.is_reward, acc_ids)
         tx_repo.create(tx)
+
+    # 3. Catat pemasukan (income_entries) sintetis untuk setiap periode
+    dummy_incomes: list[IncomeEntry] = [
+        IncomeEntry(
+            id=None,
+            period_id=saved_periods[(y_prev3, m_prev3)].id,
+            account_id=acc_ids["Bank Mandiri"],
+            entry_date=date(y_prev3, m_prev3, 1),
+            amount=8_500_000,
+            source="Gaji Bulanan",
+            notes="Gaji bulanan sintetis (dummy)",
+        ),
+        IncomeEntry(
+            id=None,
+            period_id=saved_periods[(y_prev2, m_prev2)].id,
+            account_id=acc_ids["Bank Mandiri"],
+            entry_date=date(y_prev2, m_prev2, 1),
+            amount=8_500_000,
+            source="Gaji Bulanan",
+            notes="Gaji bulanan sintetis (dummy)",
+        ),
+        IncomeEntry(
+            id=None,
+            period_id=saved_periods[(y_prev1, m_prev1)].id,
+            account_id=acc_ids["Bank Mandiri"],
+            entry_date=date(y_prev1, m_prev1, 1),
+            amount=8_500_000,
+            source="Gaji Bulanan",
+            notes="Gaji bulanan sintetis (dummy)",
+        ),
+        IncomeEntry(
+            id=None,
+            period_id=saved_periods[(y_prev1, m_prev1)].id,
+            account_id=acc_ids["Bank BCA"],
+            entry_date=date(y_prev1, m_prev1, 12),
+            amount=1_250_000,
+            source="Freelance & Proyek",
+            notes="Honor proyek konsultasi sintetis (dummy)",
+        ),
+        IncomeEntry(
+            id=None,
+            period_id=saved_periods[(y_curr, m_curr)].id,
+            account_id=acc_ids["Bank Mandiri"],
+            entry_date=date(y_curr, m_curr, 1),
+            amount=8_500_000,
+            source="Gaji Bulanan",
+            notes="Gaji bulanan berjalan sintetis (dummy)",
+        ),
+    ]
+    if ref.day >= 5:
+        dummy_incomes.append(
+            IncomeEntry(
+                id=None,
+                period_id=saved_periods[(y_curr, m_curr)].id,
+                account_id=acc_ids["Bank BCA"],
+                entry_date=date(y_curr, m_curr, 5),
+                amount=750_000,
+                source="Bonus & Tunjangan",
+                notes="Tunjangan kinerja sintetis (dummy)",
+            )
+        )
+    for inc in dummy_incomes:
+        inc_repo.create(inc)
+
+    # 4. Catat transfer antar-akun sintetis (termasuk 1 transfer berbiaya admin di bulan berjalan M)
+    transfers_created = 0
+    tr_repo.create(
+        AccountTransfer(
+            id=None,
+            from_account_id=acc_ids["Bank Mandiri"],
+            to_account_id=acc_ids["Bank BCA"],
+            transfer_date=date(y_prev1, m_prev1, 2),
+            amount=3_000_000,
+            fee_amount=0,
+            notes="Pemindahan alokasi operasional bulanan (dummy)",
+        )
+    )
+    transfers_created += 1
+
+    tr_repo.create(
+        AccountTransfer(
+            id=None,
+            from_account_id=acc_ids["Bank Mandiri"],
+            to_account_id=acc_ids["Tabungan Utama"],
+            transfer_date=date(y_prev1, m_prev1, 3),
+            amount=2_500_000,
+            fee_amount=0,
+            notes="Setoran rutin tabungan bulanan (dummy)",
+        )
+    )
+    transfers_created += 1
+
+    # Transfer top-up GoPay di bulan berjalan M dengan biaya admin Rp2.500 (tercatat sebagai expense)
+    curr_tr_day = min(2, ref.day)
+    fee_tx = tx_repo.create(
+        Transaction(
+            id=None,
+            transaction_date=date(y_curr, m_curr, curr_tr_day),
+            transaction_type="expense",
+            amount=2_500,
+            category_id=cat_ids["Tagihan & Utilitas"],
+            description="Biaya admin transfer Bank BCA ke GoPay (top-up rutin dummy)",
+            is_reward=False,
+            is_complete=True,
+            account_id=acc_ids["Bank BCA"],
+        )
+    )
+    tr_repo.create(
+        AccountTransfer(
+            id=None,
+            from_account_id=acc_ids["Bank BCA"],
+            to_account_id=acc_ids["GoPay"],
+            transfer_date=date(y_curr, m_curr, curr_tr_day),
+            amount=500_000,
+            fee_amount=2_500,
+            fee_transaction_id=fee_tx.id,
+            notes="Top-up rutin GoPay (dummy)",
+        )
+    )
+    transfers_created += 1
+
+    # 5. Hitung ulang saldo seluruh akun lalu tambahkan 1 contoh rekonsiliasi saldo Dompet Tunai
+    acc_repo.recalculate_all_balances()
+    cash_acc = acc_repo.get_by_id(acc_ids["Dompet Tunai"])
+    reconciliations_created = 0
+    if cash_acc is not None:
+        # Pastikan actual_balance >= 0
+        target_actual = max(0, cash_acc.current_balance + 15_000)
+        recon_repo.create(
+            BalanceReconciliation(
+                id=None,
+                account_id=acc_ids["Dompet Tunai"],
+                reconciliation_date=date(y_curr, m_curr, min(6, ref.day)),
+                system_balance=cash_acc.current_balance,
+                actual_balance=target_actual,
+                discrepancy_amount=target_actual - cash_acc.current_balance,
+                notes="Penyesuaian hitung fisik uang tunai dompet (dummy)",
+            )
+        )
+        reconciliations_created = 1
+        acc_repo.recalculate_balance(acc_ids["Dompet Tunai"])
+
+    total_txs_created = len(all_txs) + 1  # termasuk 1 fee transaction transfer
 
     return {
         "periods_created": len(periods),
-        "transactions_created": len(all_txs),
+        "transactions_created": total_txs_created,
+        "accounts_created": accounts_created,
+        "incomes_created": len(dummy_incomes),
+        "transfers_created": transfers_created,
+        "reconciliations_created": reconciliations_created,
         "existing_periods": len(periods),
-        "existing_transactions": len(all_txs),
+        "existing_transactions": total_txs_created,
     }
 
 
@@ -608,10 +834,18 @@ def reset_dummy_database(
             "db_path": str(resolved_path),
             "periods_created": summary["periods_created"],
             "transactions_created": summary["transactions_created"],
+            "accounts_created": summary["accounts_created"],
+            "incomes_created": summary["incomes_created"],
+            "transfers_created": summary["transfers_created"],
+            "reconciliations_created": summary["reconciliations_created"],
         }
 
     return {
         "db_path": str(resolved_path),
         "periods_created": 0,
         "transactions_created": 0,
+        "accounts_created": 0,
+        "incomes_created": 0,
+        "transfers_created": 0,
+        "reconciliations_created": 0,
     }

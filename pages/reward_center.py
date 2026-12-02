@@ -205,6 +205,77 @@ if not rw.is_unlocked and rw.verified_monthly_savings > 0:
     )
     st.dataframe(sim_df, width="stretch", hide_index=True)
 
+# ------------------------------------------------------------------
+# Panel Penyaluran Alokasi Tabungan & Dompet Reward (Phase 2 Ledger)
+# ------------------------------------------------------------------
+if period.period_closed and rw.is_unlocked:
+    st.divider()
+    st.subheader("Penyaluran Alokasi ke Akun Tabungan & Dompet Reward")
+    if period.reward_disbursed_at is not None:
+        disbursed_str = period.reward_disbursed_at.strftime("%Y-%m-%d %H:%M UTC")
+        st.success(
+            f"**Alokasi periode ini sudah disalurkan pada `{disbursed_str}`.** "
+            f"Tabungan ({format_rupiah(rw.savings_allocation)}) dan Reward Allowance "
+            f"({format_rupiah(rw.reward_allowance)}) telah dipindahkan ke akun tujuan."
+        )
+    else:
+        st.info(
+            "Periode sudah ditutup dan reward berstatus **Terbuka**. Anda dapat langsung memindahkan "
+            f"**Tabungan ({format_rupiah(rw.savings_allocation)})** ke akun Tabungan dan "
+            f"**Reward Allowance ({format_rupiah(rw.reward_allowance)})** ke akun Dompet Reward "
+            "melalui transfer internal bebas biaya admin."
+        )
+        active_accounts = service.list_accounts(active_only=True)
+        source_candidates = [
+            a for a in active_accounts if a.account_type in ("bank", "ewallet", "cash") and a.id is not None
+        ]
+        savings_candidates = [
+            a for a in active_accounts if a.account_type == "savings" and a.id is not None
+        ]
+        reward_candidates = [
+            a for a in active_accounts if a.account_type == "reward_wallet" and a.id is not None
+        ]
+
+        if not source_candidates or (rw.savings_allocation > 0 and not savings_candidates) or (
+            rw.reward_allowance > 0 and not reward_candidates
+        ):
+            st.warning(
+                "Pastikan tersedia akun sumber operasional (Bank/E-Wallet/Tunai), akun bertipe **Tabungan (`savings`)**, "
+                "dan akun bertipe **Dompet Reward (`reward_wallet`)** di menu **Akun & Saldo**."
+            )
+        else:
+            with st.form("disburse_reward_form"):
+                dc1, dc2, dc3 = st.columns(3)
+                src_map = {f"{a.name} ({format_rupiah(a.current_balance)})": int(a.id) for a in source_candidates if a.id}
+                sav_map = {f"{a.name} ({format_rupiah(a.current_balance)})": int(a.id) for a in savings_candidates if a.id}
+                rew_map = {f"{a.name} ({format_rupiah(a.current_balance)})": int(a.id) for a in reward_candidates if a.id}
+                with dc1:
+                    sel_src = st.selectbox("Akun Sumber Dana", options=list(src_map.keys()))
+                with dc2:
+                    sel_sav = st.selectbox("Akun Tabungan Tujuan", options=list(sav_map.keys())) if sav_map else None
+                with dc3:
+                    sel_rew = st.selectbox("Akun Dompet Reward Tujuan", options=list(rew_map.keys())) if rew_map else None
+
+                if st.form_submit_button("Salurkan Alokasi ke Tabungan & Dompet Reward", type="primary"):
+                    try:
+                        res = service.disburse_period_reward_and_savings(
+                            year,
+                            month,
+                            source_account_id=src_map[sel_src],
+                            savings_account_id=sav_map[sel_sav] if sel_sav else None,
+                            reward_account_id=rew_map[sel_rew] if sel_rew else None,
+                            disbursement_date=ref_date,
+                            as_of_date=ref_date,
+                        )
+                        st.session_state["period_action_feedback"] = (
+                            "success",
+                            f"Penyaluran berhasil: Tabungan {format_rupiah(res.savings_amount)} dan "
+                            f"Reward {format_rupiah(res.reward_amount)} telah dipindahkan ke akun tujuan.",
+                        )
+                        st.rerun()
+                    except ValidationError as exc:
+                        st.error(f"Penyaluran gagal: {exc}")
+
 st.divider()
 left_col, right_col = st.columns(2)
 

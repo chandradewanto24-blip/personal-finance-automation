@@ -53,8 +53,8 @@ if not is_saved_period:
         f"{format_rupiah(period_obj.default_daily_budget)}/hari). Buka menu **Pengaturan Budget** untuk menyimpan target khusus."
     )
 
-# Tampilkan guardrail jika effective available budget dibatasi oleh sisa budget bulanan
-if focus is not None and focus.is_monthly_cap_applied and focus.guardrail_message:
+# Tampilkan guardrail jika effective available budget dibatasi oleh sisa budget bulanan atau kontrol rollover Phase 2
+if focus is not None and (focus.is_monthly_cap_applied or focus.rollover_guardrail_applied) and focus.guardrail_message:
     render_guardrail_alert(focus.guardrail_message)
 
 # ------------------------------------------------------------------
@@ -92,30 +92,36 @@ if focus is not None:
             if focus.opening_rollover < 0
             else "neutral"
         )
+        open_sub = (
+            f"Rollover dilepas ke hari ini: {format_signed_rupiah(focus.usable_opening_rollover)} (guardrail rollover aktif)"
+            if focus.rollover_guardrail_applied
+            else "Saldo rollover penutupan yang dibawa dari hari sebelumnya"
+        )
         render_metric_card(
             "Rollover Awal",
             format_signed_rupiah(focus.opening_rollover),
-            "Saldo rollover penutupan yang dibawa dari hari sebelumnya",
+            open_sub,
             status_label=open_label,
             status_tone=open_tone,
         )
     with d_r1_c3:
         avail_subtitle = (
             f"Budget Dasar {format_rupiah(focus.daily_base_budget)} "
-            f"+ Rollover Awal {format_signed_rupiah(focus.opening_rollover)}"
+            f"+ Rollover Dilepas {format_signed_rupiah(focus.usable_opening_rollover)}"
         )
         if focus.is_monthly_cap_applied:
             avail_subtitle += (
                 f" (dibatasi sisa bulanan dari {format_rupiah(focus.available_before_monthly_cap)})"
             )
+        any_guardrail = focus.is_monthly_cap_applied or focus.rollover_guardrail_applied
         render_metric_card(
             "Kapasitas Efektif Hari Ini",
             format_rupiah(focus.effective_available_today),
             avail_subtitle,
-            status_label="Guardrail Aktif" if focus.is_monthly_cap_applied else "Tersedia",
+            status_label="Guardrail Aktif" if any_guardrail else "Tersedia",
             status_tone=(
                 "yellow"
-                if focus.is_monthly_cap_applied
+                if any_guardrail
                 else "green"
                 if focus.effective_available_today >= 0
                 else "red"
@@ -175,9 +181,9 @@ if focus is not None:
     )
 
 # ------------------------------------------------------------------
-# BARIS ARUS KAS KELUAR BULANAN: Pengeluaran Budget Utama, Pengeluaran Reward, Total Arus Kas Keluar
+# BARIS ARUS KAS BULANAN: Outflow (Core + Reward) & Inflow vs Net Cash Flow
 # ------------------------------------------------------------------
-st.subheader("Ringkasan Arus Kas Keluar Bulanan")
+st.subheader("Ringkasan Arus Kas Bulanan (Inflow vs Outflow)")
 co1, co2, co3 = st.columns(3)
 with co1:
     render_metric_card(
@@ -202,6 +208,41 @@ with co3:
         "Formula: Pengeluaran Budget Utama + Pengeluaran Reward (tanpa double counting)",
         status_label="Total Kas Keluar",
         status_tone="neutral",
+    )
+
+cf1, cf2, cf3 = st.columns(3)
+with cf1:
+    render_metric_card(
+        "Total Pemasukan Kas (Inflow)",
+        format_rupiah(ms.total_cash_inflow),
+        f"{len(snapshot.incomes)} catatan pemasukan periode ini (tidak mengubah target budget)",
+        status_label="Cash Inflow",
+        status_tone="green" if ms.total_cash_inflow > 0 else "neutral",
+    )
+with cf2:
+    net_tone = "green" if ms.net_cash_flow > 0 else "red" if ms.net_cash_flow < 0 else "neutral"
+    net_label = "Surplus Kas" if ms.net_cash_flow > 0 else "Defisit Kas" if ms.net_cash_flow < 0 else "Impas"
+    render_metric_card(
+        "Arus Kas Bersih (Net Cash Flow)",
+        format_signed_rupiah(ms.net_cash_flow),
+        "Formula: Total Pemasukan Kas − Total Arus Kas Keluar",
+        status_label=net_label,
+        status_tone=net_tone,
+    )
+with cf3:
+    ledger = snapshot.ledger_summary
+    nw_val = format_rupiah(ledger.total_net_worth) if ledger is not None else format_rupiah(0)
+    nw_sub = (
+        f"Likuid: {format_rupiah(ledger.liquid_balance)} | Tabungan: {format_rupiah(ledger.savings_balance)}"
+        if ledger is not None
+        else "Aktifkan akun di menu Akun & Saldo"
+    )
+    render_metric_card(
+        "Total Kekayaan Bersih (Ledger)",
+        nw_val,
+        nw_sub,
+        status_label=f"{ledger.active_account_count} Akun Aktif" if ledger else "Ledger",
+        status_tone="green" if ledger and ledger.total_net_worth >= 0 else "neutral",
     )
 
 # ------------------------------------------------------------------

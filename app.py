@@ -1,4 +1,4 @@
-"""Entry point aplikasi Streamlit Phase 1 — Personal Finance Budget Control MVP.
+"""Entry point aplikasi Streamlit Phase 2 — Personal Auto-Finance (Kontrol Budget & Ledger).
 
 Arsitektur:
 - `app.py` hanya bertindak sebagai router navigasi & inisialisasi UI.
@@ -12,7 +12,7 @@ import streamlit as st
 
 from components.sidebar import render_shared_sidebar
 from components.styles import inject_global_styles
-from config.settings import APP_NAME
+from config.settings import APP_NAME, get_database_backend
 from database.migrations import initialize_database
 
 st.set_page_config(
@@ -22,8 +22,9 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
-# Inisialisasi schema database secara aman (idempotent) setiap kali aplikasi dimulai
-initialize_database()
+# Inisialisasi schema SQLite lokal secara aman (idempotent) ketika backend SQLite aktif
+if get_database_backend() == "sqlite":
+    initialize_database()
 inject_global_styles()
 render_shared_sidebar()
 
@@ -32,7 +33,9 @@ navigation = st.navigation(
         "Ringkasan Utama": [
             st.Page("pages/dashboard.py", title="Dashboard", icon=":material/dashboard:", default=True),
             st.Page("pages/record_expense.py", title="Catat Pengeluaran", icon=":material/add_circle:"),
+            st.Page("pages/auto_import.py", title="Auto-Input & Import", icon=":material/bolt:"),
             st.Page("pages/transactions.py", title="Riwayat Transaksi", icon=":material/receipt_long:"),
+            st.Page("pages/accounts_ledger.py", title="Akun & Saldo", icon=":material/account_balance_wallet:"),
         ],
         "Analisis Budget & KPI": [
             st.Page("pages/daily_summary.py", title="Ringkasan Harian", icon=":material/today:"),

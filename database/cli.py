@@ -36,18 +36,46 @@ def _print_status(db_path: Path) -> None:
             "SELECT COUNT(*) FROM transactions WHERE deleted_at IS NOT NULL;"
         ).fetchone()[0]
         settings = conn.execute("SELECT COUNT(*) FROM application_settings;").fetchone()[0]
+        tables = {
+            r[0]
+            for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table';").fetchall()
+        }
+        accounts = (
+            conn.execute("SELECT COUNT(*) FROM accounts;").fetchone()[0]
+            if "accounts" in tables
+            else 0
+        )
+        incomes = (
+            conn.execute("SELECT COUNT(*) FROM income_entries WHERE is_deleted = 0;").fetchone()[0]
+            if "income_entries" in tables
+            else 0
+        )
+        transfers = (
+            conn.execute("SELECT COUNT(*) FROM account_transfers;").fetchone()[0]
+            if "account_transfers" in tables
+            else 0
+        )
+        recons = (
+            conn.execute("SELECT COUNT(*) FROM balance_reconciliations;").fetchone()[0]
+            if "balance_reconciliations" in tables
+            else 0
+        )
 
     print(f"Path Database     : {db_path}")
     print(f"Periode Budget    : {periods}")
     print(f"Kategori          : {categories}")
+    print(f"Akun Ledger       : {accounts}")
     print(f"Transaksi Aktif   : {active_tx}")
     print(f"Transaksi Dihapus : {deleted_tx}")
+    print(f"Pemasukan Aktif   : {incomes}")
+    print(f"Transfer Akun     : {transfers}")
+    print(f"Rekonsiliasi      : {recons}")
     print(f"Konfigurasi       : {settings}")
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="CLI Pengelolaan Database Dummy Phase 1 (Personal Finance Automation)"
+        description="CLI Pengelolaan Database Dummy Phase 2 (Personal Auto-Finance)"
     )
     parser.add_argument(
         "command",
@@ -88,13 +116,16 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 print(
                     f"Dummy data berhasil dimuat: {result['periods_created']} periode budget, "
-                    f"{result['transactions_created']} transaksi sintetis."
+                    f"{result['accounts_created']} akun, {result['transactions_created']} transaksi, "
+                    f"{result['incomes_created']} pemasukan, {result['transfers_created']} transfer."
                 )
         elif args.command == "reset":
             result = reset_dummy_database(target_path, reload_seed=not args.empty)
             print(
                 f"Database dummy berhasil di-reset ({result['db_path']}): "
-                f"{result['periods_created']} periode, {result['transactions_created']} transaksi."
+                f"{result['periods_created']} periode, {result['accounts_created']} akun, "
+                f"{result['transactions_created']} transaksi, {result['incomes_created']} pemasukan, "
+                f"{result['transfers_created']} transfer."
             )
         elif args.command == "status":
             _print_status(target_path)

@@ -14,8 +14,8 @@ from utils.formatting import format_indonesian_date, format_month_year
 
 
 def get_service() -> BudgetControlService:
-    """Mengembalikan instance `BudgetControlService` terhubung ke SQLite Phase 1."""
-    return BudgetControlService.from_sqlite()
+    """Mengembalikan instance `BudgetControlService` (PostgreSQL jika DATABASE_URL aktif, selain itu SQLite lokal)."""
+    return BudgetControlService.from_env()
 
 
 def render_shared_sidebar() -> tuple[int, int, date]:
@@ -99,8 +99,8 @@ def render_shared_sidebar() -> tuple[int, int, date]:
 
         st.divider()
         st.caption(
-            "Data di aplikasi ini adalah **dummy data sintetis** untuk demonstrasi Phase 1. "
-            "Jangan masukkan data finansial pribadi nyata."
+            "Data di aplikasi ini adalah **dummy data sintetis** untuk demonstrasi Phase 2 Personal Auto-Finance. "
+            "Jangan masukkan data finansial pribadi nyata ke lingkungan demo."
         )
 
     return (

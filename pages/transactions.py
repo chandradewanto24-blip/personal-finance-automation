@@ -77,6 +77,7 @@ else:
                 "ID": tx.id,
                 "Tanggal": tx.transaction_date.isoformat(),
                 "Kategori": tx.category_name or "Tanpa Kategori",
+                "Akun": tx.account_name or "-",
                 "Nominal": format_rupiah(tx.amount),
                 "Deskripsi": tx.description or "-",
                 "Jenis": "Reward" if tx.is_reward else "Reguler",
@@ -129,6 +130,15 @@ else:
             else 0
         )
 
+        all_accounts = service.list_accounts(active_only=False)
+        acc_name_map = {a.name: int(a.id) for a in all_accounts if a.id is not None}
+        acc_choices = ["(Tanpa Akun)"] + list(acc_name_map.keys())
+        current_acc_idx = (
+            acc_choices.index(selected_tx.account_name)
+            if selected_tx.account_name in acc_choices
+            else 0
+        )
+
         with st.form("edit_transaction_form"):
             e1, e2 = st.columns(2)
             with e1:
@@ -139,11 +149,20 @@ else:
                     value=str(selected_tx.amount),
                 )
 
-            edit_cat_name = st.selectbox(
-                "Kategori",
-                options=active_cat_names,
-                index=current_cat_idx,
-            )
+            ec1, ec2 = st.columns(2)
+            with ec1:
+                edit_cat_name = st.selectbox(
+                    "Kategori",
+                    options=active_cat_names,
+                    index=current_cat_idx,
+                )
+            with ec2:
+                edit_acc_name = st.selectbox(
+                    "Akun Sumber Dana",
+                    options=acc_choices,
+                    index=current_acc_idx,
+                )
+
             edit_desc = st.text_input(
                 "Deskripsi",
                 value=selected_tx.description,
@@ -159,6 +178,9 @@ else:
             if save_edit:
                 try:
                     assert selected_tx.id is not None
+                    new_acc_id = (
+                        None if edit_acc_name == "(Tanpa Akun)" else acc_name_map.get(edit_acc_name)
+                    )
                     service.update_expense(
                         selected_tx.id,
                         transaction_date=edit_date if isinstance(edit_date, date) else selected_tx.transaction_date,
@@ -167,9 +189,10 @@ else:
                         description=edit_desc,
                         is_reward=bool(edit_is_reward),
                         is_complete=bool(edit_is_complete),
+                        account_id=new_acc_id,
                     )
                     st.success(
-                        f"Transaksi #{selected_tx.id} berhasil diperbarui. Rollover dan KPI telah dihitung ulang."
+                        f"Transaksi #{selected_tx.id} berhasil diperbarui. Rollover, KPI, dan saldo akun telah dihitung ulang."
                     )
                     st.rerun()
                 except ValidationError as exc:
