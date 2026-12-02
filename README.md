@@ -53,19 +53,29 @@ Membantu pengguna mengelola arus kas pribadi secara menyeluruh dan disiplin tanp
 
 ---
 
-## 3. Halaman Aplikasi (11 Halaman Streamlit)
+## 3. Halaman Aplikasi (5 Workspace Fokus & Kalender Budget Interaktif)
 
-1. **Dashboard** (`pages/dashboard.py`): 6 komponen Rollover UX + peringatan Rollover Guardrails + 6 kartu Arus Kas (Core, Reward, Total Outflow, Cash Inflow, Net Cash Flow, Net Worth Ledger) + KPI + Forecast + Status Reward + 3 grafik Plotly.
-2. **Catat Pengeluaran** (`pages/record_expense.py`): Form pengeluaran integer rupiah dengan pilihan opsional *Akun Sumber Dana*, `is_reward`, dan `is_complete`.
-3. **Auto-Input & Import** (`pages/auto_import.py`): Tab **Smart Quick-Input** (1-baris + pratinjau editable) dan Tab **Batch Auto-Import CSV** (contoh CSV sintetis + pemetaan kolom + dry-run preview + deduplikasi).
-4. **Riwayat Transaksi** (`pages/transactions.py`): Filter, kolom *Akun*, Edit (termasuk pindah akun), Soft Delete, dan Restore.
-5. **Akun & Saldo** (`pages/accounts_ledger.py`): Kartu Net Worth, Likuid, Tabungan, Dompet Reward, tabel akun, serta tab Catat Pemasukan, Transfer Antar-Akun, Rekonsiliasi Saldo, dan Tambah Akun.
-6. **Ringkasan Harian** (`pages/daily_summary.py`): Audit harian rollover & guardrail.
-7. **Ringkasan Mingguan** (`pages/weekly_summary.py`): Agregasi Senin–Minggu & Saldo Rollover Akhir Minggu.
-8. **Ringkasan Bulanan & KPI** (`pages/monthly_kpi_forecast.py`): 8 KPI, batas harian sisa bulan, dan forecast.
-9. **Evaluasi Reward** (`pages/reward_center.py`): Penutupan & konfirmasi periode akhir bulan, pembukaan kembali, alokasi reward, serta tombol **Salurkan Alokasi ke Tabungan & Dompet Reward**.
-10. **Pengaturan Budget** (`pages/budget_setup.py`): Target bulanan/harian, split 80/10/10, maksimum reward, serta 3 konfigurasi **Rollover Guardrails Phase 2**.
-11. **Pengaturan & Dummy Data** (`pages/settings.py`): Default sistem (`application_settings`), status kesiapan backend PostgreSQL/Supabase, dan manajemen *init*/*seed*/*reset* dummy DB.
+Navigasi disederhanakan dari 11 menu menjadi **5 workspace fokus** dengan **Auto-Seed Cold-Boot** (otomatis mengisi dummy data bila database masih kosong), pemilihan default ke **periode `open` terbaru**, sidebar 1-dropdown (*Simulasi Tanggal* terlipat), dan palet fintech tenang (`.streamlit/config.toml` + `utils/ui_theme.py` dengan `tabular-nums`):
+
+1. **Ringkasan & Kalender (`pages/command_center.py`)**:
+   - *Inline Quick-Input* 1 baris langsung di bagian atas (`makan siang 35rb bca`, `kopi 45k reward gopay`, `tf bca ke gopay 200rb admin 2500`).
+   - Hero card **Sisa Jatah Hari Ini** lengkap dengan rincian *Budget Dasar*, *Rollover Dilepas*, *Jatah Efektif*, dan *Terpakai (Core)* + ringkasan cepat kesehatan bulan.
+   - **Kalender Budget Bulanan Interaktif (`components/budget_calendar.py`)**: grid 7 kolom Senin–Minggu (`Sen`–`Min`), ringkasan kepatuhan bulanan (*Hari Hemat*, *Mepet*, *Hari Over-Budget*, *No-Spend Days*, *Hari Reward ★*), highlight **Hari Ini**, serta **Drill-Down per Tanggal** lengkap dengan daftar transaksi & form cepat tambah pengeluaran di tanggal terpilih.
+   - Strip ringkasan Arus Kas (Core, Reward ★, Total Cash Outflow, Cash Inflow, Net Cash Flow) & Net Worth Ledger.
+2. **Transaksi & Auto-Input (`pages/transactions_hub.py`)**:
+   - Tab **Quick-Input & Catat Manual** (pratinjau editable + form pengeluaran manual integer rupiah).
+   - Tab **Import Mutasi CSV** (alur 3 langkah visual: unggah/pilih akun → dry-run preview & auto-kategorisasi → commit aman tanpa duplikat).
+   - Tab **Riwayat Transaksi** (filter kategori/jenis/terhapus, kolom Akun, Edit, Soft Delete, dan Restore dengan hormat penuh pada kunci periode tertutup).
+3. **Dompet & Saldo (`pages/wallets_ledger.py`)**:
+   - Ringkasan Net Worth, Likuid, Tabungan, Dompet Reward + **Grid Kartu Akun Modern** (`bank`, `ewallet`, `cash`, `savings`, `reward_wallet`).
+   - Tab **Catat Pemasukan**, **Transfer Antar-Akun** (pokok + biaya admin), **Rekonsiliasi**, dan **Tambah Akun**.
+4. **Analitik & Reward (`pages/analytics_reward.py`)**:
+   - Tab **Tren Mingguan & Bulanan (KPI)**: 3 grafik Plotly interaktif, tabel 8 KPI budgeting, forecast akhir bulan, serta expander tabel audit Mingguan (*Saldo Rollover Akhir Minggu*) & Harian.
+   - Tab **Evaluasi Reward & Tutup Periode**: konfirmasi & penutupan periode akhir bulan, pembukaan kembali (`Reopen`), alokasi reward 80/10/10 + cap, serta tombol **Salurkan Alokasi ke Tabungan & Dompet Reward**.
+5. **Pengaturan (`pages/settings_hub.py`)**:
+   - Tab **Target Budget & Rollover Guardrails** (target bulanan/harian, split 80/10/10, 3 Rollover Guardrails, buat/buka periode lain, dan default sistem).
+   - Tab **Kategori** (daftar & tambah kategori pengeluaran).
+   - Tab **Reset Sandbox** (status kesiapan PostgreSQL/Supabase + kontrol aman init/seed/reset dummy DB).
 
 ---
 
@@ -73,10 +83,12 @@ Membantu pengguna mengelola arus kas pribadi secara menyeluruh dan disiplin tanp
 
 ```text
 personal-finance-automation/
-├── app.py                              # Router multipage Streamlit (11 halaman via st.navigation)
+├── .streamlit/config.toml              # Tema fintech tenang (#F8FAFC, #FFFFFF, #0F766E)
+├── app.py                              # Entry point: cold-boot auto-seed, sidebar ringkas, 5 workspace fokus
 ├── config/                             # Threshold KPI, default budget/rollover, dan deteksi DATABASE_URL
 ├── models/                             # Dataclass domain Phase 1 & 2 + validator ketat integer rupiah
 ├── database/
+│   ├── bootstrap.py                    # Auto-seed cold-boot idempotent saat SQLite masih kosong
 │   ├── connection.py                   # SQLiteConnectionManager (WAL & foreign_keys=ON)
 │   ├── migrations.py                   # Migrasi SQLite idempotent (001, 002, 003)
 │   ├── postgres_schema.sql             # DDL PostgreSQL / Supabase lengkap dengan RLS policies
@@ -92,10 +104,10 @@ personal-finance-automation/
 │   ├── budget_service.py               # Orkestrasi layanan budget, ledger, dan penyaluran reward
 │   ├── smart_parser.py                 # Smart Quick-Input parser Indonesia & auto-categorization
 │   └── statement_importer.py           # CSV batch importer (dry-run preview & idempotency_hash)
-├── components/                         # CSS, kartu metrik, grafik Plotly, sidebar bersama
-├── pages/                              # 11 halaman antarmuka Streamlit berbahasa Indonesia
-├── utils/                              # Format rupiah Indonesia & utilitas kalender
-├── tests/                              # Suite Pytest lengkap (temporary DB terisolasi)
+├── components/                         # Kalender Budget interaktif, grafik Plotly, kartu metrik, quick-input, sidebar
+├── pages/                              # 5 workspace fokus Streamlit berbahasa Indonesia
+├── utils/                              # Design system (ui_theme.py), period selection, format rupiah & kalender
+├── tests/                              # Suite Pytest lengkap (temporary DB terisolasi + UI AppTest)
 └── docs/                               # Dokumentasi PRD, Arsitektur, Formula, Data Model, ADR, Test Plan
 ```
 

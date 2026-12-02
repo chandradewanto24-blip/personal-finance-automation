@@ -18,13 +18,13 @@ Arsitektur aplikasi mempertahankan **Layered Architecture**, **Separation of Con
 
 ```mermaid
 flowchart TD
-    UI["Presentation Layer (11 Halaman Streamlit)<br/>app.py, pages/, components/"]
+    UI["Presentation Layer (5 Workspace Fokus + Kalender Budget)<br/>app.py, pages/, components/, utils/ui_theme.py"]
     AUTO["Automation Services<br/>services/smart_parser.py<br/>services/statement_importer.py"]
     SVC["Core Application & Domain Services<br/>services/budget_service.py<br/>budget_engine.py, reward_engine.py"]
     MODEL["Domain Models & Strict Validators<br/>models/domain.py, models/validators.py"]
     CFG["Centralized Config & Env Detection<br/>config/settings.py, utils/"]
     IFACE["8 Repository Interfaces<br/>repositories/interfaces.py"]
-    SQLITE["SQLite Backend (Default Lokal)<br/>repositories/sqlite_repositories.py<br/>database/migrations.py (001-003)"]
+    SQLITE["SQLite Backend (Default Lokal + Cold-Boot Bootstrap)<br/>repositories/sqlite_repositories.py<br/>database/migrations.py (001-003), database/bootstrap.py"]
     PG["PostgreSQL / Supabase Backend (DATABASE_URL)<br/>repositories/postgres_repositories.py<br/>database/postgres_schema.sql (RLS)"]
 
     UI --> SVC
@@ -39,7 +39,7 @@ flowchart TD
 
 ---
 
-## 3. Tanggung Jawab Modul Baru Phase 2
+## 3. Tanggung Jawab Modul Utama Phase 2 & UI/UX Overhaul
 
 | Modul | Tanggung Jawab |
 |---|---|
@@ -47,5 +47,7 @@ flowchart TD
 | `services/statement_importer.py` | Dry-run preview CSV mutasi bank/e-wallet fleksibel (Debit/Kredit atau Amount+Tipe), deduplikasi SHA-256 `idempotency_hash`, dan commit aman lewat `BudgetControlService`. |
 | `repositories/postgres_repositories.py` | Implementasi lengkap 8 kontrak repository untuk PostgreSQL / Supabase dengan lazy loading `psycopg`/`psycopg2`. |
 | `database/postgres_schema.sql` | DDL PostgreSQL/Supabase dengan tipe `BIGINT` untuk rupiah, `UUID user_id`, indeks unik `idempotency_hash`, dan kebijakan **Row Level Security (RLS)** per pengguna. |
-| `pages/accounts_ledger.py` | UI **Akun & Saldo**: Net worth, daftar akun, catat pemasukan, transfer antar-akun + biaya admin, rekonsiliasi saldo, dan tambah akun. |
-| `pages/auto_import.py` | UI **Auto-Input & Import**: Smart Quick-Input 1-klik editable dan Batch Auto-Import CSV dengan dry-run preview. |
+| `database/bootstrap.py` | Auto-seed cold-boot idempotent saat SQLite masih kosong (memastikan aplikasi langsung siap di Streamlit Cloud tanpa pesan kosong). |
+| `components/budget_calendar.py` | Kalender Budget Bulanan Interaktif (Sen–Min) dengan klasifikasi status harian, ikon reward `★`, dan panel drill-down + tambah transaksi per tanggal. |
+| `utils/ui_theme.py` & `utils/period_selection.py` | Design system fintech tenang (`#F8FAFC`, `#FFFFFF`, `#0F766E`, `tabular-nums`) dan pemilih otomatis periode `open` terbaru. |
+| `pages/command_center.py` .. `pages/settings_hub.py` | 5 workspace fokus: **Ringkasan & Kalender**, **Transaksi & Auto-Input**, **Dompet & Saldo**, **Analitik & Reward**, dan **Pengaturan**. |
