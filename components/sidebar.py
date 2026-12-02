@@ -1,4 +1,4 @@
-"""Sidebar bersama untuk pemilihan bulan aktif, tanggal referensi, dan akses cepat dummy data."""
+"""Sidebar ringkas: auto-seed cold-boot, satu dropdown periode aktif, dan simulasi tanggal tersembunyi."""
 
 from __future__ import annotations
 
@@ -6,11 +6,24 @@ from datetime import date
 
 import streamlit as st
 
-from config.settings import APP_ENV_LABEL, get_database_path
-from database.seed import load_dummy_data
+from config.settings import get_database_backend, get_database_path
+from database.bootstrap import ensure_database_ready
 from services.budget_service import BudgetControlService
-from utils.date_utils import INDONESIAN_MONTHS, shift_year_month
-from utils.formatting import format_indonesian_date, format_month_year
+from utils.formatting import format_indonesian_date
+from utils.period_selection import (
+    build_period_options,
+    format_period_option,
+    resolve_default_active_period,
+)
+
+PERIOD_SELECT_KEY = "sidebar_period_select"
+REF_DATE_KEY = "sidebar_ref_date"
+
+
+def ensure_app_bootstrapped() -> None:
+    """Inisialisasi schema & auto-seed diam-diam pada cold-boot saat backend SQLite masih kosong."""
+    if get_database_backend() == "sqlite":
+        ensure_database_ready(get_database_path())
 
 
 def get_service() -> BudgetControlService:
@@ -18,90 +31,71 @@ def get_service() -> BudgetControlService:
     return BudgetControlService.from_env()
 
 
+def get_backend_label() -> str:
+    """Label singkat backend aktif untuk pill status."""
+    return "PostgreSQL Cloud" if get_database_backend() == "postgres" else "SQLite Sandbox"
+
+
 def render_shared_sidebar() -> tuple[int, int, date]:
-    """Menampilkan kontrol periode aktif dan tanggal referensi di sidebar."""
+    """Menampilkan kontrol periode aktif (1 dropdown) dan simulasi tanggal di sidebar."""
+    ensure_app_bootstrapped()
     today = date.today()
     service = get_service()
     periods = service.list_budget_periods()
 
-    if "active_year" not in st.session_state:
-        st.session_state["active_year"] = today.year
-    if "active_month" not in st.session_state:
-        st.session_state["active_month"] = today.month
+    # Default otomatis ke periode open terbaru (tidak pernah jatuh ke tahun lama/kosong)
+    if "active_year" not in st.session_state or "active_month" not in st.session_state:
+        default_year, default_month = resolve_default_active_period(periods, today)
+        st.session_state["active_year"] = default_year
+        st.session_state["active_month"] = default_month
     if "reference_date" not in st.session_state:
         st.session_state["reference_date"] = today
 
+    current_ym = (int(st.session_state["active_year"]), int(st.session_state["active_month"]))
+    options = build_period_options(periods, today, extra=[current_ym])
+    if st.session_state.get(PERIOD_SELECT_KEY) not in options:
+        st.session_state[PERIOD_SELECT_KEY] = current_ym
+
     with st.sidebar:
         st.markdown(
-            f'<div class="pfa-env-pill">{APP_ENV_LABEL}</div>',
+            '<div class="pfa-brand">💠 Personal Auto-Finance</div>'
+            '<div class="pfa-brand-sub">Kontrol budget harian &amp; ledger pribadi</div>',
             unsafe_allow_html=True,
         )
-
-        st.subheader("Periode Aktif")
-
-        # Daftar pilihan cepat periode yang sudah ada + bulan saat ini & sekitarnya
-        candidate_ym: set[tuple[int, int]] = {
-            (today.year, today.month),
-            shift_year_month(today.year, today.month, -1),
-            shift_year_month(today.year, today.month, -2),
-            shift_year_month(today.year, today.month, 1),
-        }
-        for p in periods:
-            candidate_ym.add((p.year, p.month))
-
-        years = sorted({y for y, _ in candidate_ym} | {today.year - 1, today.year, today.year + 1})
-        default_year = int(st.session_state["active_year"])
-        if default_year not in years:
-            years = sorted(set(years) | {default_year})
-
-        selected_year = st.selectbox(
-            "Tahun",
-            options=years,
-            index=years.index(default_year),
-            key="sidebar_year_select",
+        selected = st.selectbox(
+            "Periode Budget",
+            options=options,
+            format_func=lambda ym: format_period_option(ym, periods, today),
+            key=PERIOD_SELECT_KEY,
+            help="Otomatis memilih periode terbuka (open) terbaru.",
         )
-        selected_month = st.selectbox(
-            "Bulan",
-            options=list(range(1, 13)),
-            index=int(st.session_state["active_month"]) - 1,
-            format_func=lambda m: INDONESIAN_MONTHS[m],
-            key="sidebar_month_select",
-        )
-        st.session_state["active_year"] = int(selected_year)
-        st.session_state["active_month"] = int(selected_month)
+        if isinstance(selected, tuple):
+            st.session_state["active_year"], st.session_state["active_month"] = (
+                int(selected[0]),
+                int(selected[1]),
+            )
 
-        st.divider()
-        st.subheader("Tanggal Referensi")
-        ref_date = st.date_input(
-            "As-of Date (untuk simulasi KPI & Forecast)",
-            value=st.session_state["reference_date"],
-            help=(
-                "Default adalah tanggal hari ini. Untuk bulan yang sudah selesai, "
-                "sistem otomatis menilai seluruh hari dalam bulan."
-            ),
-            key="sidebar_ref_date",
-        )
-        if isinstance(ref_date, date):
-            st.session_state["reference_date"] = ref_date
+        with st.expander("Simulasi Tanggal", expanded=False):
+            ref_date = st.date_input(
+                "As-of Date",
+                value=st.session_state["reference_date"],
+                key=REF_DATE_KEY,
+                help=(
+                    "Tanggal acuan untuk kalender, KPI, dan forecast. Default adalah hari ini; "
+                    "bulan yang sudah berakhir otomatis dinilai penuh."
+                ),
+            )
+            if isinstance(ref_date, date):
+                st.session_state["reference_date"] = ref_date
+            st.caption(
+                f"Acuan: {format_indonesian_date(st.session_state['reference_date'], include_weekday=True)}"
+            )
 
-        st.caption(
-            f"Periode: **{format_month_year(selected_year, selected_month)}**  \n"
-            f"Referensi: **{format_indonesian_date(st.session_state['reference_date'])}**"
+        st.markdown(
+            f'<div class="pfa-env-pill">● {get_backend_label()}</div>',
+            unsafe_allow_html=True,
         )
-
-        # Quick helper jika database belum memiliki transaksi dummy
-        if not periods:
-            st.warning("Belum ada periode budget tersimpan.")
-            if st.button("Muat Dummy Data Sekarang", type="primary", width="stretch"):
-                load_dummy_data(get_database_path(), replace_existing=False)
-                st.success("Dummy data berhasil dimuat.")
-                st.rerun()
-
-        st.divider()
-        st.caption(
-            "Data di aplikasi ini adalah **dummy data sintetis** untuk demonstrasi Phase 2 Personal Auto-Finance. "
-            "Jangan masukkan data finansial pribadi nyata ke lingkungan demo."
-        )
+        st.caption("Data demo bersifat sintetis (dummy). Jangan masukkan data finansial nyata.")
 
     return (
         int(st.session_state["active_year"]),
@@ -112,9 +106,17 @@ def render_shared_sidebar() -> tuple[int, int, date]:
 
 def get_active_context() -> tuple[BudgetControlService, int, int, date]:
     """Helper singkat bagi setiap halaman untuk mengambil service dan konteks periode aktif."""
+    ensure_app_bootstrapped()
     today = date.today()
     service = get_service()
-    year = int(st.session_state.get("active_year", today.year))
-    month = int(st.session_state.get("active_month", today.month))
-    ref_date = st.session_state.get("reference_date", today)
+    if "active_year" not in st.session_state or "active_month" not in st.session_state:
+        periods = service.list_budget_periods()
+        default_year, default_month = resolve_default_active_period(periods, today)
+        st.session_state["active_year"] = default_year
+        st.session_state["active_month"] = default_month
+    if "reference_date" not in st.session_state:
+        st.session_state["reference_date"] = today
+    year = int(st.session_state["active_year"])
+    month = int(st.session_state["active_month"])
+    ref_date = st.session_state["reference_date"]
     return service, year, month, ref_date
