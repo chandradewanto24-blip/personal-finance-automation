@@ -492,6 +492,7 @@ def calculate_monthly_summary(
     *,
     pacing_thresholds: PacingThresholds = PACING_THRESHOLDS,
     adherence_thresholds: AdherenceThresholds = ADHERENCE_THRESHOLDS,
+    total_cash_inflow: int = 0,
 ) -> MonthlyBudgetSummary:
     """Menghitung seluruh agregasi bulanan, pacing index, required daily limit, dan adherence."""
     total_days = get_days_in_month(period.year, period.month)
@@ -567,6 +568,10 @@ def calculate_monthly_summary(
         weekly_adherence_dec, adherence_thresholds
     )
 
+    total_outflow = expenses_to_date + reward_expenses_to_date
+    clean_inflow = int(total_cash_inflow)
+    net_cash_flow = clean_inflow - total_outflow
+
     return MonthlyBudgetSummary(
         year=period.year,
         month=period.month,
@@ -600,7 +605,9 @@ def calculate_monthly_summary(
         active_transaction_count=active_transaction_count,
         core_budget_expense=expenses_to_date,
         reward_expense=reward_expenses_to_date,
-        total_cash_outflow=expenses_to_date + reward_expenses_to_date,
+        total_cash_outflow=total_outflow,
+        total_cash_inflow=clean_inflow,
+        net_cash_flow=net_cash_flow,
     )
 
 

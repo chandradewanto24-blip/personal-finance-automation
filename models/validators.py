@@ -10,7 +10,7 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Any
 
-from config.settings import VALIDATION_LIMITS
+from config.settings import ALLOWED_ACCOUNT_TYPES, VALIDATION_LIMITS
 
 
 class ValidationError(ValueError):
@@ -233,6 +233,8 @@ def validate_transaction_input(
     is_complete: Any = True,
     transaction_type: str = "expense",
     require_category: bool = True,
+    account_id: Any = None,
+    idempotency_hash: Any = None,
 ) -> dict[str, Any]:
     """Memvalidasi input pencatatan atau pembaruan transaksi pengeluaran."""
     clean_date = validate_date_value(transaction_date, "Tanggal transaksi")
@@ -245,7 +247,7 @@ def validate_transaction_input(
 
     if transaction_type not in VALIDATION_LIMITS.allowed_transaction_types:
         raise ValidationError(
-            f"Tipe transaksi '{transaction_type}' tidak didukung pada Phase 1 (hanya 'expense')."
+            f"Tipe transaksi '{transaction_type}' tidak didukung (hanya 'expense')."
         )
 
     clean_category_id: int | None
@@ -257,6 +259,22 @@ def validate_transaction_input(
         if isinstance(category_id, bool) or not isinstance(category_id, int) or category_id <= 0:
             raise ValidationError("Kategori pengeluaran tidak valid.")
         clean_category_id = category_id
+
+    clean_account_id: int | None
+    if account_id is None:
+        clean_account_id = None
+    else:
+        if isinstance(account_id, bool) or not isinstance(account_id, int) or account_id <= 0:
+            raise ValidationError("Akun sumber dana tidak valid.")
+        clean_account_id = account_id
+
+    clean_hash: str | None
+    if idempotency_hash is None or (isinstance(idempotency_hash, str) and not idempotency_hash.strip()):
+        clean_hash = None
+    elif isinstance(idempotency_hash, str):
+        clean_hash = idempotency_hash.strip()
+    else:
+        raise ValidationError("Idempotency hash harus berupa teks.")
 
     clean_description = validate_description(description)
 
@@ -273,4 +291,147 @@ def validate_transaction_input(
         "description": clean_description,
         "is_reward": is_reward,
         "is_complete": is_complete,
+        "account_id": clean_account_id,
+        "idempotency_hash": clean_hash,
+    }
+
+
+def validate_account_input(
+    *,
+    name: Any,
+    account_type: Any,
+    initial_balance: Any = 0,
+) -> dict[str, Any]:
+    """Memvalidasi input pembuatan akun personal ledger."""
+    if not isinstance(name, str) or not name.strip():
+        raise ValidationError("Nama akun wajib diisi.")
+    clean_name = name.strip()
+    if len(clean_name) > VALIDATION_LIMITS.max_account_name_length:
+        raise ValidationError(
+            f"Nama akun maksimal {VALIDATION_LIMITS.max_account_name_length} karakter."
+        )
+
+    if not isinstance(account_type, str) or account_type.strip() not in ALLOWED_ACCOUNT_TYPES:
+        allowed_str = ", ".join(ALLOWED_ACCOUNT_TYPES)
+        raise ValidationError(f"Tipe akun tidak valid. Pilihan yang didukung: {allowed_str}.")
+
+    clean_balance = validate_rupiah_amount(initial_balance, "Saldo awal akun", allow_zero=True)
+    return {
+        "name": clean_name,
+        "account_type": account_type.strip(),
+        "initial_balance": clean_balance,
+    }
+
+
+def validate_income_input(
+    *,
+    account_id: Any,
+    entry_date: Any,
+    amount: Any,
+    source: Any,
+    notes: Any = "",
+    idempotency_hash: Any = None,
+) -> dict[str, Any]:
+    """Memvalidasi input pencatatan pemasukan kas (`income_entries`)."""
+    if isinstance(account_id, bool) or not isinstance(account_id, int) or account_id <= 0:
+        raise ValidationError("Akun tujuan pemasukan wajib dipilih dan valid.")
+
+    clean_date = validate_date_value(entry_date, "Tanggal pemasukan")
+    if clean_date.year < VALIDATION_LIMITS.min_year or clean_date.year > VALIDATION_LIMITS.max_year:
+        raise ValidationError(
+            f"Tahun tanggal pemasukan harus antara {VALIDATION_LIMITS.min_year} dan {VALIDATION_LIMITS.max_year}."
+        )
+
+    clean_amount = validate_rupiah_amount(amount, "Nominal pemasukan", allow_zero=False)
+
+    if not isinstance(source, str) or not source.strip():
+        raise ValidationError("Sumber / kategori pemasukan wajib diisi.")
+    clean_source = source.strip()
+    if len(clean_source) > VALIDATION_LIMITS.max_category_name_length:
+        raise ValidationError(
+            f"Sumber pemasukan maksimal {VALIDATION_LIMITS.max_category_name_length} karakter."
+        )
+
+    clean_notes = validate_description(notes)
+
+    clean_hash: str | None
+    if idempotency_hash is None or (isinstance(idempotency_hash, str) and not idempotency_hash.strip()):
+        clean_hash = None
+    elif isinstance(idempotency_hash, str):
+        clean_hash = idempotency_hash.strip()
+    else:
+        raise ValidationError("Idempotency hash harus berupa teks.")
+
+    return {
+        "account_id": account_id,
+        "entry_date": clean_date,
+        "amount": clean_amount,
+        "source": clean_source,
+        "notes": clean_notes,
+        "idempotency_hash": clean_hash,
+    }
+
+
+def validate_transfer_input(
+    *,
+    from_account_id: Any,
+    to_account_id: Any,
+    transfer_date: Any,
+    amount: Any,
+    fee_amount: Any = 0,
+    notes: Any = "",
+) -> dict[str, Any]:
+    """Memvalidasi input transfer antar-akun (`account_transfers`)."""
+    if isinstance(from_account_id, bool) or not isinstance(from_account_id, int) or from_account_id <= 0:
+        raise ValidationError("Akun asal transfer wajib dipilih dan valid.")
+    if isinstance(to_account_id, bool) or not isinstance(to_account_id, int) or to_account_id <= 0:
+        raise ValidationError("Akun tujuan transfer wajib dipilih dan valid.")
+    if from_account_id == to_account_id:
+        raise ValidationError("Akun asal dan akun tujuan transfer harus berbeda.")
+
+    clean_date = validate_date_value(transfer_date, "Tanggal transfer")
+    if clean_date.year < VALIDATION_LIMITS.min_year or clean_date.year > VALIDATION_LIMITS.max_year:
+        raise ValidationError(
+            f"Tahun tanggal transfer harus antara {VALIDATION_LIMITS.min_year} dan {VALIDATION_LIMITS.max_year}."
+        )
+
+    clean_amount = validate_rupiah_amount(amount, "Nominal transfer", allow_zero=False)
+    clean_fee = validate_rupiah_amount(fee_amount, "Biaya admin transfer", allow_zero=True)
+    clean_notes = validate_description(notes)
+
+    return {
+        "from_account_id": from_account_id,
+        "to_account_id": to_account_id,
+        "transfer_date": clean_date,
+        "amount": clean_amount,
+        "fee_amount": clean_fee,
+        "notes": clean_notes,
+    }
+
+
+def validate_reconciliation_input(
+    *,
+    account_id: Any,
+    reconciliation_date: Any,
+    actual_balance: Any,
+    notes: Any = "",
+) -> dict[str, Any]:
+    """Memvalidasi input rekonsiliasi saldo aktual akun (`balance_reconciliations`)."""
+    if isinstance(account_id, bool) or not isinstance(account_id, int) or account_id <= 0:
+        raise ValidationError("Akun untuk rekonsiliasi wajib dipilih dan valid.")
+
+    clean_date = validate_date_value(reconciliation_date, "Tanggal rekonsiliasi")
+    if clean_date.year < VALIDATION_LIMITS.min_year or clean_date.year > VALIDATION_LIMITS.max_year:
+        raise ValidationError(
+            f"Tahun tanggal rekonsiliasi harus antara {VALIDATION_LIMITS.min_year} dan {VALIDATION_LIMITS.max_year}."
+        )
+
+    clean_actual = validate_rupiah_amount(actual_balance, "Saldo aktual akun", allow_zero=True)
+    clean_notes = validate_description(notes)
+
+    return {
+        "account_id": account_id,
+        "reconciliation_date": clean_date,
+        "actual_balance": clean_actual,
+        "notes": clean_notes,
     }

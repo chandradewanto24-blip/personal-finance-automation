@@ -180,6 +180,94 @@ class MonthlyBudgetSummary:
     core_budget_expense: int = 0
     reward_expense: int = 0
     total_cash_outflow: int = 0
+    total_cash_inflow: int = 0
+    net_cash_flow: int = 0
+
+
+@dataclass
+class Account:
+    """Entitas akun keuangan (bank, e-wallet, tunai, tabungan, atau dompet reward)."""
+
+    id: int | None
+    name: str
+    account_type: str  # "bank" | "ewallet" | "cash" | "savings" | "reward_wallet"
+    initial_balance: int = 0
+    current_balance: int = 0
+    is_active: bool = True
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+
+
+@dataclass
+class IncomeEntry:
+    """Entitas catatan pemasukan kas yang menambah saldo akun dan total_cash_inflow."""
+
+    id: int | None
+    period_id: int | None
+    account_id: int
+    entry_date: date
+    amount: int
+    source: str
+    notes: str = ""
+    is_deleted: bool = False
+    created_at: datetime | None = None
+    account_name: str | None = None
+    idempotency_hash: str | None = None
+
+
+@dataclass
+class AccountTransfer:
+    """Entitas perpindahan dana antar-akun dengan dukungan biaya admin (fee_amount)."""
+
+    id: int | None
+    from_account_id: int
+    to_account_id: int
+    transfer_date: date
+    amount: int
+    fee_amount: int = 0
+    notes: str = ""
+    fee_transaction_id: int | None = None
+    created_at: datetime | None = None
+    from_account_name: str | None = None
+    to_account_name: str | None = None
+
+
+@dataclass
+class BalanceReconciliation:
+    """Entitas rekonsiliasi saldo sistem terhadap saldo aktual akun."""
+
+    id: int | None
+    account_id: int
+    reconciliation_date: date
+    system_balance: int
+    actual_balance: int
+    discrepancy_amount: int
+    notes: str = ""
+    created_at: datetime | None = None
+    account_name: str | None = None
+
+
+@dataclass(frozen=True)
+class LedgerSummary:
+    """Ringkasan agregat seluruh akun personal ledger."""
+
+    total_net_worth: int
+    liquid_balance: int  # bank + ewallet + cash
+    savings_balance: int  # savings
+    reward_wallet_balance: int  # reward_wallet
+    active_account_count: int
+    accounts: list[Account] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class RewardDisbursementResult:
+    """Hasil penyaluran alokasi tabungan dan reward periode tertutup ke akun tujuan."""
+
+    period: BudgetPeriod
+    savings_amount: int
+    reward_amount: int
+    savings_transfer: AccountTransfer | None
+    reward_transfer: AccountTransfer | None
 
 
 @dataclass(frozen=True)
@@ -281,3 +369,5 @@ class DashboardSnapshot:
     reward_evaluation: RewardEvaluation
     category_breakdown: list[CategoryBreakdownItem]
     transactions: list[Transaction]
+    incomes: list[IncomeEntry] = field(default_factory=list)
+    ledger_summary: LedgerSummary | None = None

@@ -116,8 +116,153 @@ def _apply_migration_002_period_closing(conn) -> None:
         )
 
 
+def _apply_migration_003_phase2_ledger(conn) -> None:
+    """Menambahkan tabel personal ledger Phase 2 dan kolom rollover/automation secara idempotent."""
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS accounts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL UNIQUE,
+            account_type TEXT NOT NULL
+                CHECK (account_type IN ('bank', 'ewallet', 'cash', 'savings', 'reward_wallet')),
+            initial_balance INTEGER NOT NULL DEFAULT 0 CHECK (initial_balance >= 0),
+            current_balance INTEGER NOT NULL DEFAULT 0,
+            is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS income_entries (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            period_id INTEGER NULL REFERENCES budget_periods(id) ON DELETE SET NULL,
+            account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE RESTRICT,
+            date TEXT NOT NULL CHECK (length(date) = 10),
+            amount INTEGER NOT NULL CHECK (amount > 0),
+            source TEXT NOT NULL,
+            notes TEXT NOT NULL DEFAULT '',
+            is_deleted INTEGER NOT NULL DEFAULT 0 CHECK (is_deleted IN (0, 1)),
+            idempotency_hash TEXT NULL,
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS account_transfers (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            from_account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE RESTRICT,
+            to_account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE RESTRICT,
+            date TEXT NOT NULL CHECK (length(date) = 10),
+            amount INTEGER NOT NULL CHECK (amount > 0),
+            fee_amount INTEGER NOT NULL DEFAULT 0 CHECK (fee_amount >= 0),
+            fee_transaction_id INTEGER NULL REFERENCES transactions(id) ON DELETE SET NULL,
+            notes TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            CHECK (from_account_id != to_account_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS balance_reconciliations (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE RESTRICT,
+            date TEXT NOT NULL CHECK (length(date) = 10),
+            system_balance INTEGER NOT NULL,
+            actual_balance INTEGER NOT NULL CHECK (actual_balance >= 0),
+            discrepancy_amount INTEGER NOT NULL,
+            notes TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL
+        );
+        """
+    )
+
+    period_cols = {
+        str(row["name"])
+        for row in conn.execute("PRAGMA table_info(budget_periods);").fetchall()
+    }
+    if "rollover_release_percentage" not in period_cols:
+        conn.execute(
+            """
+            ALTER TABLE budget_periods
+            ADD COLUMN rollover_release_percentage INTEGER NOT NULL DEFAULT 100
+                CHECK (rollover_release_percentage >= 0 AND rollover_release_percentage <= 100);
+            """
+        )
+    if "max_daily_rollover_cap" not in period_cols:
+        conn.execute(
+            """
+            ALTER TABLE budget_periods
+            ADD COLUMN max_daily_rollover_cap INTEGER NULL
+                CHECK (max_daily_rollover_cap IS NULL OR max_daily_rollover_cap > 0);
+            """
+        )
+    if "protected_savings_buffer" not in period_cols:
+        conn.execute(
+            """
+            ALTER TABLE budget_periods
+            ADD COLUMN protected_savings_buffer INTEGER NOT NULL DEFAULT 0
+                CHECK (protected_savings_buffer >= 0);
+            """
+        )
+    if "reward_disbursed_at" not in period_cols:
+        conn.execute(
+            """
+            ALTER TABLE budget_periods
+            ADD COLUMN reward_disbursed_at TEXT NULL;
+            """
+        )
+
+    tx_cols = {
+        str(row["name"])
+        for row in conn.execute("PRAGMA table_info(transactions);").fetchall()
+    }
+    if "account_id" not in tx_cols:
+        conn.execute(
+            """
+            ALTER TABLE transactions
+            ADD COLUMN account_id INTEGER NULL REFERENCES accounts(id) ON DELETE SET NULL;
+            """
+        )
+    if "idempotency_hash" not in tx_cols:
+        conn.execute(
+            """
+            ALTER TABLE transactions
+            ADD COLUMN idempotency_hash TEXT NULL;
+            """
+        )
+
+    conn.executescript(
+        """
+        CREATE INDEX IF NOT EXISTS idx_accounts_active_type
+            ON accounts (is_active, account_type);
+
+        CREATE INDEX IF NOT EXISTS idx_income_entries_date
+            ON income_entries (date);
+
+        CREATE INDEX IF NOT EXISTS idx_income_entries_account
+            ON income_entries (account_id, is_deleted);
+
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_income_entries_idempotency_hash
+            ON income_entries (idempotency_hash)
+            WHERE idempotency_hash IS NOT NULL AND is_deleted = 0;
+
+        CREATE INDEX IF NOT EXISTS idx_transfers_date
+            ON account_transfers (date);
+
+        CREATE INDEX IF NOT EXISTS idx_transfers_accounts
+            ON account_transfers (from_account_id, to_account_id);
+
+        CREATE INDEX IF NOT EXISTS idx_reconciliations_account_date
+            ON balance_reconciliations (account_id, date);
+
+        CREATE INDEX IF NOT EXISTS idx_transactions_account
+            ON transactions (account_id);
+
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_transactions_idempotency_hash
+            ON transactions (idempotency_hash)
+            WHERE idempotency_hash IS NOT NULL AND deleted_at IS NULL;
+        """
+    )
+
+
 PYTHON_MIGRATIONS: tuple[tuple[str, str, object], ...] = (
     ("002", "add_period_closing_fields", _apply_migration_002_period_closing),
+    ("003", "add_phase2_ledger_and_automation", _apply_migration_003_phase2_ledger),
 )
 
 
