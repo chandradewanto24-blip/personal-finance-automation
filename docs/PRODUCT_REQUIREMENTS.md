@@ -1,31 +1,35 @@
-# Dokumen Kebutuhan Produk — Phase 1 Budget Control MVP (Aligned)
+# Dokumen Kebutuhan Produk — Phase 2 Personal Auto-Finance
 
 ## 1. Tujuan Produk
 
-Aplikasi **Personal Finance Automation (Phase 1)** membangun sistem kontrol budget harian yang dinamis, jujur terhadap arus kas keluar, dan memiliki disiplin konfirmasi akhir bulan menggunakan **dummy data sintetis** pada lingkungan lokal sebelum berlanjut ke Phase 2 (PostgreSQL/Supabase).
+**Personal Auto-Finance (Phase 2)** memperluas MVP Kontrol Budget Phase 1 menjadi sistem manajemen keuangan pribadi end-to-end yang memadukan:
+1. Disiplin kontrol belanja harian berbasis **Rollover Guardrails**
+2. Pencatatan kekayaan & arus kas nyata melalui **Multi-Account Personal Ledger**
+3. Otomatisasi pencatatan cepat via **Smart Quick-Input** & **Batch Auto-Import CSV**
+4. Kesiapan migrasi cloud melalui **PostgreSQL / Supabase + Row Level Security (RLS)**
+
+Seluruh aturan inti Phase 1 tetap berlaku tanpa pengecualian: integer rupiah murni tanpa `float`, pemisahan `core_budget_expense` vs `reward_expense` vs `total_cash_outflow`, penutupan & konfirmasi periode akhir bulan, dan kunci mutasi periode tertutup.
 
 ---
 
-## 2. Ruang Lingkup Phase 1 (In-Scope & Product-Rule Alignment)
+## 2. Ruang Lingkup Fungsional (Phase 1 + Phase 2)
 
 | No | Modul | Ringkasan Kemampuan |
 |---|---|---|
-| 1 | Dashboard | Menampilkan 6 komponen Rollover UX harian secara terpisah, ringkasan 3 komponen Arus Kas Keluar (*Pengeluaran Budget Utama*, *Pengeluaran Reward*, *Total Arus Kas Keluar*), KPI budgeting, forecast, status reward, dan 3 grafik Plotly interaktif berlabel transparan. |
-| 2 | Pengaturan Budget | Konfigurasi `monthly_budget`, `default_daily_budget`, split alokasi (80/10/10), `maximum_reward`, serta tampilan status periode (*Terbuka* vs *Tertutup*). |
-| 3 | Pencatatan Pengeluaran | Form pencatatan transaksi harian dengan validasi ketat integer rupiah, kategori wajib, `is_reward`, `is_complete`, serta penolakan otomatis pada periode tertutup. |
-| 4 | Riwayat Transaksi | Tabel transaksi terfilter, ringkasan 4 kartu termasuk *Total Arus Kas Keluar*, **Edit Transaksi**, **Soft Delete**, dan **Restore** (ketiganya dikunci saat periode tertutup). |
-| 5 | Ringkasan Harian | Audit lengkap 6 komponen harian + guardrail batas bulanan + penjelasan rollover positif sebagai kapasitas (bukan rekomendasi belanja). |
-| 6 | Ringkasan Mingguan | Agregasi kalender Senin–Minggu termasuk *partial week*, kolom *Total Arus Kas Keluar*, serta label jelas **Saldo Rollover Akhir Minggu**. |
-| 7 | Ringkasan Bulanan & KPI | Ringkasan Arus Kas Keluar bulanan, monitoring 8 KPI budgeting, batas harian sisa bulan, dan forecast akhir bulan. |
-| 8 | Evaluasi Reward & Penutupan Periode | Panel konfirmasi akhir bulan (*"Saya mengonfirmasi bahwa seluruh transaksi untuk periode ini sudah dicatat."*), tombol Tutup & Buka Kembali Periode via service layer, label dinamis (*Surplus berdasarkan transaksi tercatat* vs *Penghematan periode terkonfirmasi*), serta pembulatan integer `amount * percentage // 100`. |
-| 9 | Pengaturan & Dummy Data | Pengaturan default sistem (`application_settings`) serta kontrol *init*, *seed*, dan *reset* database dummy (4 skenario periode UAT). |
+| 1 | Dashboard | 6 komponen Rollover UX harian + peringatan Rollover Guardrails + 6 kartu Arus Kas (Core, Reward, Total Outflow, Cash Inflow, Net Cash Flow, Net Worth Ledger) + KPI + Forecast + Status Reward + 3 grafik Plotly. |
+| 2 | Pengaturan Budget & Rollover Guardrails | Target `monthly_budget`, `default_daily_budget`, split 80/10/10, `maximum_reward`, serta 3 kontrol rollover Phase 2 (`rollover_release_percentage`, `max_daily_rollover_cap`, `protected_savings_buffer`). |
+| 3 | Pencatatan Pengeluaran | Input integer rupiah dengan kategori wajib, opsional tautan **Akun Sumber Dana**, `is_reward`, `is_complete`, dan kunci periode tertutup. |
+| 4 | Auto-Input & Batch Import | **Smart Quick-Input** bahasa alami Indonesia (pengeluaran, reward, pemasukan, transfer + biaya admin) dengan pratinjau 1-klik editable; **Batch Auto-Import CSV** dengan pemetaan kolom fleksibel, auto-kategorisasi, deduplikasi `idempotency_hash`, dan dry-run preview wajib. |
+| 5 | Riwayat Transaksi | Filter kategori/jenis/terhapus, kolom Akun, edit (termasuk ganti akun dengan recalculation saldo otomatis), soft delete, dan restore. |
+| 6 | Akun & Saldo (Personal Ledger) | Net worth & saldo likuid/tabungan/reward wallet, CRUD akun (`bank`, `ewallet`, `cash`, `savings`, `reward_wallet`), pencatatan pemasukan, transfer antar-akun + biaya admin, dan rekonsiliasi saldo aktual. |
+| 7 | Ringkasan Harian, Mingguan & Bulanan/KPI | Audit rollover & guardrail harian, agregasi Senin–Minggu (*Saldo Rollover Akhir Minggu*), 8 KPI, batas harian sisa bulan, dan forecast akhir bulan. |
+| 8 | Evaluasi Reward & Penyaluran | Penutupan & konfirmasi akhir bulan, reopen periode, pembulatan reward integer langsung, serta tombol **Salurkan Alokasi ke Tabungan & Dompet Reward** (sekali per periode tertutup & *unlocked*). |
+| 9 | Pengaturan, Cloud Readiness & Dummy Data | Default `application_settings` (termasuk default rollover guardrails), status backend `SQLite` vs `DATABASE_URL` PostgreSQL/Supabase, dan manajemen *init*/*seed*/*reset* dummy DB. |
 
 ---
 
-## 3. Batasan Eksplisit (Out-of-Scope Phase 1 — Planned Phase 2+)
+## 3. Batasan & Roadmap Selanjutnya (Phase 3+)
 
-Fitur berikut sengaja **belum diimplementasikan pada Phase 1** dan disiapkan untuk evaluasi Phase 2:
-- **Kontrol rollover lanjutan**: *configurable rollover release percentage*, *maximum usable daily rollover*, dan *protected savings buffer*
-- **Ledger & Saldo**: manajemen *Account & Saldo*, pencatatan *Income*, *Transfer antar-account*, *Reconciliation*, serta buku besar saldo dompet reward lintas bulan
-- **Platform Produksi**: migrasi Supabase / PostgreSQL, *Authentication*, *Row Level Security (RLS)*, *Deployment* production
-- **Otomasi Lanjutan**: OCR struk, import rekening bank, AI categorization, external API, WhatsApp/Telegram bot, native mobile app, serta penggunaan data finansial pribadi nyata
+Fitur di luar Phase 2 (kandidat Phase 3+):
+- OCR struk berbasis vision API, sinkronisasi langsung API bank/open banking, bot WhatsApp/Telegram, dan aplikasi mobile native.
+- Autentikasi UI login Supabase end-to-end & multi-currency.

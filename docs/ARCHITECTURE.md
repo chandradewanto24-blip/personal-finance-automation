@@ -1,71 +1,51 @@
-# Dokumen Arsitektur — Phase 1 Budget Control MVP
+# Dokumen Arsitektur — Phase 2 Personal Auto-Finance
 
 ## 1. Prinsip Arsitektur
 
-Arsitektur aplikasi dirancang dengan prinsip **Separation of Concerns** (pemisahan tanggung jawab) dan **Dependency Inversion** (pembalikan ketergantungan) agar:
-1. **Business logic tidak bergantung pada Streamlit** — seluruh perhitungan budget, rollover, forecast, KPI, dan reward dapat dijalankan dan diuji lewat Pytest tanpa memuat antarmuka web.
-2. **Business logic tidak bergantung pada SQLite** — lapisan layanan (`services/`) hanya berkomunikasi dengan kontrak antarmuka (`repositories/interfaces.py`), bukan query SQLite langsung.
-3. **Siap migrasi ke PostgreSQL / Supabase di Phase 2** — mengganti database cukup dengan menulis implementasi repository PostgreSQL baru tanpa menulis ulang aturan bisnis.
-4. **Source of Truth tunggal** — tidak ada cache snapshot harian yang berisiko basi (*stale*); seluruh angka dihitung ulang secara deterministik dari `transactions` dan `budget_periods`.
+Arsitektur aplikasi mempertahankan **Layered Architecture**, **Separation of Concerns**, dan **Dependency Inversion**:
+1. **Business logic bebas Streamlit**: seluruh perhitungan budget, rollover guardrails, ledger, parser bahasa alami, dan CSV importer berjalan di `services/` dan teruji penuh oleh Pytest.
+2. **Backend-agnostic via Repository Interfaces**: `services/budget_service.py` hanya bergantung pada 8 kontrak abstrak di `repositories/interfaces.py`.
+3. **Dual Backend Ready (SQLite Default + PostgreSQL/Supabase Lazy Adapter)**:
+   - Lokal tanpa `DATABASE_URL`: memakai `repositories/sqlite_repositories.py` tanpa perlu driver PostgreSQL.
+   - Cloud dengan `DATABASE_URL=postgresql://...`: `BudgetControlService.from_env()` otomatis memakai `repositories/postgres_repositories.py` (lazy import `psycopg`/`psycopg2`).
+4. **Source of Truth & Deterministic Recalculation**:
+   - Seluruh metrik budget/rollover/KPI dihitung deterministik dari `transactions`, `income_entries`, dan `budget_periods`.
+   - `accounts.current_balance` selalu dihitung ulang secara deterministik dari `initial_balance + active_incomes - active_expenses - transfers_out + transfers_in + reconciliation_discrepancies`.
 
 ---
 
-## 2. Diagram Lapisan & Arah Dependensi
+## 2. Diagram Arsitektur Phase 2
 
 ```mermaid
 flowchart TD
-    UI["Presentation Layer<br/>(app.py, pages/, components/)"]
-    SVC["Application & Domain Services<br/>(services/budget_service.py,<br/>budget_engine.py, reward_engine.py)"]
-    MODEL["Domain Models & Validation<br/>(models/domain.py, models/validators.py)"]
-    CFG["Centralized Config & Utils<br/>(config/settings.py, utils/)"]
-    IFACE["Repository Interfaces<br/>(repositories/interfaces.py)"]
-    SQLITE["SQLite Repositories & DB<br/>(repositories/sqlite_repositories.py,<br/>database/connection.py, migrations.py)"]
-    PG["Phase 2 Target<br/>(PostgreSQL / Supabase Repositories)"]
+    UI["Presentation Layer (11 Halaman Streamlit)<br/>app.py, pages/, components/"]
+    AUTO["Automation Services<br/>services/smart_parser.py<br/>services/statement_importer.py"]
+    SVC["Core Application & Domain Services<br/>services/budget_service.py<br/>budget_engine.py, reward_engine.py"]
+    MODEL["Domain Models & Strict Validators<br/>models/domain.py, models/validators.py"]
+    CFG["Centralized Config & Env Detection<br/>config/settings.py, utils/"]
+    IFACE["8 Repository Interfaces<br/>repositories/interfaces.py"]
+    SQLITE["SQLite Backend (Default Lokal)<br/>repositories/sqlite_repositories.py<br/>database/migrations.py (001-003)"]
+    PG["PostgreSQL / Supabase Backend (DATABASE_URL)<br/>repositories/postgres_repositories.py<br/>database/postgres_schema.sql (RLS)"]
 
     UI --> SVC
-    UI --> CFG
+    UI --> AUTO
+    AUTO --> SVC
     SVC --> MODEL
     SVC --> CFG
     SVC --> IFACE
     SQLITE -. "implements" .-> IFACE
-    PG -. "future Phase 2 implements" .-> IFACE
+    PG -. "implements (lazy driver)" .-> IFACE
 ```
 
 ---
 
-## 3. Tanggung Jawab Setiap Folder
+## 3. Tanggung Jawab Modul Baru Phase 2
 
-| Folder / File | Tanggung Jawab |
+| Modul | Tanggung Jawab |
 |---|---|
-| `app.py` | Entry point multipage Streamlit menggunakan `st.navigation`, inisialisasi schema idempotent, dan sidebar bersama. |
-| `pages/` | 9 halaman antarmuka Streamlit berbahasa Indonesia dengan nama file Bahasa Inggris. Hanya mengelola input/tampilan dan memanggil `BudgetControlService`. |
-| `components/` | Komponen visual dapat ulang: stylesheet CSS, kartu metrik, badge status berbasis ikon+teks+warna, grafik Plotly, dan sidebar periode aktif. |
-| `services/` | Seluruh aturan bisnis inti (`budget_engine.py`, `reward_engine.py`) dan orkestrasi layanan (`budget_service.py`). Bebas Streamlit. |
-| `repositories/` | Kontrak interface repository (`interfaces.py`) dan implementasi SQLite (`sqlite_repositories.py`) dengan parameterized query. |
-| `models/` | Dataclass entitas domain & ringkasan laporan (`domain.py`) serta validator ketat integer rupiah (`validators.py`). |
-| `database/` | Pengelola koneksi SQLite (`connection.py`), migrasi skema berversi & idempotent (`migrations.py`), generator dummy data aman (`seed.py`), dan CLI (`cli.py`). |
-| `config/` | Sumber kebenaran tunggal untuk threshold KPI, kebijakan reward, batas validasi, path database dummy, dan guardrail keamanan reset (`settings.py`). |
-| `utils/` | Pemformatan standar Indonesia (`Rp100.000`, persentase aman tanpa NaN/Inf) dan perhitungan kalender (28/29/30/31 hari, minggu Senin–Minggu). |
-| `tests/` | Suite uji otomatis Pytest menggunakan temporary database terpisah (`tmp_path`). |
-| `docs/` | Dokumentasi produk, arsitektur, aturan bisnis, data model, keputusan desain, dan rencana pengujian. |
-
----
-
-## 4. Penjelasan Istilah Teknis Penting
-
-- **Separation of Concerns**: Memisahkan kode tampilan (UI), aturan bisnis, dan akses database ke folder terpisah agar mudah dirawat, diuji, dan dikembangkan.
-- **Repository Pattern**: Pola desain yang membungkus akses database di balik kontrak antarmuka (interface), sehingga mengganti SQLite ke PostgreSQL/Supabase tidak mengganggu perhitungan budget.
-- **Source of Truth**: Sumber data utama yang paling dipercaya (yaitu tabel `transactions` dan `budget_periods`). Data ringkasan harian/mingguan selalu diturunkan langsung dari sumber ini.
-- **Deterministic Recalculation**: Perhitungan yang selalu menghasilkan angka persis sama untuk input yang sama, tanpa efek samping tersembunyi.
-- **Idempotent Migration**: Proses inisialisasi/migrasi skema database yang aman dijalankan berulang kali tanpa error dan tanpa menimpa data yang sudah ada.
-- **Soft Delete**: Menghapus transaksi dengan mengisi kolom `deleted_at` (bukan menghapus baris fisik) agar riwayat tetap dapat diaudit dan dipulihkan bila perlu.
-
----
-
-## 5. Jalur Migrasi ke Phase 2 (PostgreSQL / Supabase)
-
-Ketika Product Owner menyetujui Phase 2:
-1. Tambahkan `repositories/postgres_repositories.py` yang mengimplementasikan `BudgetPeriodRepository`, `CategoryRepository`, `TransactionRepository`, dan `SettingsRepository`.
-2. Konversikan migrasi SQLite (`INTEGER`, `TEXT`) ke skema PostgreSQL (`BIGINT`, `DATE`, `TIMESTAMPTZ`, `BOOLEAN`) dengan penambahan kolom `user_id` untuk Row Level Security (RLS).
-3. Tambahkan factory `BudgetControlService.from_postgres(...)` di composition root.
-4. Seluruh kode di `services/budget_engine.py`, `services/reward_engine.py`, `models/`, `config/`, dan hampir seluruh `pages/` tetap bekerja tanpa penulisan ulang logika inti.
+| `services/smart_parser.py` | Mengurai kalimat singkat Indonesia (pengeluaran, reward, pemasukan, transfer + admin fee) dengan aritmetika `Decimal` → `int` serta *keyword auto-categorization*. |
+| `services/statement_importer.py` | Dry-run preview CSV mutasi bank/e-wallet fleksibel (Debit/Kredit atau Amount+Tipe), deduplikasi SHA-256 `idempotency_hash`, dan commit aman lewat `BudgetControlService`. |
+| `repositories/postgres_repositories.py` | Implementasi lengkap 8 kontrak repository untuk PostgreSQL / Supabase dengan lazy loading `psycopg`/`psycopg2`. |
+| `database/postgres_schema.sql` | DDL PostgreSQL/Supabase dengan tipe `BIGINT` untuk rupiah, `UUID user_id`, indeks unik `idempotency_hash`, dan kebijakan **Row Level Security (RLS)** per pengguna. |
+| `pages/accounts_ledger.py` | UI **Akun & Saldo**: Net worth, daftar akun, catat pemasukan, transfer antar-akun + biaya admin, rekonsiliasi saldo, dan tambah akun. |
+| `pages/auto_import.py` | UI **Auto-Input & Import**: Smart Quick-Input 1-klik editable dan Batch Auto-Import CSV dengan dry-run preview. |

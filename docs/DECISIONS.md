@@ -1,41 +1,34 @@
-# Catatan Keputusan Arsitektur & Desain (ADR) — Phase 1 (Aligned)
+# Catatan Keputusan Arsitektur & Desain (ADR) — Phase 1 & Phase 2
 
-Dokumen ini merekam keputusan desain utama Phase 1 serta koreksi penyelarasan aturan produk (*product-rule alignment*), alasan pemilihannya, serta *trade-off* yang perlu diketahui Product Owner.
+Dokumen ini merekam keputusan desain inti Phase 1 dan seluruh keputusan arsitektur baru pada Phase 2 (*Personal Auto-Finance*).
 
 ---
 
-## ADR-001: SQLite Lokal untuk Phase 1 di Balik Repository Interfaces
-- **Keputusan**: Menggunakan SQLite untuk Phase 1 di balik kontrak `repositories/interfaces.py`.
-- **Alasan**: Bebas kredensial/cloud untuk Phase 1, sekaligus memungkinkan migrasi ke PostgreSQL / Supabase di Phase 2 tanpa menulis ulang `services/`.
+## ADR-001 s.d. ADR-009 (Baseline Phase 1 — Tetap Berlaku)
+- **ADR-001**: SQLite lokal di balik Repository Interfaces (`repositories/interfaces.py`).
+- **ADR-002**: Perhitungan *on-the-fly* deterministik tanpa tabel `daily_budget_snapshots`.
+- **ADR-003**: Integer rupiah (`int` / `BIGINT`) dan `Decimal` untuk rasio/konversi; `float` ditolak.
+- **ADR-004**: Pembulatan reward integer langsung `amount * percentage // 100` (residual & kelebihan cap → `savings_allocation`).
+- **ADR-005**: Pemisahan `core_budget_expense`, `reward_expense`, dan `total_cash_outflow = core + reward`.
+- **ADR-006**: Konfirmasi & penutupan periode akhir bulan (`period_closed`, `closed_at`) dengan kunci mutasi periode tertutup.
+- **ADR-007**: Weekly closing rollover = `closing_rollover` hari berjalan terakhir dalam minggu (bukan penjumlahan).
+- **ADR-008**: Guardrail `effective_available_today <= max(0, monthly_remaining_before_today)` & 6 komponen Rollover UX.
+- **ADR-009**: Pengaman `is_safe_dummy_db_path()` agar `reset_dummy_database()` menolak database produksi.
 
-## ADR-002: Perhitungan On-the-Fly dari Source Transactions (Tanpa `daily_budget_snapshots`)
-- **Keputusan**: Tidak menyimpan tabel `daily_budget_snapshots`; seluruh rollover, mingguan, bulanan, KPI, forecast, dan reward dihitung deterministik dari `transactions` dan `budget_periods`.
-- **Alasan**: Menghilangkan risiko *stale derived data* saat transaksi historis diedit atau di-*soft-delete*.
+---
 
-## ADR-003: Integer Rupiah (`int`) dan `Decimal` untuk Seluruh Aritmetika Finansial
-- **Keputusan**: Seluruh nominal rupiah bertipe `INTEGER` / `int`; rasio KPI/forecast memakai `Decimal`; input `float` ditolak.
-- **Alasan**: Menghilangkan *floating-point drift* pada boundary threshold dan alokasi rupiah.
+## ADR-010: Rollover Guardrails Phase 2 Hanya Membatasi Rollover Positif (Defisit Tetap 100%)
+- **Keputusan**: `rollover_release_percentage`, `max_daily_rollover_cap`, dan `protected_savings_buffer` hanya membatasi `opening_rollover > 0` serta mengurangi kapasitas sisa bulanan yang boleh dibelanjakan (`monthly_remaining - protected_savings_buffer`). Defisit (`opening_rollover < 0`) tidak pernah diperkecil.
+- **Alasan**: Mencegah surplus harian memicu *lifestyle creep*, sekaligus menjaga disiplin pemulihan defisit tetap jujur dan 100% backward-compatible saat default (`100%`, `None`, `0`) digunakan.
 
-## ADR-004: Pembulatan Reward Integer Langsung (`amount * percentage // 100`)
-- **Keputusan**: Alokasi reward dan *next-month buffer* dihitung dengan pembagian integer langsung (`amount * percentage // 100`), **tidak** dibulatkan ke kelipatan Rp100. Sisa pembulatan (*residual*) dan kelebihan di atas `maximum_reward` masuk ke `savings_allocation`.
-- **Contoh**: `Rp333.333 × 10 // 100 = Rp33.333` (bukan `Rp33.300`); total ketiga alokasi selalu tepat sama dengan penghematan terkonfirmasi.
+## ADR-011: Perhitungan Saldo Akun Deterministik & Penautan Biaya Admin Transfer
+- **Keputusan**: `accounts.current_balance` selalu dihitung ulang dari rumus sumber tunggal (`initial_balance + incomes - expenses - transfers_out + transfers_in + reconciliations`). Untuk transfer berbiaya admin (`fee_amount > 0`), pokok transfer disimpan pada `account_transfers`, sementara biaya admin otomatis dicatat sebagai satu baris `transactions` tertaut (`fee_transaction_id`).
+- **Alasan**: Menghilangkan *balance drift* saat transaksi diedit/dihapus/dipulihkan, mencegah pengurangan ganda pada akun asal, dan memastikan hanya biaya admin nyata (bukan pokok transfer) yang dihitung dalam `core_budget_expense`.
 
-## ADR-005: Pemisahan `core_budget_expense`, `reward_expense`, dan `total_cash_outflow`
-- **Keputusan**: Mempertahankan `reward_expense` (`is_reward = True`) di luar `core_budget_expense` agar penggunaan reward tidak menghukum adherence budget utama, namun menambahkan metrik eksplisit `total_cash_outflow = core_budget_expense + reward_expense` pada model harian, mingguan, bulanan, Dashboard, dan grafik.
-- **Alasan**: Mencegah *blind spot* arus kas nyata (uang keluar dari reward tetap terlihat sebagai kas keluar tanpa *double counting*).
+## ADR-012: Deduplikasi Impor CSV via `idempotency_hash` dengan Indeks Kemunculan Intra-File
+- **Keputusan**: Hash SHA-256 dibentuk dari `kind | account_id | date | amount | normalized_description | occurrence_index` dengan `occurrence_index` menghitung kemunculan identik dalam file CSV yang sama, ditambah partial unique index di SQLite dan PostgreSQL.
+- **Alasan**: Dua pembelian identik yang sah di hari yang sama dalam satu mutasi bank tetap dapat diimpor keduanya, namun mengunggah ulang file CSV yang sama akan otomatis melewatkan 100% baris duplikat.
 
-## ADR-006: Konfirmasi & Penutupan Periode Akhir Bulan (`period_closed`, `closed_at`)
-- **Keputusan**: Menambahkan kolom `period_closed` dan `closed_at` melalui migration idempotent `002`, mewajibkan konfirmasi eksplisit pengguna (*"Saya mengonfirmasi bahwa seluruh transaksi untuk periode ini sudah dicatat."*) melalui `BudgetControlService.close_budget_period()`, serta mengunci seluruh mutasi (insert, edit, soft delete, restore, ubah budget) pada periode tertutup hingga dibuka kembali (`reopen_budget_period()`).
-- **Alasan**: Minimal 1 transaksi saja tidak membuktikan pencatatan akhir bulan sudah lengkap. Sebelum ditutup, surplus dilabeli **"Surplus berdasarkan transaksi tercatat"**; setelah ditutup, menjadi **"Penghematan periode terkonfirmasi"**.
-- **Trade-off**: Menambah 1 langkah konfirmasi pengguna di akhir bulan sebelum reward terbuka — ini disengaja untuk disiplin dan akurasi finansial.
-
-## ADR-007: Weekly Closing Rollover Sebagai Saldo Akhir Minggu (Bukan Penjumlahan)
-- **Keputusan**: Mempertahankan formula `closing_rollover = elapsed_days[-1].closing_rollover` (closing rollover hari berjalan terakhir yang relevan dalam minggu) dan mengganti label UI yang berpotensi menyesatkan (*"Akumulasi Rollover"*) menjadi **"Saldo Rollover Akhir Minggu"**.
-- **Alasan**: Rollover adalah saldo berjalan (*running balance*), bukan arus harian yang boleh dijumlahkan ulang antarhari.
-
-## ADR-008: Guardrail `effective_available_today` & Rollover UX Tanpa Mengubah Full Rollover Phase 1
-- **Keputusan**: Mempertahankan formula *full rollover* di Phase 1, memisahkan tampilan 6 komponen harian secara eksplisit (*Budget Dasar Harian*, *Rollover Awal*, *Kapasitas Efektif Hari Ini*, *Sisa Budget Bulanan*, *Pengeluaran Hari Ini*, *Buffer atau Defisit Penutupan*), dan menambahkan penjelasan bahwa rollover positif adalah kapasitas, bukan rekomendasi untuk dihabiskan seluruhnya.
-- **Rencana Phase 2**: *Configurable rollover release percentage*, *maximum usable daily rollover*, dan *protected savings buffer* dicatat sebagai backlog Phase 2.
-
-## ADR-009: Pengaman Reset Database Khusus Dummy/Development
-- **Keputusan**: `reset_dummy_database()` menolak path di luar database dummy/development/test melalui `is_safe_dummy_db_path()`.
+## ADR-013: Lazy PostgreSQL Driver Adapter untuk Kesiapan Cloud / Supabase
+- **Keputusan**: `repositories/postgres_repositories.py` memuat `psycopg` (v3) atau `psycopg2` (v2) secara lazy hanya ketika koneksi Postgres dibuka melalui `DATABASE_URL`, disertai skema `database/postgres_schema.sql` lengkap dengan Row Level Security (RLS).
+- **Alasan**: Pengembangan lokal dengan SQLite tetap ringan tanpa ketergantungan driver Postgres, sementara transisi ke Supabase / PostgreSQL cukup mengatur `DATABASE_URL` dan menginstal `psycopg[binary]`.
