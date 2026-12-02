@@ -53,29 +53,25 @@ Membantu pengguna mengelola arus kas pribadi secara menyeluruh dan disiplin tanp
 
 ---
 
-## 3. Halaman Aplikasi (5 Workspace Fokus & Kalender Budget Interaktif)
+## 3. Halaman Aplikasi (5 Menu Utama & Kalender Budget)
 
-Navigasi disederhanakan dari 11 menu menjadi **5 workspace fokus** dengan **Auto-Seed Cold-Boot** (otomatis mengisi dummy data bila database masih kosong), pemilihan default ke **periode `open` terbaru**, sidebar 1-dropdown (*Simulasi Tanggal* terlipat), dan palet fintech tenang (`.streamlit/config.toml` + `utils/ui_theme.py` dengan `tabular-nums`):
+Navigasi disusun menjadi **5 menu utama** dengan bahasa Indonesia sehari-hari, tata letak lega bergaya aplikasi bank digital modern (`.streamlit/config.toml` + `utils/ui_theme.py`), dan mode **Mulai dari 0** (`sandbox_mode = "clean"`) agar pengguna bisa memakai data sendiri tanpa terisi ulang data contoh saat refresh:
 
 1. **Ringkasan & Kalender (`pages/command_center.py`)**:
-   - *Inline Quick-Input* 1 baris langsung di bagian atas (`makan siang 35rb bca`, `kopi 45k reward gopay`, `tf bca ke gopay 200rb admin 2500`).
-   - Hero card **Sisa Jatah Hari Ini** lengkap dengan rincian *Budget Dasar*, *Rollover Dilepas*, *Jatah Efektif*, dan *Terpakai (Core)* + ringkasan cepat kesehatan bulan.
-   - **Kalender Budget Bulanan Interaktif (`components/budget_calendar.py`)**: grid 7 kolom Senin–Minggu (`Sen`–`Min`), ringkasan kepatuhan bulanan (*Hari Hemat*, *Mepet*, *Hari Over-Budget*, *No-Spend Days*, *Hari Reward ★*), highlight **Hari Ini**, serta **Drill-Down per Tanggal** lengkap dengan daftar transaksi & form cepat tambah pengeluaran di tanggal terpilih.
-   - Strip ringkasan Arus Kas (Core, Reward ★, Total Cash Outflow, Cash Inflow, Net Cash Flow) & Net Worth Ledger.
-2. **Transaksi & Auto-Input (`pages/transactions_hub.py`)**:
-   - Tab **Quick-Input & Catat Manual** (pratinjau editable + form pengeluaran manual integer rupiah).
-   - Tab **Import Mutasi CSV** (alur 3 langkah visual: unggah/pilih akun → dry-run preview & auto-kategorisasi → commit aman tanpa duplikat).
-   - Tab **Riwayat Transaksi** (filter kategori/jenis/terhapus, kolom Akun, Edit, Soft Delete, dan Restore dengan hormat penuh pada kunci periode tertutup).
+   - Tata letak **2 kolom (65% kiri / 35% kanan)**: kolom kiri memuat **Catat Cepat 1 baris**, kartu utama **Sisa Jatah Hari Ini**, **Kalender Budget Bulanan** (7 kolom Senin s/d Minggu dengan tanggal mendatang yang bersih), dan ringkasan 6 kartu bulanan (*Terpakai dari Budget*, *Pengeluaran Reward*, *Total Pengeluaran*, *Total Pemasukan*, *Sisa Kas Bersih*, *Total Saldo Semua Akun*).
+   - Kolom kanan menampilkan **Panel Detail Tanggal** yang otomatis terbuka di tanggal hari ini, lengkap dengan pemilih tanggal ringkas, ringkasan 2x2, daftar transaksi, dan form tambah cepat.
+   - Saat database kosong (mode **Mulai dari 0**), tampil **Panduan 3 Langkah**: Tambah Akun & Saldo Awal, Atur Target Budget Bulanan, dan Sesuaikan Kategori.
+2. **Transaksi (`pages/transactions_hub.py`)**:
+   - Tab **Catat Cepat & Manual**, Tab **Impor Mutasi CSV** (3 langkah visual dengan pencegahan data ganda), dan Tab **Riwayat Transaksi** (filter, ubah, hapus, dan pulihkan).
 3. **Dompet & Saldo (`pages/wallets_ledger.py`)**:
-   - Ringkasan Net Worth, Likuid, Tabungan, Dompet Reward + **Grid Kartu Akun Modern** (`bank`, `ewallet`, `cash`, `savings`, `reward_wallet`).
-   - Tab **Catat Pemasukan**, **Transfer Antar-Akun** (pokok + biaya admin), **Rekonsiliasi**, dan **Tambah Akun**.
+   - Ringkasan 4 kartu saldo + **Grid Kartu Akun Modern** + tab **Catat Pemasukan**, **Transfer Antar Akun**, **Cocokkan Saldo**, serta **Kelola Akun** (tambah, ubah nama/jenis/saldo awal/status, dan hapus akun).
 4. **Analitik & Reward (`pages/analytics_reward.py`)**:
-   - Tab **Tren Mingguan & Bulanan (KPI)**: 3 grafik Plotly interaktif, tabel 8 KPI budgeting, forecast akhir bulan, serta expander tabel audit Mingguan (*Saldo Rollover Akhir Minggu*) & Harian.
-   - Tab **Evaluasi Reward & Tutup Periode**: konfirmasi & penutupan periode akhir bulan, pembukaan kembali (`Reopen`), alokasi reward 80/10/10 + cap, serta tombol **Salurkan Alokasi ke Tabungan & Dompet Reward**.
+   - Tab **Tren & Ringkasan Bulanan** (3 grafik interaktif, 8 indikator kesehatan budget seperti *Laju Belanja*, *Konsistensi Harian*, dan *Estimasi Sisa Akhir Bulan*, serta rincian mingguan & harian).
+   - Tab **Evaluasi Reward & Tutup Periode** (konfirmasi akhir bulan, pembagian *Porsi Tabungan*, *Jatah Reward*, *Cadangan Bulan Depan*, serta penyaluran ke Tabungan & Dompet Reward).
 5. **Pengaturan (`pages/settings_hub.py`)**:
-   - Tab **Target Budget & Rollover Guardrails** (target bulanan/harian, split 80/10/10, 3 Rollover Guardrails, buat/buka periode lain, dan default sistem).
-   - Tab **Kategori** (daftar & tambah kategori pengeluaran).
-   - Tab **Reset Sandbox** (status kesiapan PostgreSQL/Supabase + kontrol aman init/seed/reset dummy DB).
+   - Tab **Target Budget** (atur, ubah, dan hapus target bulanan selama periode belum ditutup).
+   - Tab **Kategori** (tambah, ubah nama/status, dan hapus kategori pengeluaran).
+   - Tab **Data & Reset** (tombol **Mulai dari 0** permanen dengan `sandbox_mode = "clean"`, serta tombol **Isi Data Contoh** kapan saja dibutuhkan).
 
 ---
 

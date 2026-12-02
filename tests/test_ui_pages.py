@@ -1,4 +1,4 @@
-"""Smoke & interactive UI test untuk 5 halaman fokus Streamlit, cold-boot auto-seed, dan Kalender Budget."""
+"""Smoke, interactive UI, clean-zero onboarding, dan copy hygiene test untuk 5 halaman Streamlit."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from streamlit.testing.v1 import AppTest
 
-from database.bootstrap import count_core_rows
+from database.bootstrap import count_core_rows, reset_to_clean_zero
 from database.seed import load_dummy_data
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -21,6 +21,19 @@ PAGE_FILES: tuple[str, ...] = (
     "pages/settings_hub.py",
 )
 
+UI_SOURCE_FILES: tuple[str, ...] = (
+    "app.py",
+    *PAGE_FILES,
+    "components/budget_calendar.py",
+    "components/charts.py",
+    "components/metrics.py",
+    "components/quick_input.py",
+    "components/sidebar.py",
+    "components/styles.py",
+    "utils/ui_theme.py",
+    "utils/period_selection.py",
+)
+
 
 @pytest.mark.parametrize("page_path", PAGE_FILES)
 def test_streamlit_page_renders_without_exception(
@@ -28,7 +41,7 @@ def test_streamlit_page_renders_without_exception(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Memastikan seluruh 5 workspace fokus berjalan tanpa runtime exception pada dummy DB terisolasi."""
+    """Seluruh 5 halaman berjalan tanpa runtime exception pada dummy DB terisolasi."""
     db_file = tmp_path / "ui_smoke_dummy.db"
     ref_date = date(2026, 11, 29)
     load_dummy_data(db_file, reference_date=ref_date, replace_existing=True)
@@ -47,7 +60,7 @@ def test_app_entry_point_renders_without_exception(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Memastikan app.py sebagai entry point 5 workspace terbuka tanpa exception."""
+    """app.py terbuka tanpa exception dan otomatis memilih periode open terbaru."""
     db_file = tmp_path / "app_entry_dummy.db"
     ref_date = date(2026, 11, 29)
     load_dummy_data(db_file, reference_date=ref_date, replace_existing=True)
@@ -65,7 +78,7 @@ def test_app_cold_boot_auto_seeds_empty_db_without_empty_warning(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Cold-boot pada database kosong otomatis seed dummy data dan memilih periode open terbaru tanpa pesan kosong."""
+    """Cold-boot pada database baru otomatis memuat data contoh dan memilih bulan aktif terbaru."""
     db_file = tmp_path / "cold_boot_fresh_cloud.db"
     assert not db_file.exists()
     monkeypatch.setenv("PFA_DB_PATH", str(db_file))
@@ -86,11 +99,33 @@ def test_app_cold_boot_auto_seeds_empty_db_without_empty_warning(
     assert "Belum ada periode budget tersimpan" not in all_markdowns
 
 
-def test_command_center_renders_calendar_and_date_drilldown(
+def test_clean_zero_mode_persists_and_shows_three_step_onboarding(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Command Center merender Hero Card, Kalender Sen–Min, summary pills, dan drill-down tanggal terpilih."""
+    """Setelah Mulai dari 0, refresh tidak mengisi ulang data contoh dan menampilkan panduan 3 langkah."""
+    db_file = tmp_path / "clean_zero_ui_dummy.db"
+    load_dummy_data(db_file, reference_date=date(2026, 11, 29), replace_existing=True)
+    reset_to_clean_zero(db_file)
+    monkeypatch.setenv("PFA_DB_PATH", str(db_file))
+
+    at = AppTest.from_file(PROJECT_ROOT / "app.py", default_timeout=25)
+    at.run()
+
+    assert not at.exception, f"Clean-zero app.py memicu exception: {at.exception}"
+    assert count_core_rows(db_file) == (0, 0)
+
+    rendered_md = " ".join(m.value for m in at.markdown)
+    assert "Tambah Akun &amp; Saldo Awal" in rendered_md
+    assert "Atur Target Budget Bulanan" in rendered_md
+    assert "Sesuaikan Kategori" in rendered_md
+
+
+def test_command_center_renders_two_column_calendar_and_detail_panel(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Halaman utama merender Hero Card, Kalender, dan Panel Detail Tanggal tanpa 31 tombol berulang."""
     db_file = tmp_path / "command_center_calendar.db"
     ref_date = date(2026, 11, 29)
     load_dummy_data(db_file, reference_date=ref_date, replace_existing=True)
@@ -108,16 +143,18 @@ def test_command_center_renders_calendar_and_date_drilldown(
     assert "Sisa Jatah Hari Ini" in rendered_md
     assert "pfa-cal-wrap" in rendered_md
     assert "Hari Hemat:" in rendered_md
-    assert "Hari Over-Budget:" in rendered_md
-    assert "No-Spend Days:" in rendered_md
+    assert "Tanpa Belanja:" in rendered_md
+    assert "Detail Tanggal" in rendered_md
     assert "14 November 2026" in rendered_md
+    assert "Terpakai dari Budget" in rendered_md
+    assert "Total Pengeluaran" in rendered_md
 
 
 def test_analytics_reward_shows_phase2_disbursement_on_closed_unlocked_period(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Halaman Analitik & Reward pada periode M-1 (tertutup & unlocked) menampilkan panel penyaluran Phase 2 tanpa error."""
+    """Halaman Analitik & Reward pada periode tertutup & terbuka reward menampilkan panel penyaluran."""
     db_file = tmp_path / "reward_disburse_ui_dummy.db"
     ref_date = date(2026, 11, 29)
     load_dummy_data(db_file, reference_date=ref_date, replace_existing=True)
@@ -138,7 +175,7 @@ def test_transactions_hub_quick_input_renders_preview_without_exception(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Halaman Transaksi & Auto-Input merender pratinjau Quick-Input tanpa error."""
+    """Halaman Transaksi merender pratinjau Catat Cepat tanpa error."""
     db_file = tmp_path / "tx_hub_ui_dummy.db"
     ref_date = date(2026, 11, 29)
     load_dummy_data(db_file, reference_date=ref_date, replace_existing=True)
@@ -152,3 +189,20 @@ def test_transactions_hub_quick_input_renders_preview_without_exception(
     at.run()
 
     assert not at.exception, f"transactions_hub.py memicu exception: {at.exception}"
+
+
+def test_ui_files_have_natural_copy_and_no_em_or_en_dashes() -> None:
+    """Memastikan seluruh file UI bebas em-dash/en-dash serta istilah Inggris kaku."""
+    forbidden_jargon = (
+        "Core Budget Expense",
+        "Total Cash Outflow",
+        "Pacing Index",
+        "Daily Adherence",
+        "SQLite Sandbox",
+    )
+    for rel_path in UI_SOURCE_FILES:
+        content = (PROJECT_ROOT / rel_path).read_text(encoding="utf-8")
+        assert "\u2014" not in content, f"Em-dash ditemukan di {rel_path}"
+        assert "\u2013" not in content, f"En-dash ditemukan di {rel_path}"
+        for phrase in forbidden_jargon:
+            assert phrase not in content, f"Istilah kaku '{phrase}' masih ditemukan di {rel_path}"

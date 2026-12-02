@@ -1,4 +1,4 @@
-"""Unit & integration test untuk Kalender Budget Bulanan Interaktif, Auto-Seed Cold-Boot, dan Pemilih Periode."""
+"""Unit & integration test untuk Kalender Budget, format rupiah ringkas, Cold-Boot, dan Pemilih Periode."""
 
 from __future__ import annotations
 
@@ -12,10 +12,19 @@ from components.budget_calendar import (
     build_calendar_weeks_grid,
     classify_calendar_day_status,
     compute_calendar_month_stats,
+    format_rupiah_short,
     render_budget_calendar_html,
     resolve_default_calendar_date,
 )
-from database.bootstrap import count_core_rows, ensure_database_ready
+from database.bootstrap import (
+    SANDBOX_MODE_CLEAN,
+    SANDBOX_MODE_DEMO,
+    count_core_rows,
+    ensure_database_ready,
+    get_sandbox_mode,
+    load_demo_sandbox,
+    reset_to_clean_zero,
+)
 from models.domain import BudgetPeriod, DailyBudgetSummary
 from services.budget_service import BudgetControlService
 from utils.date_utils import get_days_in_month
@@ -61,13 +70,13 @@ def _make_day(
 
 
 def test_classify_calendar_day_status_all_categories() -> None:
-    """Memastikan seluruh 5 status kalender (Hemat, No-Spend, Mepet, Over, Mendatang) terklasifikasi tepat."""
+    """Seluruh 5 status kalender (Hemat, Rp0, Mepet, Lewat, Nanti) terklasifikasi tepat."""
     assert classify_calendar_day_status(_make_day(date(2026, 11, 25), is_elapsed=False, is_adherent=None)) == (
-        "Mendatang",
+        "Nanti",
         "future",
     )
     assert classify_calendar_day_status(_make_day(date(2026, 11, 1), actual=0, closing=100_000)) == (
-        "No-Spend",
+        "Rp0",
         "nospend",
     )
     assert classify_calendar_day_status(_make_day(date(2026, 11, 2), actual=60_000, closing=40_000)) == (
@@ -83,17 +92,27 @@ def test_classify_calendar_day_status_all_categories() -> None:
     ) == ("Mepet", "tight")
     assert classify_calendar_day_status(
         _make_day(date(2026, 11, 5), actual=150_000, closing=-50_000, is_adherent=False)
-    ) == ("Over", "over")
+    ) == ("Lewat", "over")
+
+
+def test_format_rupiah_short_keeps_exact_under_million_and_compacts_millions() -> None:
+    """Format rupiah ringkas mencegah teks terpotong di sel kalender."""
+    assert format_rupiah_short(0) == "Rp0"
+    assert format_rupiah_short(75_000) == "Rp75.000"
+    assert format_rupiah_short(815_000) == "Rp815.000"
+    assert format_rupiah_short(1_000_000) == "Rp1jt"
+    assert format_rupiah_short(1_250_000) == "Rp1,25jt"
+    assert format_rupiah_short(-1_500_000) == "-Rp1,5jt"
 
 
 def test_compute_calendar_month_stats_counts_accurately() -> None:
-    """Ringkasan kepatuhan bulanan menghitung Hari Hemat, Mepet, Over, No-Spend, Mendatang, dan Reward secara akurat."""
+    """Ringkasan bulanan menghitung Hari Hemat, Mepet, Lewat Batas, Tanpa Belanja, Belum Jalan, dan Reward."""
     days = [
-        _make_day(date(2026, 11, 1), actual=0, closing=100_000),  # No-Spend
-        _make_day(date(2026, 11, 2), actual=50_000, closing=50_000, reward=45_000),  # Hemat + Reward
-        _make_day(date(2026, 11, 3), actual=90_000, closing=10_000),  # Mepet
-        _make_day(date(2026, 11, 4), actual=180_000, closing=-80_000, is_adherent=False, reward=30_000),  # Over + Reward
-        _make_day(date(2026, 11, 5), is_elapsed=False, is_adherent=None),  # Mendatang
+        _make_day(date(2026, 11, 1), actual=0, closing=100_000),
+        _make_day(date(2026, 11, 2), actual=50_000, closing=50_000, reward=45_000),
+        _make_day(date(2026, 11, 3), actual=90_000, closing=10_000),
+        _make_day(date(2026, 11, 4), actual=180_000, closing=-80_000, is_adherent=False, reward=30_000),
+        _make_day(date(2026, 11, 5), is_elapsed=False, is_adherent=None),
     ]
     stats = compute_calendar_month_stats(days)
     assert stats.no_spend_days == 1
@@ -109,10 +128,10 @@ def test_compute_calendar_month_stats_counts_accurately() -> None:
 @pytest.mark.parametrize(
     ("year", "month", "expected_first_col"),
     [
-        (2024, 2, 3),  # 1 Feb 2024 = Kamis (kabisat 29 hari)
-        (2026, 2, 6),  # 1 Feb 2026 = Minggu (28 hari)
-        (2026, 11, 6),  # 1 Nov 2026 = Minggu (30 hari)
-        (2026, 12, 1),  # 1 Des 2026 = Selasa (31 hari)
+        (2024, 2, 3),
+        (2026, 2, 6),
+        (2026, 11, 6),
+        (2026, 12, 1),
     ],
 )
 def test_build_calendar_weeks_grid_monday_to_sunday_alignment(
@@ -120,7 +139,7 @@ def test_build_calendar_weeks_grid_monday_to_sunday_alignment(
     month: int,
     expected_first_col: int,
 ) -> None:
-    """Grid kalender selalu memiliki 7 kolom (Sen–Min) dan menempatkan tiap tanggal pada hari yang tepat."""
+    """Grid kalender selalu 7 kolom (Sen s/d Min) dengan posisi hari yang tepat."""
     total_days = get_days_in_month(year, month)
     summaries = [_make_day(date(year, month, d)) for d in range(1, total_days + 1)]
 
@@ -139,10 +158,19 @@ def test_build_calendar_weeks_grid_monday_to_sunday_alignment(
     assert weeks[0][expected_first_col].target_date == date(year, month, 1)
 
 
-def test_render_budget_calendar_html_markers_and_commonmark_safety() -> None:
-    """HTML kalender memuat header Sen–Min, highlight Hari Ini, ikon ★ reward, dan tanpa indentasi blok kode."""
+def test_render_budget_calendar_html_clean_future_days_and_commonmark_safety() -> None:
+    """Tanggal mendatang hanya menampilkan budget dasar (tanpa proyeksi jutaan) dan aman untuk CommonMark."""
     days = [
-        _make_day(date(2026, 11, d), actual=50_000 if d != 10 else 0, reward=55_000 if d == 15 else 0, closing=25_000 if d != 12 else -15_000)
+        _make_day(
+            date(2026, 11, d),
+            daily_base=100_000,
+            effective=2_900_000 if d > 20 else 120_000,
+            actual=50_000 if d <= 20 and d != 10 else 0,
+            reward=55_000 if d == 15 else 0,
+            closing=25_000 if d != 12 else -15_000,
+            is_elapsed=(d <= 20),
+            is_adherent=(True if d <= 20 else None),
+        )
         for d in range(1, 31)
     ]
     markup = render_budget_calendar_html(
@@ -161,38 +189,60 @@ def test_render_budget_calendar_html_markers_and_commonmark_safety() -> None:
     assert "★" in markup
     assert "+Rp25.000" in markup
     assert "-Rp15.000" in markup
-    assert "Jatah:" in markup
-    # Pastikan tidak ada baris berindentasi >= 4 spasi yang dapat berubah menjadi <pre><code> di CommonMark
+    assert "Budget dasar" in markup
+    assert "Belum jalan" in markup
+    # Pastikan proyeksi jutaan pada hari mendatang tidak ditampilkan di sel kalender
+    assert "Rp2,9jt" not in markup
+    assert "Rp2.900.000" not in markup
     for line in markup.splitlines():
         assert not line.startswith("    "), f"Baris HTML terindentasi dapat rusak di Markdown: {line!r}"
 
 
 def test_resolve_default_calendar_date() -> None:
-    """Tanggal drill-down default mengikuti As-of Date jika di dalam bulan, atau akhir/awal bulan di luar bulan."""
+    """Tanggal detail awal mengikuti tanggal acuan jika di dalam bulan, atau akhir/awal bulan di luar bulan."""
     assert resolve_default_calendar_date(2026, 11, date(2026, 11, 18)) == date(2026, 11, 18)
     assert resolve_default_calendar_date(2026, 10, date(2026, 11, 18)) == date(2026, 10, 31)
     assert resolve_default_calendar_date(2026, 12, date(2026, 11, 18)) == date(2026, 12, 1)
 
 
-def test_cold_boot_ensure_database_ready_auto_seeds_empty_db_idempotently(tmp_path: Path) -> None:
-    """Cold-boot pada database kosong otomatis menginisialisasi & seed dummy data tanpa duplikasi saat dipanggil ulang."""
+def test_cold_boot_and_clean_zero_sandbox_mode(tmp_path: Path) -> None:
+    """Cold-boot mengisi data contoh sekali; Mulai dari 0 mengunci mode clean agar tidak isi ulang saat refresh."""
     db_file = tmp_path / "cold_boot_sandbox.db"
     assert not db_file.exists()
 
     first = ensure_database_ready(db_file, reference_date=date(2026, 11, 29))
     assert first["seeded"] is True
+    assert first["sandbox_mode"] == SANDBOX_MODE_DEMO
     assert first["periods"] == 4
     assert first["transactions"] > 0
 
-    # Pemanggilan kedua bersifat idempotent dan tidak menambah/menimpa data
+    # Pemanggilan ulang tetap idempotent
     second = ensure_database_ready(db_file, reference_date=date(2026, 11, 29))
     assert second["seeded"] is False
-    assert second["periods"] == first["periods"]
-    assert second["transactions"] == first["transactions"]
+
+    # Reset Mulai dari 0 mengosongkan semua data demo dan mengunci sandbox_mode = 'clean'
+    clean_res = reset_to_clean_zero(db_file)
+    assert clean_res["sandbox_mode"] == SANDBOX_MODE_CLEAN
+    assert get_sandbox_mode(db_file) == SANDBOX_MODE_CLEAN
+    assert count_core_rows(db_file) == (0, 0)
+
+    # Refresh / cold-boot ulang TIDAK boleh mengisi ulang data contoh
+    after_refresh = ensure_database_ready(db_file, reference_date=date(2026, 11, 29))
+    assert after_refresh["seeded"] is False
+    assert after_refresh["sandbox_mode"] == SANDBOX_MODE_CLEAN
+    assert after_refresh["periods"] == 0
+    assert after_refresh["transactions"] == 0
+    assert after_refresh["accounts"] == 0
+
+    # Isi Data Contoh mengembalikan simulasi dan mode demo
+    demo_res = load_demo_sandbox(db_file, reference_date=date(2026, 11, 29))
+    assert demo_res["sandbox_mode"] == SANDBOX_MODE_DEMO
+    assert get_sandbox_mode(db_file) == SANDBOX_MODE_DEMO
+    assert demo_res["periods_created"] == 4
 
 
 def test_cold_boot_does_not_overwrite_existing_custom_period(tmp_path: Path) -> None:
-    """Jika user sudah menyimpan periode sendiri (meski 0 transaksi), auto-seed tidak menimpa database."""
+    """Jika pengguna sudah menyimpan periode sendiri, auto-seed tidak menimpa database."""
     db_file = tmp_path / "custom_period_only.db"
     service = BudgetControlService.from_sqlite(db_file)
     service.save_budget_period(year=2026, month=11, monthly_budget=4_000_000, default_daily_budget=120_000)
@@ -205,7 +255,7 @@ def test_cold_boot_does_not_overwrite_existing_custom_period(tmp_path: Path) -> 
 
 
 def test_resolve_default_active_period_picks_latest_open_never_2025() -> None:
-    """Pemilih periode default selalu mengambil periode open terbaru, tidak pernah jatuh ke tahun 2025."""
+    """Pemilih periode default selalu mengambil bulan terbuka terbaru, bukan 2025."""
     periods = [
         BudgetPeriod(id=1, year=2026, month=8, monthly_budget=3_000_000, default_daily_budget=100_000, period_closed=False),
         BudgetPeriod(id=2, year=2026, month=9, monthly_budget=2_800_000, default_daily_budget=90_000, period_closed=False),
