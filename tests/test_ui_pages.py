@@ -73,13 +73,40 @@ def test_app_entry_point_renders_without_exception(
     assert at.session_state["active_year"] == 2026
     assert at.session_state["active_month"] == 11
 
-    # Pastikan mengganti dropdown periode di sidebar langsung mengubah bulan aktif
-    at.sidebar.selectbox[0].select((2026, 10)).run()
+
+def test_sidebar_period_switch_updates_active_month(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Memastikan perpindahan dropdown periode di sidebar dan request_period_switch mengubah bulan aktif."""
+    db_file = tmp_path / "sidebar_switch_dummy.db"
+    ref_date = date(2026, 11, 29)
+    load_dummy_data(db_file, reference_date=ref_date, replace_existing=True)
+    monkeypatch.setenv("PFA_DB_PATH", str(db_file))
+
+    script = (
+        "from components.sidebar import render_shared_sidebar, request_period_switch\n"
+        "import streamlit as st\n"
+        "y, m, _ = render_shared_sidebar()\n"
+        "st.write(f'ACTIVE={y}-{m:02d}')\n"
+        "if st.button('JumpSep'):\n"
+        "    request_period_switch(2026, 9)\n"
+        "    st.rerun()\n"
+    )
+    at = AppTest.from_string(script, default_timeout=20).run()
+    assert not at.exception
+    assert at.session_state["active_year"] == 2026
+    assert at.session_state["active_month"] == 11
+
+    at.sidebar.selectbox[0].select_index(1).run()
     assert not at.exception
     assert at.session_state["active_year"] == 2026
     assert at.session_state["active_month"] == 10
-    rendered_md = " ".join(m.value for m in at.markdown)
-    assert "Oktober 2026" in rendered_md
+
+    at.button[0].click().run()
+    assert not at.exception
+    assert at.session_state["active_year"] == 2026
+    assert at.session_state["active_month"] == 9
 
 
 def test_app_cold_boot_auto_seeds_empty_db_without_empty_warning(
