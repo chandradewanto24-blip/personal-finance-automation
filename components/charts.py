@@ -12,6 +12,13 @@ from models.domain import (
 )
 from utils.formatting import format_rupiah
 
+# Tipografi grafik selaras design system (angka tabular, warna teks slate)
+CHART_FONT: dict[str, object] = {
+    "family": "Inter, -apple-system, Segoe UI, Roboto, sans-serif",
+    "size": 12,
+    "color": "#334155",
+}
+
 
 def build_daily_spending_trend_chart(
     daily_summaries: list[DailyBudgetSummary],
@@ -46,7 +53,7 @@ def build_daily_spending_trend_chart(
             x=df["tanggal"],
             y=df["core_actual"],
             name="Pengeluaran Budget Utama (Core)",
-            marker_color="#1B6B52",
+            marker_color="#0F766E",
             opacity=0.88,
             customdata=df[["core_fmt", "reward_fmt", "outflow_fmt", "avail_fmt", "roll_fmt", "status"]],
             hovertemplate=(
@@ -92,7 +99,7 @@ def build_daily_spending_trend_chart(
             y=df["daily_base"],
             name="Budget Dasar Harian",
             mode="lines",
-            line={"color": "#64748B", "width": 1.8, "dash": "dash"},
+            line={"color": "#94A3B8", "width": 1.8, "dash": "dash"},
             hovertemplate="Tanggal %{x}<br>Budget Dasar Harian: Rp%{y:,.0f}<extra></extra>",
         )
     )
@@ -107,6 +114,8 @@ def build_daily_spending_trend_chart(
         legend={"orientation": "h", "yanchor": "bottom", "y": 1.02, "xanchor": "left", "x": 0},
         plot_bgcolor="#FFFFFF",
         paper_bgcolor="#FFFFFF",
+        font=CHART_FONT,
+        title_font={"size": 14, "color": "#0F172A"},
         margin={"l": 16, "r": 16, "t": 65, "b": 40},
         height=400,
         hovermode="x unified",
@@ -164,7 +173,7 @@ def build_weekly_plan_vs_actual_chart(
             x=labels,
             y=core_actual,
             name="Pengeluaran Budget Utama (Core)",
-            marker_color="#1B6B52",
+            marker_color="#0F766E",
             customdata=hover_notes,
             hovertemplate="%{x}<br>Pengeluaran Budget Utama: Rp%{y:,.0f}<br>%{customdata}<extra></extra>",
         )
@@ -188,6 +197,8 @@ def build_weekly_plan_vs_actual_chart(
         legend={"orientation": "h", "yanchor": "bottom", "y": 1.02, "xanchor": "left", "x": 0},
         plot_bgcolor="#FFFFFF",
         paper_bgcolor="#FFFFFF",
+        font=CHART_FONT,
+        title_font={"size": 14, "color": "#0F172A"},
         margin={"l": 16, "r": 16, "t": 65, "b": 40},
         height=390,
     )
@@ -211,7 +222,7 @@ def build_category_breakdown_chart(
             x=amounts,
             y=names,
             orientation="h",
-            marker_color="#1B6B52",
+            marker_color="#0F766E",
             text=texts,
             textposition="outside",
             hovertemplate="<b>%{y}</b><br>Pengeluaran Budget Utama: Rp%{x:,.0f}<extra></extra>",
@@ -231,6 +242,8 @@ def build_category_breakdown_chart(
         },
         plot_bgcolor="#FFFFFF",
         paper_bgcolor="#FFFFFF",
+        font=CHART_FONT,
+        title_font={"size": 14, "color": "#0F172A"},
         margin={"l": 16, "r": 24, "t": 55, "b": 40},
         height=max(300, 52 * len(names) + 100),
     )

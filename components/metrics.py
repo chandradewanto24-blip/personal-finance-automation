@@ -1,4 +1,4 @@
-"""Komponen tampilan kartu metrik, badge status berbasis teks+ikon, guardrail, dan empty state."""
+"""Komponen tampilan kartu metrik, badge status berbasis teks+ikon, catatan ringkas, dan empty state."""
 
 from __future__ import annotations
 
@@ -6,24 +6,12 @@ import html
 
 import streamlit as st
 
-_TONE_ICON: dict[str, str] = {
-    "green": "✓",
-    "yellow": "▲",
-    "red": "✕",
-    "neutral": "●",
-}
+from utils.ui_theme import badge_html, note_html, stat_strip_html
 
 
 def status_badge_html(label: str, tone: str = "neutral") -> str:
     """Menghasilkan HTML badge status dengan ikon, teks eksplisit, dan warna konsisten."""
-    safe_tone = tone if tone in _TONE_ICON else "neutral"
-    icon = _TONE_ICON[safe_tone]
-    safe_label = html.escape(label)
-    return (
-        f'<span class="pfa-badge pfa-badge-{safe_tone}">'
-        f"<span>{icon}</span><span>{safe_label}</span>"
-        f"</span>"
-    )
+    return badge_html(label, tone)
 
 
 def render_status_badge(label: str, tone: str = "neutral") -> None:
@@ -32,13 +20,11 @@ def render_status_badge(label: str, tone: str = "neutral") -> None:
 
 
 def render_page_header(title: str, subtitle: str) -> None:
-    """Menampilkan header halaman yang seragam dan rapi."""
-    safe_title = html.escape(title)
-    safe_subtitle = html.escape(subtitle)
+    """Menampilkan header seksi yang seragam, ringkas, dan rapi."""
     markup = (
         '<div class="pfa-page-header">'
-        f'<h1 class="pfa-page-title">{safe_title}</h1>'
-        f'<p class="pfa-page-subtitle">{safe_subtitle}</p>'
+        f'<div class="pfa-page-title">{html.escape(title)}</div>'
+        f'<p class="pfa-page-subtitle">{html.escape(subtitle)}</p>'
         "</div>"
     )
     st.markdown(markup, unsafe_allow_html=True)
@@ -52,22 +38,19 @@ def render_metric_card(
     status_label: str | None = None,
     status_tone: str = "neutral",
 ) -> None:
-    """Menampilkan kartu KPI/metrik dengan format rupiah/angka rapi dan badge status opsional."""
-    safe_title = html.escape(title)
-    safe_value = html.escape(value)
+    """Menampilkan kartu KPI/metrik dengan angka tabular rapi dan badge status opsional."""
     badge_block = (
-        f'<div style="margin-bottom:0.3rem;">{status_badge_html(status_label, status_tone)}</div>'
+        f'<div style="margin-bottom:0.25rem;">{status_badge_html(status_label, status_tone)}</div>'
         if status_label
         else ""
     )
     subtitle_block = (
         f'<div class="pfa-card-subtitle">{html.escape(subtitle)}</div>' if subtitle else ""
     )
-
     markup = (
         '<div class="pfa-card">'
-        f'<div class="pfa-card-label">{safe_title}</div>'
-        f'<div class="pfa-card-value">{safe_value}</div>'
+        f'<div class="pfa-card-label">{html.escape(title)}</div>'
+        f'<div class="pfa-card-value">{html.escape(value)}</div>'
         f"{badge_block}"
         f"{subtitle_block}"
         "</div>"
@@ -75,12 +58,21 @@ def render_metric_card(
     st.markdown(markup, unsafe_allow_html=True)
 
 
+def render_note(message: str, kind: str = "info") -> None:
+    """Catatan satu baris ringkas (info/warn/lock/ok) pengganti banner besar."""
+    st.markdown(note_html(message, kind), unsafe_allow_html=True)
+
+
+def render_stat_strip(tiles: list[tuple[str, str, str, str]]) -> None:
+    """Strip statistik responsif: setiap tile berisi (label, nilai, caption, tone)."""
+    st.markdown(stat_strip_html(tiles), unsafe_allow_html=True)
+
+
 def render_guardrail_alert(message: str) -> None:
-    """Menampilkan kotak peringatan guardrail batas bulanan yang jelas."""
-    safe_msg = html.escape(message)
+    """Menampilkan catatan guardrail batas bulanan secara ringkas."""
     markup = (
         '<div class="pfa-guardrail">'
-        f"<strong>▲ Perhatian Guardrail Budget:</strong> {safe_msg}"
+        f"<strong>▲ Guardrail aktif:</strong> {html.escape(message)}"
         "</div>"
     )
     st.markdown(markup, unsafe_allow_html=True)
@@ -88,12 +80,10 @@ def render_guardrail_alert(message: str) -> None:
 
 def render_empty_state(title: str, description: str) -> None:
     """Menampilkan tampilan empty state yang informatif saat data belum tersedia."""
-    safe_title = html.escape(title)
-    safe_desc = html.escape(description)
     markup = (
         '<div class="pfa-empty-state">'
-        f'<div class="pfa-empty-title">{safe_title}</div>'
-        f'<p class="pfa-empty-desc">{safe_desc}</p>'
+        f'<div class="pfa-empty-title">{html.escape(title)}</div>'
+        f'<p class="pfa-empty-desc">{html.escape(description)}</p>'
         "</div>"
     )
     st.markdown(markup, unsafe_allow_html=True)

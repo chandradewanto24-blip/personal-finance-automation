@@ -1,9 +1,25 @@
 [theme]
-primaryColor = "#1B6B52"
+base = "light"
+primaryColor = "#0F766E"
 backgroundColor = "#F8FAFC"
 secondaryBackgroundColor = "#FFFFFF"
 textColor = "#0F172A"
+borderColor = "#E2E8F0"
+dataframeBorderColor = "#E2E8F0"
+dataframeHeaderBackgroundColor = "#F1F5F9"
+linkColor = "#0F766E"
 font = "sans serif"
+baseRadius = "0.6rem"
+buttonRadius = "0.55rem"
+showWidgetBorder = true
+showSidebarBorder = true
+greenColor = "#059669"
+redColor = "#E11D48"
+yellowColor = "#D97706"
+chartCategoricalColors = ["#0F766E", "#D97706", "#0284C7", "#64748B", "#E11D48", "#7C3AED"]
+
+[client]
+toolbarMode = "minimal"
 
 [browser]
 gatherUsageStats = false
