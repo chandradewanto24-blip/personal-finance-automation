@@ -400,8 +400,10 @@ def render_interactive_budget_calendar(
         with st.form(f"cal_add_expense_{selected_date.isoformat()}", clear_on_submit=True, border=True):
             st.markdown(f"**Tambah Pengeluaran pada {selected_date.day} {format_month_year(year, month)}**")
             if period_closed:
+                from utils.ui_theme import note_html
+
                 st.markdown(
-                    badge_html("Periode tertutup — buka kembali di Analitik & Reward untuk menambah", "neutral"),
+                    note_html("Periode tertutup — buka kembali di Analitik & Reward untuk menambah.", "lock"),
                     unsafe_allow_html=True,
                 )
             a1, a2 = st.columns(2)
