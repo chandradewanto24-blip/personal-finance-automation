@@ -156,7 +156,7 @@ if is_clean_onboarding and ms.active_transaction_count == 0:
 # ------------------------------------------------------------------
 # Tata Letak 2 Kolom: Kiri ~65% (Catat Cepat + Hero + Kalender) | Kanan ~35% (Detail Tanggal)
 # ------------------------------------------------------------------
-left_col, right_col = st.columns([1.85, 1.0], gap="large")
+left_col, right_col = st.columns([2.05, 1.0], gap="medium")
 
 with left_col:
     # 1. Catat Cepat 1 baris

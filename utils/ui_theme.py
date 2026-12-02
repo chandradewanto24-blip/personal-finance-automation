@@ -229,19 +229,19 @@ margin-bottom: 0.85rem; min-width: 0;
 .pfa-env-pill { background: #F0FDFA; border: 1px solid #99F6E4; color: #115E59; border-radius: 999px; padding: 0.26rem 0.72rem; font-size: 0.75rem; font-weight: 650; display: inline-block; margin: 0.35rem 0 0.5rem 0; }
 .pfa-brand { font-weight: 800; font-size: 1.05rem; color: var(--pfa-text); margin-bottom: 0.1rem; }
 .pfa-brand-sub { font-size: 0.78rem; color: var(--pfa-muted); margin-bottom: 0.7rem; line-height: 1.35; }
-/* Kalender Budget Bulanan (rapi untuk kolom 65%) */
-.pfa-cal-wrap { background: var(--pfa-surface); border: 1px solid var(--pfa-border); border-radius: 18px; padding: 0.7rem; min-width: 0; }
-.pfa-cal { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 0.32rem; }
-.pfa-cal-head { font-size: 0.72rem; font-weight: 700; color: var(--pfa-muted); text-align: center; padding: 0.2rem 0; }
-.pfa-cal-cell { min-height: 92px; min-width: 0; border: 1px solid var(--pfa-border); border-radius: 12px; padding: 0.36rem 0.34rem; background: #FFFFFF; display: flex; flex-direction: column; gap: 0.12rem; overflow: hidden; }
-.pfa-cal-empty { min-height: 92px; border-radius: 12px; background: #F8FAFC; opacity: 0.55; }
-.pfa-cal-top { display: flex; justify-content: space-between; align-items: center; gap: 0.15rem; min-width: 0; }
-.pfa-cal-day { font-weight: 800; font-size: 0.82rem; color: var(--pfa-text); white-space: nowrap; }
-.pfa-cal-star { color: var(--pfa-reward); font-size: 0.75rem; margin-left: 0.1rem; }
-.pfa-cal-status { font-size: 0.58rem; font-weight: 700; padding: 0.05rem 0.3rem; border-radius: 999px; white-space: nowrap; }
-.pfa-cal-actual { font-size: clamp(0.7rem, 0.82vw, 0.84rem); font-weight: 800; color: var(--pfa-text); margin-top: 0.14rem; line-height: 1.15; white-space: nowrap; }
-.pfa-cal-jatah { font-size: 0.64rem; color: var(--pfa-muted); line-height: 1.2; white-space: nowrap; }
-.pfa-cal-roll { font-size: 0.66rem; font-weight: 700; line-height: 1.2; margin-top: auto; white-space: nowrap; }
+/* Kalender Budget Bulanan (lega dan bebas teks terpotong di kolom kiri) */
+.pfa-cal-wrap { background: var(--pfa-surface); border: 1px solid var(--pfa-border); border-radius: 18px; padding: 0.55rem; min-width: 0; }
+.pfa-cal { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 0.26rem; }
+.pfa-cal-head { font-size: 0.72rem; font-weight: 700; color: var(--pfa-muted); text-align: center; padding: 0.18rem 0; }
+.pfa-cal-cell { min-height: 90px; min-width: 0; border: 1px solid var(--pfa-border); border-radius: 11px; padding: 0.34rem 0.28rem; background: #FFFFFF; display: flex; flex-direction: column; gap: 0.1rem; overflow: hidden; }
+.pfa-cal-empty { min-height: 90px; border-radius: 11px; background: #F8FAFC; opacity: 0.55; }
+.pfa-cal-top { display: flex; justify-content: space-between; align-items: center; gap: 0.12rem; min-width: 0; }
+.pfa-cal-day { font-weight: 800; font-size: 0.8rem; color: var(--pfa-text); white-space: nowrap; }
+.pfa-cal-star { color: var(--pfa-reward); font-size: 0.72rem; margin-left: 0.08rem; }
+.pfa-cal-status { font-size: 0.56rem; font-weight: 700; padding: 0.04rem 0.26rem; border-radius: 999px; white-space: nowrap; }
+.pfa-cal-actual { font-size: clamp(0.68rem, 0.78vw, 0.8rem); font-weight: 800; color: var(--pfa-text); margin-top: 0.12rem; line-height: 1.15; white-space: nowrap; }
+.pfa-cal-jatah { font-size: 0.62rem; color: var(--pfa-muted); line-height: 1.2; white-space: nowrap; }
+.pfa-cal-roll { font-size: 0.64rem; font-weight: 700; line-height: 1.2; margin-top: auto; white-space: nowrap; }
 .pfa-roll-pos { color: #047857; }
 .pfa-roll-neg { color: #BE123C; }
 .pfa-roll-zero { color: #64748B; }

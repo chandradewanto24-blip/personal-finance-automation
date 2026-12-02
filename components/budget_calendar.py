@@ -140,6 +140,28 @@ def format_rupiah_short(amount: int) -> str:
     return f"{sign}Rp{whole_jt},{frac}jt"
 
 
+def format_rupiah_compact_sub(amount: int) -> str:
+    """Format super ringkas untuk sub-label kalender (mis. `100rb`, `1,25jt`, `Rp0`)."""
+    sign = "-" if amount < 0 else ""
+    abs_val = abs(int(amount))
+    if abs_val == 0:
+        return "Rp0"
+    if abs_val < 1_000:
+        return f"{sign}Rp{abs_val}"
+    if abs_val < 1_000_000:
+        whole_rb = abs_val // 1_000
+        rem_100 = (abs_val % 1_000) // 100
+        if rem_100 == 0:
+            return f"{sign}{whole_rb}rb"
+        return f"{sign}{whole_rb},{rem_100}rb"
+    whole_jt = abs_val // 1_000_000
+    rem_10k = (abs_val % 1_000_000) // 10_000
+    if rem_10k == 0:
+        return f"{sign}{whole_jt}jt"
+    frac = f"{rem_10k:02d}".rstrip("0")
+    return f"{sign}{whole_jt},{frac}jt"
+
+
 def format_signed_compact(amount: int) -> str:
     """Format sisa bawaan bertanda secara ringkas: `+Rp12.000`, `-Rp5.000`, atau `Rp0`."""
     if amount > 0:
@@ -176,7 +198,7 @@ def _cell_html(
 
     if day.is_elapsed:
         actual_text = format_rupiah_short(day.actual_today)
-        sub_text = f"Batas {format_rupiah_short(day.effective_available_today)}"
+        sub_text = f"Batas {format_rupiah_compact_sub(day.effective_available_today)}"
         roll = day.closing_rollover
         roll_class = "pfa-roll-pos" if roll > 0 else "pfa-roll-neg" if roll < 0 else "pfa-roll-zero"
         roll_html = f'<div class="pfa-cal-roll {roll_class}">{html.escape(format_signed_compact(roll))}</div>'
