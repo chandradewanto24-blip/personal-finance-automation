@@ -1,8 +1,7 @@
-"""Manajemen koneksi, migrasi, seed dummy, dan CLI database SQLite Phase 1."""
+"""Manajemen koneksi, migrasi, seed dummy, dan CLI database SQLite (Phase 1 & Phase 2)."""
 
 from database.connection import SQLiteConnectionManager
 from database.migrations import initialize_database
-from database.seed import load_dummy_data, reset_dummy_database
 
 __all__ = [
     "SQLiteConnectionManager",
@@ -10,3 +9,11 @@ __all__ = [
     "load_dummy_data",
     "reset_dummy_database",
 ]
+
+
+def __getattr__(name: str):
+    if name in ("load_dummy_data", "reset_dummy_database"):
+        from database import seed
+
+        return getattr(seed, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

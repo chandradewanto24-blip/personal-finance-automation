@@ -1,4 +1,4 @@
-"""Abstraksi repository (kontrak antarmuka) dan implementasi SQLite (Phase 1 & Phase 2)."""
+"""Abstraksi repository (kontrak antarmuka), implementasi SQLite, dan adapter PostgreSQL/Supabase."""
 
 from repositories.interfaces import (
     AccountRepository,
@@ -9,6 +9,17 @@ from repositories.interfaces import (
     SettingsRepository,
     TransactionRepository,
     TransferRepository,
+)
+from repositories.postgres_repositories import (
+    PostgresAccountRepository,
+    PostgresBudgetPeriodRepository,
+    PostgresCategoryRepository,
+    PostgresConnectionManager,
+    PostgresIncomeRepository,
+    PostgresReconciliationRepository,
+    PostgresSettingsRepository,
+    PostgresTransactionRepository,
+    PostgresTransferRepository,
 )
 from repositories.sqlite_repositories import (
     SQLiteAccountRepository,
@@ -30,6 +41,15 @@ __all__ = [
     "SettingsRepository",
     "TransactionRepository",
     "TransferRepository",
+    "PostgresConnectionManager",
+    "PostgresAccountRepository",
+    "PostgresBudgetPeriodRepository",
+    "PostgresCategoryRepository",
+    "PostgresIncomeRepository",
+    "PostgresReconciliationRepository",
+    "PostgresSettingsRepository",
+    "PostgresTransactionRepository",
+    "PostgresTransferRepository",
     "SQLiteAccountRepository",
     "SQLiteBudgetPeriodRepository",
     "SQLiteCategoryRepository",

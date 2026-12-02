@@ -122,6 +122,44 @@ class BudgetControlService:
             reconciliation_repo=SQLiteReconciliationRepository(cm),
         )
 
+    @classmethod
+    def from_database_url(cls, database_url: str) -> BudgetControlService:
+        """Composition root untuk backend PostgreSQL / Supabase menggunakan `DATABASE_URL`."""
+        from repositories.postgres_repositories import (
+            PostgresAccountRepository,
+            PostgresBudgetPeriodRepository,
+            PostgresCategoryRepository,
+            PostgresConnectionManager,
+            PostgresIncomeRepository,
+            PostgresReconciliationRepository,
+            PostgresSettingsRepository,
+            PostgresTransactionRepository,
+            PostgresTransferRepository,
+        )
+
+        cm = PostgresConnectionManager(database_url)
+        return cls(
+            period_repo=PostgresBudgetPeriodRepository(cm),
+            category_repo=PostgresCategoryRepository(cm),
+            transaction_repo=PostgresTransactionRepository(cm),
+            settings_repo=PostgresSettingsRepository(cm),
+            account_repo=PostgresAccountRepository(cm),
+            income_repo=PostgresIncomeRepository(cm),
+            transfer_repo=PostgresTransferRepository(cm),
+            reconciliation_repo=PostgresReconciliationRepository(cm),
+        )
+
+    @classmethod
+    def from_env(cls, db_path: str | Path | None = None) -> BudgetControlService:
+        """Memilih backend secara otomatis dari environment (`DATABASE_URL` -> PostgreSQL, selain itu SQLite lokal)."""
+        from config.settings import get_database_backend, get_database_url
+
+        if db_path is None and get_database_backend() == "postgres":
+            url = get_database_url()
+            if url:
+                return cls.from_database_url(url)
+        return cls.from_sqlite(db_path)
+
     # ------------------------------------------------------------------
     # Konfigurasi & Threshold Terpusat
     # ------------------------------------------------------------------
