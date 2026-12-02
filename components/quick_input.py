@@ -1,4 +1,4 @@
-"""Helper bersama UI: antrean notifikasi toast, tanggal default form, dan aksi 1-klik Quick-Input."""
+"""Helper bersama UI: antrean notifikasi toast, tanggal default form, dan aksi 1-klik Catat Cepat."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from utils.formatting import format_rupiah
 TOAST_KEY = "pfa_toast"
 
 QUICK_INPUT_SAMPLES: tuple[tuple[str, str], ...] = (
-    ("🍜 Pengeluaran", "makan siang 35rb bca"),
+    ("🍜 Makan", "makan siang 35rb bca"),
     ("★ Reward", "kopi 45k reward gopay"),
     ("💰 Pemasukan", "gaji bulanan 8.5jt mandiri"),
     ("🔁 Transfer", "tf bca ke gopay 200rb admin 2500"),
@@ -28,34 +28,30 @@ KIND_LABELS: dict[str, str] = {
 
 
 def queue_toast(message: str) -> None:
-    """Menyimpan pesan sukses untuk ditampilkan sebagai toast ringkas setelah rerun."""
+    """Menyimpan pesan singkat untuk ditampilkan sebagai toast setelah halaman dimuat ulang."""
     st.session_state[TOAST_KEY] = message
 
 
 def flush_toast() -> None:
-    """Menampilkan toast tertunda (dipanggil sekali per run dari `app.py`)."""
+    """Menampilkan toast tertunda jika ada."""
     message = st.session_state.pop(TOAST_KEY, None)
     if message:
         st.toast(message, icon="✅")
 
 
 def default_entry_date(ref_date: date, month_start: date, month_end: date) -> date:
-    """Tanggal default formulir: As-of Date bila berada di dalam bulan aktif, selain itu akhir/awal bulan."""
+    """Tanggal bawaan formulir: tanggal acuan bila di dalam bulan aktif, selain itu akhir/awal bulan."""
     if month_start <= ref_date <= month_end:
         return ref_date
     return month_end if ref_date > month_end else month_start
 
 
 def save_parsed_quick_input(parsed: ParsedQuickInput) -> str:
-    """Menyimpan hasil Smart Quick-Input yang sudah lengkap ke ledger/budget.
-
-    Raises:
-        ValidationError: jika data belum lengkap atau ditolak aturan bisnis (mis. periode tertutup).
-    """
+    """Menyimpan hasil Catat Cepat yang sudah lengkap ke database."""
     service = get_service()
     if not parsed.is_ready or parsed.amount is None:
         raise ValidationError(
-            "Data belum lengkap. Lengkapi nominal, kategori, atau akun di menu Transaksi & Auto-Input."
+            "Datanya belum lengkap. Lengkapi nominal, kategori, atau akun di menu Transaksi."
         )
     if parsed.kind == "expense":
         saved = service.record_expense(
@@ -67,8 +63,8 @@ def save_parsed_quick_input(parsed: ParsedQuickInput) -> str:
             is_complete=True,
             account_id=parsed.account_id,
         )
-        reward_tag = " ★ Reward" if saved.is_reward else ""
-        return f"Pengeluaran {format_rupiah(saved.amount)} ({saved.category_name}){reward_tag} tersimpan."
+        reward_tag = " (Reward)" if saved.is_reward else ""
+        return f"Pengeluaran {format_rupiah(saved.amount)} untuk {saved.category_name}{reward_tag} tersimpan."
     if parsed.kind == "income":
         assert parsed.account_id is not None
         saved_inc = service.record_income(
@@ -89,13 +85,13 @@ def save_parsed_quick_input(parsed: ParsedQuickInput) -> str:
         notes=parsed.description,
     )
     return (
-        f"Transfer {format_rupiah(saved_tr.amount)} {saved_tr.from_account_name} → "
-        f"{saved_tr.to_account_name} tersimpan."
+        f"Transfer {format_rupiah(saved_tr.amount)} dari {saved_tr.from_account_name} "
+        f"ke {saved_tr.to_account_name} tersimpan."
     )
 
 
 def parse_with_service(text: str, ref_date: date) -> ParsedQuickInput:
-    """Menjalankan parser Bahasa Indonesia menggunakan kategori & akun aktif di database."""
+    """Mengurai teks Catat Cepat menggunakan daftar kategori dan akun aktif."""
     service = get_service()
     return parse_quick_input(
         text,
@@ -106,10 +102,10 @@ def parse_with_service(text: str, ref_date: date) -> ParsedQuickInput:
 
 
 def quick_save_callback(text_key: str, error_key: str, ref_date: date) -> None:
-    """Callback tombol Simpan 1-klik: parse, simpan, lalu kosongkan kotak input."""
+    """Callback tombol Simpan 1-klik: urai, simpan, lalu kosongkan kotak input."""
     text = str(st.session_state.get(text_key, "")).strip()
     if not text:
-        st.session_state[error_key] = "Ketik catatan transaksi terlebih dahulu."
+        st.session_state[error_key] = "Ketik transaksi dulu sebelum menyimpan."
         return
     try:
         message = save_parsed_quick_input(parse_with_service(text, ref_date))
@@ -122,5 +118,5 @@ def quick_save_callback(text_key: str, error_key: str, ref_date: date) -> None:
 
 
 def set_text_callback(text_key: str, value: str) -> None:
-    """Mengisi contoh teks ke input Quick-Input via callback aman."""
+    """Mengisi contoh kalimat ke kotak Catat Cepat."""
     st.session_state[text_key] = value

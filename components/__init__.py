@@ -1,12 +1,14 @@
-"""Komponen UI Streamlit yang dapat digunakan ulang di seluruh halaman aplikasi."""
+"""Komponen UI Streamlit yang digunakan ulang di seluruh halaman aplikasi."""
 
 from components.budget_calendar import (
     CalendarMonthStats,
     build_calendar_weeks_grid,
     classify_calendar_day_status,
     compute_calendar_month_stats,
+    format_rupiah_short,
     render_budget_calendar_html,
-    render_interactive_budget_calendar,
+    render_budget_calendar_panel,
+    render_date_detail_panel,
 )
 from components.charts import (
     build_category_breakdown_chart,
@@ -41,8 +43,10 @@ __all__ = [
     "build_calendar_weeks_grid",
     "classify_calendar_day_status",
     "compute_calendar_month_stats",
+    "format_rupiah_short",
     "render_budget_calendar_html",
-    "render_interactive_budget_calendar",
+    "render_budget_calendar_panel",
+    "render_date_detail_panel",
     "inject_global_styles",
     "status_badge_html",
     "render_status_badge",

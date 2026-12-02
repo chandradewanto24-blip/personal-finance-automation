@@ -1,4 +1,4 @@
-"""Styling CSS global aplikasi — mendelegasikan ke design system di `utils/ui_theme.py`."""
+"""Styling CSS global aplikasi yang mendelegasikan ke `utils/ui_theme.py`."""
 
 from __future__ import annotations
 
@@ -10,5 +10,5 @@ __all__ = ["GLOBAL_CSS", "inject_global_styles"]
 
 
 def inject_global_styles() -> None:
-    """Menyuntikkan stylesheet global untuk konsistensi tampilan seluruh workspace."""
+    """Menyuntikkan stylesheet global ke halaman Streamlit."""
     st.markdown(GLOBAL_CSS, unsafe_allow_html=True)
