@@ -14,7 +14,7 @@ import pandas as pd
 import streamlit as st
 
 from components.quick_input import flush_toast, queue_toast
-from components.sidebar import PERIOD_SELECT_KEY, get_active_context, get_backend_label
+from components.sidebar import get_active_context, get_backend_label, request_period_switch
 from config.settings import (
     VALIDATION_LIMITS,
     get_database_backend,
@@ -169,7 +169,7 @@ with tab_budget:
                     max_daily_rollover_cap=int(max_rollover_cap) if int(max_rollover_cap) > 0 else None,
                     protected_savings_buffer=int(protected_savings_buf),
                 )
-                st.session_state[PERIOD_SELECT_KEY] = (saved.year, saved.month)
+                request_period_switch(saved.year, saved.month)
                 queue_toast(
                     f"Target {format_month_year(saved.year, saved.month)} tersimpan "
                     f"({format_rupiah(saved.monthly_budget)}/bulan)."
@@ -197,9 +197,7 @@ with tab_budget:
                     service.delete_budget_period(year, month)
                     remaining = service.list_budget_periods()
                     ny, nm = resolve_default_active_period(remaining, date.today())
-                    st.session_state["active_year"] = ny
-                    st.session_state["active_month"] = nm
-                    st.session_state[PERIOD_SELECT_KEY] = (ny, nm)
+                    request_period_switch(ny, nm)
                     queue_toast(f"Target budget {format_month_year(year, month)} berhasil dihapus.")
                     st.rerun()
                 except ValidationError as exc:
@@ -219,9 +217,7 @@ with tab_budget:
             )
         with ny3:
             if st.button("Buka Bulan Ini", width="stretch"):
-                st.session_state["active_year"] = int(target_year)
-                st.session_state["active_month"] = int(target_month)
-                st.session_state[PERIOD_SELECT_KEY] = (int(target_year), int(target_month))
+                request_period_switch(int(target_year), int(target_month))
                 st.rerun()
 
     st.markdown('<div class="pfa-section-title">Daftar Target Budget Tersimpan</div>', unsafe_allow_html=True)
@@ -419,9 +415,7 @@ with tab_data:
                 try:
                     reset_to_clean_zero(db_path)
                     today = date.today()
-                    st.session_state["active_year"] = today.year
-                    st.session_state["active_month"] = today.month
-                    st.session_state[PERIOD_SELECT_KEY] = (today.year, today.month)
+                    request_period_switch(today.year, today.month)
                     queue_toast("Semua data berhasil dikosongkan. Selamat mulai dari 0!")
                     st.rerun()
                 except PermissionError as exc:
@@ -445,9 +439,7 @@ with tab_data:
                     res = load_demo_sandbox(db_path, reference_date=ref_date)
                     new_periods = service.list_budget_periods()
                     ny, nm = resolve_default_active_period(new_periods, ref_date)
-                    st.session_state["active_year"] = ny
-                    st.session_state["active_month"] = nm
-                    st.session_state[PERIOD_SELECT_KEY] = (ny, nm)
+                    request_period_switch(ny, nm)
                     queue_toast(
                         f"Data contoh dimuat: {res['periods_created']} bulan, {res['accounts_created']} akun, "
                         f"dan {res['transactions_created']} transaksi."

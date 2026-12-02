@@ -24,7 +24,7 @@ from components.quick_input import (
     quick_save_callback,
     set_text_callback,
 )
-from components.sidebar import PERIOD_SELECT_KEY, get_active_context
+from components.sidebar import get_active_context, request_period_switch
 from config.settings import get_database_backend, get_database_path
 from database.bootstrap import load_demo_sandbox
 from utils.formatting import (
@@ -145,9 +145,7 @@ if is_clean_onboarding and ms.active_transaction_count == 0:
                 load_demo_sandbox(get_database_path(), reference_date=ref_date)
                 new_periods = service.list_budget_periods()
                 ny, nm = resolve_default_active_period(new_periods, ref_date)
-                st.session_state["active_year"] = ny
-                st.session_state["active_month"] = nm
-                st.session_state[PERIOD_SELECT_KEY] = (ny, nm)
+                request_period_switch(ny, nm)
                 st.session_state["pfa_toast"] = "Data contoh berhasil dimuat."
                 st.rerun()
 

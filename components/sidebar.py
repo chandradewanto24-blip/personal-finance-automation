@@ -17,7 +17,15 @@ from utils.period_selection import (
 )
 
 PERIOD_SELECT_KEY = "sidebar_period_select"
+PENDING_PERIOD_KEY = "_pending_period_select"
 REF_DATE_KEY = "sidebar_ref_date"
+
+
+def request_period_switch(year: int, month: int) -> None:
+    """Menjadwalkan perpindahan periode agar diterapkan aman sebelum widget sidebar dibuat."""
+    st.session_state["active_year"] = int(year)
+    st.session_state["active_month"] = int(month)
+    st.session_state[PENDING_PERIOD_KEY] = (int(year), int(month))
 
 
 def ensure_app_bootstrapped() -> None:
@@ -42,6 +50,13 @@ def render_shared_sidebar() -> tuple[int, int, date]:
     today = date.today()
     service = get_service()
     periods = service.list_budget_periods()
+
+    # Terapkan permintaan pindah periode (mis. setelah Mulai dari 0 / Isi Data Contoh) sebelum widget dibuat
+    pending = st.session_state.pop(PENDING_PERIOD_KEY, None)
+    if isinstance(pending, tuple) and len(pending) == 2:
+        st.session_state["active_year"] = int(pending[0])
+        st.session_state["active_month"] = int(pending[1])
+        st.session_state[PERIOD_SELECT_KEY] = (int(pending[0]), int(pending[1]))
 
     if "active_year" not in st.session_state or "active_month" not in st.session_state:
         default_year, default_month = resolve_default_active_period(periods, today)
