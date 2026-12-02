@@ -1,21 +1,30 @@
-"""Bootstrap cold-boot: inisialisasi schema + auto-seed dummy data saat database masih kosong.
-
-Dipakai oleh `app.py` agar aplikasi (misalnya saat cold-boot di Streamlit Cloud, ketika file
-SQLite baru dibuat) langsung siap dipakai tanpa menampilkan pesan
-"Belum ada periode budget tersimpan".
+"""Bootstrap cold-boot, mode Mulai dari 0 (clean), dan pemuatan ulang data contoh (demo).
 
 Aturan keamanan:
-- Seed hanya dijalankan jika `budget_periods` DAN `transactions` sama-sama kosong.
-- Tidak pernah menghapus atau menimpa data yang sudah ada (`replace_existing=False`).
+- Saat cold-boot pertama kali (database masih kosong dan `sandbox_mode` bukan `'clean'`),
+  data contoh diisi otomatis secara diam-diam agar tampilan awal langsung hidup.
+- Saat pengguna memilih "Mulai dari 0", semua data demo dihapus dan `sandbox_mode = 'clean'`
+  disimpan di `application_settings` agar halaman tidak mengisi ulang data contoh saat di-refresh.
+- Jika pengguna ingin mencoba simulasi lagi, "Isi Data Contoh" memuat ulang data contoh
+  dan mengembalikan `sandbox_mode = 'demo'`.
 """
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime, timezone
 from pathlib import Path
 
+from config.settings import get_database_path, is_safe_dummy_db_path
 from database.connection import SQLiteConnectionManager
 from database.migrations import initialize_database
+
+SANDBOX_MODE_KEY = "sandbox_mode"
+SANDBOX_MODE_CLEAN = "clean"
+SANDBOX_MODE_DEMO = "demo"
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
 def count_core_rows(db_path: str | Path) -> tuple[int, int]:
@@ -27,23 +36,128 @@ def count_core_rows(db_path: str | Path) -> tuple[int, int]:
     return periods, txs
 
 
+def count_all_operational_rows(db_path: str | Path) -> dict[str, int]:
+    """Mengembalikan jumlah baris periode, transaksi, akun, pemasukan, dan transfer."""
+    cm = SQLiteConnectionManager(Path(db_path))
+    with cm.connection() as conn:
+        return {
+            "periods": int(conn.execute("SELECT COUNT(*) AS cnt FROM budget_periods;").fetchone()["cnt"]),
+            "transactions": int(conn.execute("SELECT COUNT(*) AS cnt FROM transactions;").fetchone()["cnt"]),
+            "accounts": int(conn.execute("SELECT COUNT(*) AS cnt FROM accounts;").fetchone()["cnt"]),
+            "incomes": int(conn.execute("SELECT COUNT(*) AS cnt FROM income_entries;").fetchone()["cnt"]),
+            "transfers": int(conn.execute("SELECT COUNT(*) AS cnt FROM account_transfers;").fetchone()["cnt"]),
+        }
+
+
+def get_sandbox_mode(db_path: str | Path) -> str | None:
+    """Membaca nilai `sandbox_mode` dari `application_settings` ('clean', 'demo', atau None)."""
+    cm = SQLiteConnectionManager(Path(db_path))
+    with cm.connection() as conn:
+        row = conn.execute(
+            "SELECT value FROM application_settings WHERE key = ?;",
+            (SANDBOX_MODE_KEY,),
+        ).fetchone()
+    return str(row["value"]) if row else None
+
+
+def set_sandbox_mode(db_path: str | Path, mode: str) -> None:
+    """Menyimpan nilai `sandbox_mode` ('clean' atau 'demo') ke `application_settings`."""
+    if mode not in (SANDBOX_MODE_CLEAN, SANDBOX_MODE_DEMO):
+        raise ValueError("sandbox_mode harus 'clean' atau 'demo'.")
+    cm = SQLiteConnectionManager(Path(db_path))
+    with cm.connection() as conn:
+        conn.execute(
+            """
+            INSERT INTO application_settings (key, value, description, updated_at)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(key) DO UPDATE SET
+                value = excluded.value,
+                updated_at = excluded.updated_at;
+            """,
+            (
+                SANDBOX_MODE_KEY,
+                mode,
+                "Status data awal: 'clean' (mulai dari 0) atau 'demo' (data contoh).",
+                _utc_now_iso(),
+            ),
+        )
+
+
 def ensure_database_ready(
     db_path: str | Path | None = None,
     *,
     reference_date: date | None = None,
-) -> dict[str, int | bool]:
-    """Menjamin schema siap dan memuat dummy data secara diam-diam bila database kosong.
-
-    Returns:
-        dict berisi `seeded` (bool) serta jumlah periode/transaksi setelah bootstrap.
-    """
+) -> dict[str, int | bool | str]:
+    """Menjamin skema siap dan mengisi data contoh hanya bila database baru dan bukan mode clean."""
     resolved = initialize_database(db_path, seed_defaults=True)
-    periods, txs = count_core_rows(resolved)
+    mode = get_sandbox_mode(resolved)
+    counts = count_all_operational_rows(resolved)
+
+    if mode == SANDBOX_MODE_CLEAN:
+        return {
+            "seeded": False,
+            "sandbox_mode": SANDBOX_MODE_CLEAN,
+            "periods": counts["periods"],
+            "transactions": counts["transactions"],
+            "accounts": counts["accounts"],
+        }
+
     seeded = False
-    if periods == 0 and txs == 0:
+    if counts["periods"] == 0 and counts["transactions"] == 0 and counts["accounts"] == 0:
         from database.seed import load_dummy_data
 
         load_dummy_data(resolved, reference_date=reference_date, replace_existing=False)
+        set_sandbox_mode(resolved, SANDBOX_MODE_DEMO)
         seeded = True
-        periods, txs = count_core_rows(resolved)
-    return {"seeded": seeded, "periods": periods, "transactions": txs}
+        counts = count_all_operational_rows(resolved)
+        mode = SANDBOX_MODE_DEMO
+
+    return {
+        "seeded": seeded,
+        "sandbox_mode": mode or SANDBOX_MODE_DEMO,
+        "periods": counts["periods"],
+        "transactions": counts["transactions"],
+        "accounts": counts["accounts"],
+    }
+
+
+def reset_to_clean_zero(db_path: str | Path | None = None) -> dict[str, int | str]:
+    """Menghapus semua data demo/operasional menjadi 0 bersih dan mengunci `sandbox_mode = 'clean'`."""
+    resolved = get_database_path(db_path)
+    if not is_safe_dummy_db_path(resolved):
+        raise PermissionError(
+            f"Reset dibatalkan demi keamanan: '{resolved}' bukan file penyimpanan lokal yang diizinkan."
+        )
+
+    initialize_database(resolved, seed_defaults=True)
+    cm = SQLiteConnectionManager(resolved)
+    with cm.connection() as conn:
+        conn.execute("DELETE FROM balance_reconciliations;")
+        conn.execute("DELETE FROM account_transfers;")
+        conn.execute("DELETE FROM income_entries;")
+        conn.execute("DELETE FROM transactions;")
+        conn.execute("DELETE FROM accounts;")
+        conn.execute("DELETE FROM budget_periods;")
+
+    set_sandbox_mode(resolved, SANDBOX_MODE_CLEAN)
+    return {
+        "db_path": str(resolved),
+        "sandbox_mode": SANDBOX_MODE_CLEAN,
+        "periods": 0,
+        "transactions": 0,
+        "accounts": 0,
+    }
+
+
+def load_demo_sandbox(
+    db_path: str | Path | None = None,
+    *,
+    reference_date: date | None = None,
+) -> dict[str, int | str]:
+    """Mengisi ulang data contoh simulasi dan mengatur `sandbox_mode = 'demo'`."""
+    from database.seed import reset_dummy_database
+
+    resolved = get_database_path(db_path)
+    result = reset_dummy_database(resolved, reload_seed=True, reference_date=reference_date)
+    set_sandbox_mode(resolved, SANDBOX_MODE_DEMO)
+    return {**result, "sandbox_mode": SANDBOX_MODE_DEMO}

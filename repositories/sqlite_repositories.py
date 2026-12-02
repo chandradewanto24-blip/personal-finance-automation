@@ -228,6 +228,14 @@ class SQLiteBudgetPeriodRepository(BudgetPeriodRepository):
         assert row is not None
         return self._row_to_model(row)
 
+    def delete(self, year: int, month: int) -> bool:
+        with self._cm.connection() as conn:
+            cursor = conn.execute(
+                "DELETE FROM budget_periods WHERE year = ? AND month = ?;",
+                (year, month),
+            )
+            return cursor.rowcount > 0
+
 
 class SQLiteCategoryRepository(CategoryRepository):
     """Implementasi SQLite untuk `categories`."""
@@ -284,6 +292,40 @@ class SQLiteCategoryRepository(CategoryRepository):
             ).fetchone()
         assert row is not None
         return self._row_to_model(row)
+
+    def update(self, category_id: int, *, name: str, is_active: bool) -> Category:
+        now_iso = _utc_now_iso()
+        with self._cm.connection() as conn:
+            cursor = conn.execute(
+                """
+                UPDATE categories
+                SET name = ?, is_active = ?, updated_at = ?
+                WHERE id = ?;
+                """,
+                (name.strip(), 1 if is_active else 0, now_iso, category_id),
+            )
+            if cursor.rowcount == 0:
+                raise LookupError(f"Kategori ID {category_id} tidak ditemukan.")
+            row = conn.execute(
+                "SELECT * FROM categories WHERE id = ?;", (category_id,)
+            ).fetchone()
+        assert row is not None
+        return self._row_to_model(row)
+
+    def count_usage(self, category_id: int) -> int:
+        with self._cm.connection() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) AS cnt FROM transactions WHERE category_id = ?;",
+                (category_id,),
+            ).fetchone()
+        return int(row["cnt"]) if row else 0
+
+    def delete(self, category_id: int) -> bool:
+        with self._cm.connection() as conn:
+            cursor = conn.execute(
+                "DELETE FROM categories WHERE id = ?;", (category_id,)
+            )
+            return cursor.rowcount > 0
 
 
 class SQLiteTransactionRepository(TransactionRepository):
@@ -591,6 +633,70 @@ class SQLiteAccountRepository(AccountRepository):
             ).fetchone()
         assert row is not None
         return self._row_to_model(row)
+
+    def update(
+        self,
+        account_id: int,
+        *,
+        name: str,
+        account_type: str,
+        initial_balance: int,
+        is_active: bool,
+    ) -> Account:
+        now_iso = _utc_now_iso()
+        with self._cm.connection() as conn:
+            cursor = conn.execute(
+                """
+                UPDATE accounts
+                SET name = ?, account_type = ?, initial_balance = ?, is_active = ?, updated_at = ?
+                WHERE id = ?;
+                """,
+                (name.strip(), account_type, int(initial_balance), 1 if is_active else 0, now_iso, account_id),
+            )
+            if cursor.rowcount == 0:
+                raise LookupError(f"Akun ID {account_id} tidak ditemukan.")
+            return self._recalculate_in_conn(conn, account_id)
+
+    def count_references(self, account_id: int) -> dict[str, int]:
+        with self._cm.connection() as conn:
+            tx_cnt = int(
+                conn.execute(
+                    "SELECT COUNT(*) AS cnt FROM transactions WHERE account_id = ?;",
+                    (account_id,),
+                ).fetchone()["cnt"]
+            )
+            inc_cnt = int(
+                conn.execute(
+                    "SELECT COUNT(*) AS cnt FROM income_entries WHERE account_id = ?;",
+                    (account_id,),
+                ).fetchone()["cnt"]
+            )
+            tr_cnt = int(
+                conn.execute(
+                    """
+                    SELECT COUNT(*) AS cnt FROM account_transfers
+                    WHERE from_account_id = ? OR to_account_id = ?;
+                    """,
+                    (account_id, account_id),
+                ).fetchone()["cnt"]
+            )
+            rec_cnt = int(
+                conn.execute(
+                    "SELECT COUNT(*) AS cnt FROM balance_reconciliations WHERE account_id = ?;",
+                    (account_id,),
+                ).fetchone()["cnt"]
+            )
+        return {
+            "transactions": tx_cnt,
+            "incomes": inc_cnt,
+            "transfers": tr_cnt,
+            "reconciliations": rec_cnt,
+        }
+
+    def delete(self, account_id: int) -> bool:
+        with self._cm.connection() as conn:
+            cursor = conn.execute("DELETE FROM accounts WHERE id = ?;", (account_id,))
+            return cursor.rowcount > 0
 
     def set_active(self, account_id: int, *, is_active: bool) -> Account:
         now_iso = _utc_now_iso()

@@ -501,6 +501,16 @@ class BudgetControlService:
             closed_at=None,
         )
 
+    def delete_budget_period(self, year: int, month: int) -> bool:
+        """Menghapus target budget periode tertentu selama periode tersebut belum ditutup."""
+        existing = self.period_repo.get_by_year_month(year, month)
+        if existing is None:
+            raise ValidationError(
+                f"Target budget {format_month_year(year, month)} belum tersimpan."
+            )
+        self._assert_period_is_open(year, month, "menghapus target budget")
+        return self.period_repo.delete(year, month)
+
     # ------------------------------------------------------------------
     # Categories
     # ------------------------------------------------------------------
@@ -513,6 +523,53 @@ class BudgetControlService:
         if existing is not None:
             raise ValidationError(f"Kategori '{clean_name}' sudah terdaftar.")
         return self.category_repo.create(clean_name, transaction_type="expense")
+
+    def update_category(
+        self,
+        category_id: int,
+        *,
+        name: str,
+        is_active: bool = True,
+    ) -> Category:
+        """Memperbarui nama dan status aktif kategori pengeluaran."""
+        existing = self.category_repo.get_by_id(category_id)
+        if existing is None:
+            raise ValidationError("Kategori tidak ditemukan.")
+        clean_name = validate_category_name(name)
+        by_name = self.category_repo.get_by_name(clean_name)
+        if by_name is not None and by_name.id != category_id:
+            raise ValidationError(f"Nama kategori '{clean_name}' sudah dipakai kategori lain.")
+        return self.category_repo.update(category_id, name=clean_name, is_active=bool(is_active))
+
+    def delete_category(self, category_id: int) -> bool:
+        """Menghapus kategori permanen jika belum dipakai di transaksi mana pun."""
+        existing = self.category_repo.get_by_id(category_id)
+        if existing is None:
+            raise ValidationError("Kategori tidak ditemukan.")
+        usage = self.category_repo.count_usage(category_id)
+        if usage > 0:
+            raise ValidationError(
+                f"Kategori '{existing.name}' masih dipakai pada {usage} transaksi. "
+                "Nonaktifkan saja agar riwayat transaksi tetap aman."
+            )
+        return self.category_repo.delete(category_id)
+
+    def get_sandbox_mode(self) -> str:
+        """Mengembalikan mode sandbox aktif ('clean' atau 'demo')."""
+        setting = self.settings_repo.get("sandbox_mode")
+        if setting is not None and setting.value in ("clean", "demo"):
+            return setting.value
+        return "demo"
+
+    def set_sandbox_mode(self, mode: str) -> None:
+        """Menyimpan mode sandbox ('clean' agar tidak isi otomatis, atau 'demo')."""
+        if mode not in ("clean", "demo"):
+            raise ValidationError("Mode sandbox harus 'clean' atau 'demo'.")
+        self.settings_repo.upsert(
+            "sandbox_mode",
+            mode,
+            description="Status data awal: 'clean' (mulai dari 0) atau 'demo' (data contoh).",
+        )
 
     # ------------------------------------------------------------------
     # Helpers Internal Personal Ledger
@@ -765,6 +822,51 @@ class BudgetControlService:
         if existing is None:
             raise ValidationError("Akun tidak ditemukan.")
         return account_repo.set_active(account_id, is_active=is_active)
+
+    def update_account(
+        self,
+        account_id: int,
+        *,
+        name: str,
+        account_type: str,
+        initial_balance: int,
+        is_active: bool = True,
+    ) -> Account:
+        """Memperbarui nama, tipe, saldo awal, dan status akun lalu menghitung ulang saldo saat ini."""
+        account_repo, _, _, _ = self._require_ledger_repos()
+        existing = account_repo.get_by_id(account_id)
+        if existing is None:
+            raise ValidationError("Akun tidak ditemukan.")
+        validated = validate_account_input(
+            name=name,
+            account_type=account_type,
+            initial_balance=initial_balance,
+        )
+        by_name = account_repo.get_by_name(validated["name"])
+        if by_name is not None and by_name.id != account_id:
+            raise ValidationError(f"Nama akun '{validated['name']}' sudah dipakai akun lain.")
+        return account_repo.update(
+            account_id,
+            name=validated["name"],
+            account_type=validated["account_type"],
+            initial_balance=validated["initial_balance"],
+            is_active=bool(is_active),
+        )
+
+    def delete_account(self, account_id: int) -> bool:
+        """Menghapus akun permanen jika belum memiliki riwayat transaksi, pemasukan, transfer, atau rekonsiliasi."""
+        account_repo, _, _, _ = self._require_ledger_repos()
+        existing = account_repo.get_by_id(account_id)
+        if existing is None:
+            raise ValidationError("Akun tidak ditemukan.")
+        refs = account_repo.count_references(account_id)
+        total_refs = sum(refs.values())
+        if total_refs > 0:
+            raise ValidationError(
+                f"Akun '{existing.name}' masih terhubung ke {total_refs} catatan keuangan. "
+                "Nonaktifkan saja agar riwayat saldo tetap akurat."
+            )
+        return account_repo.delete(account_id)
 
     def get_ledger_summary(self) -> LedgerSummary:
         """Menghitung total kekayaan bersih, saldo likuid, tabungan, dan dompet reward secara deterministik."""

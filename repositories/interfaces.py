@@ -57,6 +57,10 @@ class BudgetPeriodRepository(ABC):
     ) -> BudgetPeriod:
         """Menandai waktu penyaluran alokasi tabungan & reward ke akun tujuan."""
 
+    @abstractmethod
+    def delete(self, year: int, month: int) -> bool:
+        """Menghapus konfigurasi periode budget berdasarkan tahun dan bulan."""
+
 
 class CategoryRepository(ABC):
     """Kontrak akses data untuk tabel `categories`."""
@@ -76,6 +80,18 @@ class CategoryRepository(ABC):
     @abstractmethod
     def create(self, name: str, transaction_type: str = "expense") -> Category:
         """Membuat kategori baru."""
+
+    @abstractmethod
+    def update(self, category_id: int, *, name: str, is_active: bool) -> Category:
+        """Memperbarui nama dan status aktif kategori."""
+
+    @abstractmethod
+    def count_usage(self, category_id: int) -> int:
+        """Menghitung jumlah transaksi yang masih merujuk pada kategori ini."""
+
+    @abstractmethod
+    def delete(self, category_id: int) -> bool:
+        """Menghapus kategori permanen berdasarkan ID."""
 
 
 class TransactionRepository(ABC):
@@ -150,6 +166,26 @@ class AccountRepository(ABC):
     @abstractmethod
     def create(self, account: Account) -> Account:
         """Membuat akun keuangan baru."""
+
+    @abstractmethod
+    def update(
+        self,
+        account_id: int,
+        *,
+        name: str,
+        account_type: str,
+        initial_balance: int,
+        is_active: bool,
+    ) -> Account:
+        """Memperbarui nama, tipe, saldo awal, dan status aktif akun lalu menghitung ulang saldo."""
+
+    @abstractmethod
+    def count_references(self, account_id: int) -> dict[str, int]:
+        """Menghitung referensi akun pada transaksi, pemasukan, transfer, dan rekonsiliasi."""
+
+    @abstractmethod
+    def delete(self, account_id: int) -> bool:
+        """Menghapus akun permanen berdasarkan ID."""
 
     @abstractmethod
     def set_active(self, account_id: int, *, is_active: bool) -> Account:

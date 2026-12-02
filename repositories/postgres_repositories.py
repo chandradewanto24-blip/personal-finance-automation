@@ -255,6 +255,14 @@ class PostgresBudgetPeriodRepository(BudgetPeriodRepository):
             raise LookupError(f"Periode budget {year}-{month:02d} tidak ditemukan.")
         return self._row_to_model(row)
 
+    def delete(self, year: int, month: int) -> bool:
+        with self._cm.cursor() as cur:
+            cur.execute(
+                "DELETE FROM public.budget_periods WHERE year = %s AND month = %s;",
+                (year, month),
+            )
+            return cur.rowcount > 0
+
 
 class PostgresCategoryRepository(CategoryRepository):
     """Implementasi PostgreSQL / Supabase untuk `categories`."""
@@ -312,6 +320,36 @@ class PostgresCategoryRepository(CategoryRepository):
             row = cur.fetchone()
         assert row is not None
         return self._row_to_model(row)
+
+    def update(self, category_id: int, *, name: str, is_active: bool) -> Category:
+        with self._cm.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE public.categories
+                SET name = %s, is_active = %s, updated_at = %s
+                WHERE id = %s
+                RETURNING *;
+                """,
+                (name.strip(), is_active, _utc_now(), category_id),
+            )
+            row = cur.fetchone()
+        if row is None:
+            raise LookupError(f"Kategori ID {category_id} tidak ditemukan.")
+        return self._row_to_model(row)
+
+    def count_usage(self, category_id: int) -> int:
+        with self._cm.cursor() as cur:
+            cur.execute(
+                "SELECT COUNT(*) AS cnt FROM public.transactions WHERE category_id = %s;",
+                (category_id,),
+            )
+            row = cur.fetchone()
+        return int(row["cnt"]) if row else 0
+
+    def delete(self, category_id: int) -> bool:
+        with self._cm.cursor() as cur:
+            cur.execute("DELETE FROM public.categories WHERE id = %s;", (category_id,))
+            return cur.rowcount > 0
 
 
 class PostgresTransactionRepository(TransactionRepository):
@@ -590,6 +628,58 @@ class PostgresAccountRepository(AccountRepository):
             row = cur.fetchone()
         assert row is not None
         return self._row_to_model(row)
+
+    def update(
+        self,
+        account_id: int,
+        *,
+        name: str,
+        account_type: str,
+        initial_balance: int,
+        is_active: bool,
+    ) -> Account:
+        with self._cm.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE public.accounts
+                SET name = %s, account_type = %s, initial_balance = %s, is_active = %s, updated_at = %s
+                WHERE id = %s
+                RETURNING id;
+                """,
+                (name.strip(), account_type, int(initial_balance), is_active, _utc_now(), account_id),
+            )
+            row = cur.fetchone()
+        if row is None:
+            raise LookupError(f"Akun ID {account_id} tidak ditemukan.")
+        return self.recalculate_balance(account_id)
+
+    def count_references(self, account_id: int) -> dict[str, int]:
+        with self._cm.cursor() as cur:
+            cur.execute("SELECT COUNT(*) AS cnt FROM public.transactions WHERE account_id = %s;", (account_id,))
+            tx_cnt = int(cur.fetchone()["cnt"])
+            cur.execute("SELECT COUNT(*) AS cnt FROM public.income_entries WHERE account_id = %s;", (account_id,))
+            inc_cnt = int(cur.fetchone()["cnt"])
+            cur.execute(
+                "SELECT COUNT(*) AS cnt FROM public.account_transfers WHERE from_account_id = %s OR to_account_id = %s;",
+                (account_id, account_id),
+            )
+            tr_cnt = int(cur.fetchone()["cnt"])
+            cur.execute(
+                "SELECT COUNT(*) AS cnt FROM public.balance_reconciliations WHERE account_id = %s;",
+                (account_id,),
+            )
+            rec_cnt = int(cur.fetchone()["cnt"])
+        return {
+            "transactions": tx_cnt,
+            "incomes": inc_cnt,
+            "transfers": tr_cnt,
+            "reconciliations": rec_cnt,
+        }
+
+    def delete(self, account_id: int) -> bool:
+        with self._cm.cursor() as cur:
+            cur.execute("DELETE FROM public.accounts WHERE id = %s;", (account_id,))
+            return cur.rowcount > 0
 
     def set_active(self, account_id: int, *, is_active: bool) -> Account:
         with self._cm.cursor() as cur:
