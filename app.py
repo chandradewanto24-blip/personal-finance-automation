@@ -22,7 +22,6 @@ st.set_page_config(
 
 ensure_app_bootstrapped()
 inject_global_styles()
-render_shared_sidebar()
 
 navigation = st.navigation(
     [
@@ -55,4 +54,5 @@ navigation = st.navigation(
     ]
 )
 
+render_shared_sidebar()
 navigation.run()

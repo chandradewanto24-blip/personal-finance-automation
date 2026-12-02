@@ -73,6 +73,14 @@ def test_app_entry_point_renders_without_exception(
     assert at.session_state["active_year"] == 2026
     assert at.session_state["active_month"] == 11
 
+    # Pastikan mengganti dropdown periode di sidebar langsung mengubah bulan aktif
+    at.sidebar.selectbox[0].select((2026, 10)).run()
+    assert not at.exception
+    assert at.session_state["active_year"] == 2026
+    assert at.session_state["active_month"] == 10
+    rendered_md = " ".join(m.value for m in at.markdown)
+    assert "Oktober 2026" in rendered_md
+
 
 def test_app_cold_boot_auto_seeds_empty_db_without_empty_warning(
     tmp_path: Path,
