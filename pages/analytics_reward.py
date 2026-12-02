@@ -1,7 +1,8 @@
-"""Halaman 4 — Analitik & Reward.
+"""Halaman 4: Analitik & Reward.
 
-Menggabungkan seluruh analitik harian/mingguan/bulanan (8 KPI, Forecast, Grafik) serta
-Evaluasi Reward, Penutupan & Konfirmasi Periode Akhir Bulan, dan Penyaluran ke Dompet Reward.
+Berisi dua tab utama:
+1. Tren & Indikator Bulanan (grafik harian, mingguan, kategori, perkiraan akhir bulan, dan 8 indikator utama).
+2. Evaluasi Reward & Tutup Periode (konfirmasi akhir bulan, pembagian tabungan/reward, dan penyaluran ke dompet).
 """
 
 from __future__ import annotations
@@ -28,6 +29,18 @@ from utils.formatting import (
 )
 from utils.ui_theme import appbar_html, badge_html, note_html, stat_strip_html
 
+# Mapping nama indikator teknis ke istilah sehari-hari yang mudah dipahami
+FRIENDLY_KPI_LABELS: dict[str, str] = {
+    "budget_utilization": "Serapan Budget",
+    "pacing_index": "Laju Belanja",
+    "daily_adherence": "Konsistensi Harian",
+    "weekly_adherence": "Konsistensi Mingguan",
+    "average_daily_spending": "Rata-Rata Harian",
+    "required_daily_spending_limit": "Batas Aman Harian",
+    "projected_end_of_month_spending": "Perkiraan Akhir Bulan",
+    "monthly_savings_rate": "Tingkat Penghematan",
+}
+
 flush_toast()
 service, year, month, ref_date = get_active_context()
 snapshot = service.get_dashboard_snapshot(year, month, as_of_date=ref_date)
@@ -43,7 +56,7 @@ adh_th = service.get_adherence_thresholds()
 
 st.markdown(
     appbar_html(
-        f"Analitik & Reward — {format_month_year(year, month)}",
+        f"Analitik & Reward ({format_month_year(year, month)})",
         f"Acuan: {format_indonesian_date(ref_date, include_weekday=True)}",
         pills=[
             badge_html(
@@ -58,13 +71,13 @@ st.markdown(
 
 tab_analytics, tab_reward = st.tabs(
     [
-        "Tren Mingguan & Bulanan (KPI)",
+        "Tren & Ringkasan Bulanan",
         "Evaluasi Reward & Tutup Periode",
     ]
 )
 
 # ==================================================================
-# TAB 1: TREN MINGGUAN & BULANAN (KPI)
+# TAB 1: TREN & RINGKASAN BULANAN
 # ==================================================================
 with tab_analytics:
     req_display = (
@@ -74,33 +87,45 @@ with tab_analytics:
         if ms.period_status == "current"
         else "Selesai"
     )
-    proj_label = "Proyeksi Defisit" if fc.is_projected_deficit else "Proyeksi Surplus"
+    proj_label = "Estimasi Kurang Akhir Bulan" if fc.is_projected_deficit else "Estimasi Sisa Akhir Bulan"
 
+    # Baris 1: 3 kartu pengeluaran bulanan (lega, tidak terpotong)
     st.markdown(
         stat_strip_html(
             [
-                ("Core Budget Expense", format_rupiah(ms.core_budget_expense), f"dari {format_rupiah(ms.monthly_budget)}", "teal"),
-                ("Reward Expense ★", format_rupiah(ms.reward_expense), "Terpisah dari KPI core", "amber"),
-                ("Total Cash Outflow", format_rupiah(ms.total_cash_outflow), "Core + Reward", ""),
-                ("Rata-Rata Harian (Core)", format_rupiah(ms.average_daily_spending), f"{ms.elapsed_days}/{ms.total_days_in_month} hari berjalan", ""),
-                ("Batas Harian Sisa Bulan", req_display, f"{ms.remaining_days} hari tersisa", ""),
-                ("Forecast Akhir Bulan", format_rupiah(fc.projected_end_of_month_spending), fc.status_label, "red" if fc.is_projected_deficit else "green"),
-                (
-                    proj_label,
-                    format_signed_rupiah(fc.projected_surplus_or_deficit),
-                    "Monthly budget − Forecast",
-                    "red" if fc.is_projected_deficit else "green",
-                ),
-            ]
+                ("Terpakai dari Budget", format_rupiah(ms.core_budget_expense), f"Target {format_rupiah(ms.monthly_budget)}", "teal"),
+                ("Pengeluaran Reward ★", format_rupiah(ms.reward_expense), "Terpisah dari target harian", "amber"),
+                ("Total Pengeluaran", format_rupiah(ms.total_cash_outflow), "Budget + Reward", ""),
+            ],
+            columns=3,
         ),
         unsafe_allow_html=True,
     )
-    st.caption(f"Interpretasi Forecast: {fc.explanation}")
+
+    # Baris 2: 4 kartu perkiraan & batas aman harian
+    st.markdown(
+        stat_strip_html(
+            [
+                ("Rata-Rata Harian", format_rupiah(ms.average_daily_spending), f"{ms.elapsed_days} dari {ms.total_days_in_month} hari", ""),
+                ("Batas Aman Harian", req_display, f"Sisa {ms.remaining_days} hari lagi", ""),
+                ("Perkiraan Akhir Bulan", format_rupiah(fc.projected_end_of_month_spending), fc.status_label, "red" if fc.is_projected_deficit else "green"),
+                (
+                    proj_label,
+                    format_signed_rupiah(fc.projected_surplus_or_deficit),
+                    "Target dikurangi perkiraan",
+                    "red" if fc.is_projected_deficit else "green",
+                ),
+            ],
+            columns=4,
+        ),
+        unsafe_allow_html=True,
+    )
+    st.caption(f"Ringkasan perkiraan: {fc.explanation}")
 
     # Grafik utama
     st.plotly_chart(build_daily_spending_trend_chart(daily), width="stretch")
 
-    g_left, g_right = st.columns([1.25, 1.0], gap="medium")
+    g_left, g_right = st.columns([1.2, 1.0], gap="medium")
     with g_left:
         st.plotly_chart(build_weekly_plan_vs_actual_chart(weekly), width="stretch")
     with g_right:
@@ -108,97 +133,91 @@ with tab_analytics:
             st.plotly_chart(build_category_breakdown_chart(snapshot.category_breakdown), width="stretch")
         else:
             render_empty_state(
-                "Belum Ada Distribusi Kategori",
-                "Distribusi muncul otomatis setelah ada pengeluaran budget utama.",
+                "Belum Ada Rincian Kategori",
+                "Grafik kategori muncul otomatis setelah ada pengeluaran dari budget bulan ini.",
             )
 
-    # Ringkasan 8 KPI
-    st.markdown('<div class="pfa-section-title">Monitoring 8 KPI Budgeting Utama</div>', unsafe_allow_html=True)
+    # Tabel 8 indikator utama
+    st.markdown('<div class="pfa-section-title">8 Indikator Kesehatan Budget</div>', unsafe_allow_html=True)
     kpi_df = pd.DataFrame(
         [
             {
-                "KPI": k.label,
+                "Indikator": FRIENDLY_KPI_LABELS.get(k.key, k.label),
                 "Nilai": k.formatted_value,
                 "Status": k.status_label,
                 "Penjelasan": k.explanation,
-                "Formula": k.formula,
             }
             for k in kpi_list
         ]
     )
     st.dataframe(kpi_df, width="stretch", hide_index=True)
 
-    # Audit Mingguan & Harian (dalam expander bersih agar tidak penuh sesak)
-    with st.expander("Tabel Audit Mingguan (Senin–Minggu) & Saldo Rollover Akhir Minggu", expanded=False):
+    with st.expander("Lihat Rincian Mingguan (Senin s/d Minggu)", expanded=False):
         w_rows = [
             {
                 "Minggu": f"Minggu {w.week_number}" + (" (Parsial)" if w.is_partial_week else ""),
-                "Rentang": f"{format_indonesian_date(w.start_date)} – {format_indonesian_date(w.end_date)}",
+                "Tanggal": f"{format_indonesian_date(w.start_date)} s/d {format_indonesian_date(w.end_date)}",
                 "Hari": f"{w.completed_days_count}/{w.days_in_week}",
-                "Budget Dasar": format_rupiah(w.planned_base_budget),
-                "Rollover Awal": format_signed_rupiah(w.opening_rollover),
-                "Total Kapasitas": format_rupiah(w.total_available),
-                "Core Expense": format_rupiah(w.actual_expenses),
+                "Target Dasar": format_rupiah(w.planned_base_budget),
+                "Jatah Mingguan": format_rupiah(w.total_available),
+                "Terpakai": format_rupiah(w.actual_expenses),
                 "Reward ★": format_rupiah(w.reward_expenses),
-                "Total Kas Keluar": format_rupiah(w.total_cash_outflow),
+                "Total Keluar": format_rupiah(w.total_cash_outflow),
                 "Saldo Rollover Akhir Minggu": format_signed_rupiah(w.closing_rollover),
-                "Variance": format_signed_rupiah(w.variance),
-                "Adherence": format_percentage(w.adherence_percentage, empty_label="—"),
+                "Selisih": format_signed_rupiah(w.variance),
+                "Konsistensi": format_percentage(w.adherence_percentage, empty_label="-"),
                 "Status": w.status_label,
             }
             for w in weekly
         ]
         st.dataframe(pd.DataFrame(w_rows), width="stretch", hide_index=True)
         st.caption(
-            "Saldo Rollover Akhir Minggu adalah nilai closing rollover pada hari berjalan terakhir minggu tersebut "
-            "(bukan penjumlahan rollover harian)."
+            "Saldo Rollover Akhir Minggu menunjukkan sisa bawaan pada hari berjalan terakhir minggu tersebut."
         )
 
-    with st.expander("Tabel Audit Harian Lengkap (Rollover & Guardrail)", expanded=False):
+    with st.expander("Lihat Rincian Harian Lengkap", expanded=False):
         d_rows = [
             {
                 "Tanggal": d.target_date.isoformat(),
                 "Hari": INDONESIAN_WEEKDAYS[d.target_date.weekday()],
-                "Base": format_rupiah(d.daily_base_budget),
-                "Rollover Awal": format_signed_rupiah(d.opening_rollover),
-                "Rollover Dilepas": format_signed_rupiah(d.usable_opening_rollover),
-                "Jatah Efektif": format_rupiah(d.effective_available_today),
-                "Core": format_rupiah(d.actual_today) if d.is_elapsed else "—",
-                "Reward ★": format_rupiah(d.reward_spending_today) if d.is_elapsed else "—",
-                "Total Keluar": format_rupiah(d.total_cash_outflow_today) if d.is_elapsed else "—",
-                "Closing Rollover": format_signed_rupiah(d.closing_rollover) if d.is_elapsed else "—",
-                "Guardrail": "Ya" if (d.is_monthly_cap_applied or d.rollover_guardrail_applied) else "Tidak",
+                "Budget Dasar": format_rupiah(d.daily_base_budget),
+                "Sisa Bawaan": format_signed_rupiah(d.opening_rollover),
+                "Jatah Hari Ini": format_rupiah(d.effective_available_today if d.is_elapsed else d.daily_base_budget),
+                "Terpakai": format_rupiah(d.actual_today) if d.is_elapsed else "-",
+                "Reward ★": format_rupiah(d.reward_spending_today) if d.is_elapsed else "-",
+                "Total Keluar": format_rupiah(d.total_cash_outflow_today) if d.is_elapsed else "-",
+                "Sisa ke Besok": format_signed_rupiah(d.closing_rollover) if d.is_elapsed else "-",
                 "Status": d.status_label,
             }
             for d in daily
         ]
         st.dataframe(pd.DataFrame(d_rows), width="stretch", hide_index=True)
 
-    with st.expander("Referensi Threshold KPI & Kategori", expanded=False):
+    with st.expander("Acuan Rentang Status Indikator", expanded=False):
         t1, t2 = st.columns(2)
         with t1:
-            st.markdown("**Threshold Pacing Index**")
+            st.markdown("**Rentang Laju Belanja**")
             st.dataframe(
                 pd.DataFrame(
                     [
-                        {"Rentang": f"<= {pacing_th.ahead_max}", "Label": pacing_th.label_ahead},
-                        {"Rentang": f"{pacing_th.ahead_max} – {pacing_th.on_track_max}", "Label": pacing_th.label_on_track},
-                        {"Rentang": f"{pacing_th.on_track_max} – {pacing_th.at_risk_max}", "Label": pacing_th.label_at_risk},
-                        {"Rentang": f"> {pacing_th.at_risk_max}", "Label": pacing_th.label_off_track},
+                        {"Rentang": f"<= {pacing_th.ahead_max}", "Status": pacing_th.label_ahead},
+                        {"Rentang": f"{pacing_th.ahead_max} s/d {pacing_th.on_track_max}", "Status": pacing_th.label_on_track},
+                        {"Rentang": f"{pacing_th.on_track_max} s/d {pacing_th.at_risk_max}", "Status": pacing_th.label_at_risk},
+                        {"Rentang": f"> {pacing_th.at_risk_max}", "Status": pacing_th.label_off_track},
                     ]
                 ),
                 width="stretch",
                 hide_index=True,
             )
         with t2:
-            st.markdown("**Threshold Daily & Weekly Adherence**")
+            st.markdown("**Rentang Konsistensi Harian & Mingguan**")
             st.dataframe(
                 pd.DataFrame(
                     [
-                        {"Rentang": f">= {adh_th.excellent_min}%", "Label": adh_th.label_excellent},
-                        {"Rentang": f"{adh_th.good_min}% – {adh_th.excellent_min}%", "Label": adh_th.label_good},
-                        {"Rentang": f"{adh_th.monitor_min}% – {adh_th.good_min}%", "Label": adh_th.label_monitor},
-                        {"Rentang": f"< {adh_th.monitor_min}%", "Label": adh_th.label_action_needed},
+                        {"Rentang": f">= {adh_th.excellent_min}%", "Status": adh_th.label_excellent},
+                        {"Rentang": f"{adh_th.good_min}% s/d {adh_th.excellent_min}%", "Status": adh_th.label_good},
+                        {"Rentang": f"{adh_th.monitor_min}% s/d {adh_th.good_min}%", "Status": adh_th.label_monitor},
+                        {"Rentang": f"< {adh_th.monitor_min}%", "Status": adh_th.label_action_needed},
                     ]
                 ),
                 width="stretch",
@@ -209,26 +228,26 @@ with tab_analytics:
 # TAB 2: EVALUASI REWARD & TUTUP PERIODE
 # ==================================================================
 with tab_reward:
-    st.markdown('<div class="pfa-section-title">Penutupan &amp; Konfirmasi Periode Akhir Bulan</div>', unsafe_allow_html=True)
+    st.markdown('<div class="pfa-section-title">Konfirmasi & Penutupan Akhir Bulan</div>', unsafe_allow_html=True)
 
     if period.period_closed:
         closed_at_str = period.closed_at.strftime("%Y-%m-%d %H:%M UTC") if period.closed_at else "-"
         st.markdown(
             note_html(
-                f"Periode {format_month_year(year, month)} berstatus Tertutup & Terkonfirmasi ({closed_at_str}). "
-                "Mutasi transaksi dikunci untuk menjaga keutuhan perhitungan reward.",
+                f"Bulan {format_month_year(year, month)} sudah ditutup dan dikonfirmasi ({closed_at_str}). "
+                "Catatan bulan ini dikunci agar hitungan reward tetap akurat.",
                 "ok",
             ),
             unsafe_allow_html=True,
         )
-        with st.expander("Perlu mengubah transaksi pada periode ini? Buka Kembali Periode", expanded=False):
+        with st.expander("Perlu ubah transaksi bulan ini? Buka lagi periodenya", expanded=False):
             st.caption(
-                "Membuka kembali periode akan mengunci ulang reward bulanan hingga periode dikonfirmasi dan ditutup kembali."
+                "Jika dibuka lagi, status reward otomatis terkunci ulang sampai periode dikonfirmasi kembali."
             )
-            if st.button("Buka Kembali Periode (Reopen)", type="secondary"):
+            if st.button("Buka Lagi Periode Ini", type="secondary"):
                 try:
                     service.reopen_budget_period(year, month)
-                    queue_toast(f"Periode {format_month_year(year, month)} dibuka kembali; kelayakan reward dihitung ulang.")
+                    queue_toast(f"Periode {format_month_year(year, month)} dibuka lagi.")
                     st.rerun()
                 except ValidationError as exc:
                     st.error(str(exc))
@@ -236,8 +255,8 @@ with tab_reward:
         if ms.period_status == "past":
             st.markdown(
                 note_html(
-                    f"Periode {format_month_year(year, month)} sudah berakhir namun masih Terbuka. "
-                    "Konfirmasi dan tutup periode di bawah untuk membuka kelayakan reward.",
+                    f"Bulan {format_month_year(year, month)} sudah selesai, tetapi belum ditutup. "
+                    "Konfirmasi di bawah untuk membuka jatah reward.",
                     "info",
                 ),
                 unsafe_allow_html=True,
@@ -246,7 +265,7 @@ with tab_reward:
                 confirm_all_recorded = st.checkbox(
                     "Saya mengonfirmasi bahwa seluruh transaksi untuk periode ini sudah dicatat.",
                     value=False,
-                    help="Konfirmasi eksplisit wajib dicentang sebelum periode dapat ditutup dan reward dievaluasi.",
+                    help="Centang konfirmasi ini sebelum menutup bulan dan mengevaluasi reward.",
                 )
                 if st.form_submit_button("Tutup & Konfirmasi Periode", type="primary"):
                     try:
@@ -256,15 +275,15 @@ with tab_reward:
                             confirmed=bool(confirm_all_recorded),
                             as_of_date=ref_date,
                         )
-                        queue_toast(f"Periode {format_month_year(year, month)} ditutup dan dikonfirmasi.")
+                        queue_toast(f"Periode {format_month_year(year, month)} berhasil ditutup.")
                         st.rerun()
                     except ValidationError as exc:
-                        st.error(f"Penutupan periode ditolak: {exc}")
+                        st.error(f"Belum bisa ditutup: {exc}")
         elif ms.period_status == "current":
             st.markdown(
                 note_html(
-                    f"Periode {format_month_year(year, month)} masih berjalan (Terbuka). "
-                    "Penutupan akhir bulan hanya bisa dilakukan setelah bulan selesai sepenuhnya.",
+                    f"Bulan {format_month_year(year, month)} masih berjalan. "
+                    "Penutupan bisa dilakukan setelah bulan ini selesai sepenuhnya.",
                     "warn",
                 ),
                 unsafe_allow_html=True,
@@ -272,26 +291,26 @@ with tab_reward:
         else:
             st.markdown(
                 note_html(
-                    f"Periode {format_month_year(year, month)} berada di masa depan sehingga belum dapat ditutup.",
+                    f"Bulan {format_month_year(year, month)} belum dimulai sehingga belum bisa ditutup.",
                     "info",
                 ),
                 unsafe_allow_html=True,
             )
 
-    # 5 kartu komponen Reward
-    st.markdown('<div class="pfa-section-title">Alokasi Penghematan &amp; Reward</div>', unsafe_allow_html=True)
-    c1, c2, c3, c4, c5 = st.columns(5)
-    with c1:
+    # Pembagian Penghematan & Reward (3 kartu di baris 1 + 2 kartu di baris 2 agar lega)
+    st.markdown('<div class="pfa-section-title">Pembagian Sisa Budget & Reward</div>', unsafe_allow_html=True)
+    r1, r2, r3 = st.columns(3)
+    with r1:
         render_metric_card(
             rw.savings_label,
             format_rupiah(rw.verified_monthly_savings),
-            "monthly_budget − core expense",
+            "Target bulanan dikurangi terpakai",
             status_label=(
                 "Terkonfirmasi"
                 if period.period_closed and rw.verified_monthly_savings > 0
                 else "Belum Dikonfirmasi"
                 if not period.period_closed and rw.verified_monthly_savings > 0
-                else "Tidak Positif"
+                else "Tidak Ada Sisa"
             ),
             status_tone=(
                 "green"
@@ -301,47 +320,49 @@ with tab_reward:
                 else "red"
             ),
         )
-    with c2:
+    with r2:
         render_metric_card(
-            "Savings Allocation",
+            "Porsi Tabungan",
             format_rupiah(rw.savings_allocation),
-            f"Target {rw.savings_percentage}% + sisa cap",
+            f"Target {rw.savings_percentage}% + sisa pembulatan/batas",
         )
-    with c3:
+    with r3:
         render_metric_card(
-            "Reward Allowance",
+            "Jatah Reward",
             format_rupiah(rw.reward_allowance),
-            f"Target {rw.reward_percentage}% (cap {format_rupiah(rw.maximum_reward)})",
+            f"Target {rw.reward_percentage}% (maks {format_rupiah(rw.maximum_reward)})",
             status_label=rw.status_label,
             status_tone=rw.status_tone,
         )
-    with c4:
+
+    r4, r5 = st.columns(2)
+    with r4:
         render_metric_card(
-            "Next-Month Buffer",
+            "Cadangan Bulan Depan",
             format_rupiah(rw.next_month_buffer),
-            f"Target {rw.next_month_buffer_percentage}%",
+            f"Target {rw.next_month_buffer_percentage}% dari sisa budget",
         )
-    with c5:
+    with r5:
         render_metric_card(
-            "Maksimum Reward",
+            "Batas Maksimal Reward",
             format_rupiah(rw.maximum_reward),
-            "Cap aktif" if rw.reward_cap_applied else "Batas per bulan",
-            status_label="Cap Aktif" if rw.reward_cap_applied else "Di Bawah Cap",
+            "Batas maksimal berlaku" if rw.reward_cap_applied else "Batas reward per bulan",
+            status_label="Batas Berlaku" if rw.reward_cap_applied else "Di Bawah Batas",
             status_tone="yellow" if rw.reward_cap_applied else "neutral",
         )
 
     if not rw.is_unlocked and rw.verified_monthly_savings > 0:
-        with st.expander("Simulasi Alokasi jika Periode Ditutup & Syarat Terpenuhi", expanded=False):
+        with st.expander("Lihat perkiraan pembagian jika bulan ini ditutup", expanded=False):
             st.dataframe(
                 pd.DataFrame(
                     [
-                        {"Komponen": "Alokasi Tabungan (Savings)", "Porsi": f"{rw.savings_percentage}% (+ sisa cap)", "Simulasi": format_rupiah(rw.projected_savings_allocation)},
-                        {"Komponen": "Reward Allowance", "Porsi": f"{rw.reward_percentage}% (maks {format_rupiah(rw.maximum_reward)})", "Simulasi": format_rupiah(rw.projected_reward_allowance)},
-                        {"Komponen": "Next-Month Buffer", "Porsi": f"{rw.next_month_buffer_percentage}%", "Simulasi": format_rupiah(rw.projected_next_month_buffer)},
+                        {"Bagian": "Porsi Tabungan", "Porsi": f"{rw.savings_percentage}% (+ sisa batas)", "Perkiraan": format_rupiah(rw.projected_savings_allocation)},
+                        {"Bagian": "Jatah Reward", "Porsi": f"{rw.reward_percentage}% (maks {format_rupiah(rw.maximum_reward)})", "Perkiraan": format_rupiah(rw.projected_reward_allowance)},
+                        {"Bagian": "Cadangan Bulan Depan", "Porsi": f"{rw.next_month_buffer_percentage}%", "Perkiraan": format_rupiah(rw.projected_next_month_buffer)},
                         {
-                            "Komponen": f"Total Alokasi (= {rw.savings_label})",
+                            "Bagian": f"Total (= {rw.savings_label})",
                             "Porsi": "100%",
-                            "Simulasi": format_rupiah(
+                            "Perkiraan": format_rupiah(
                                 rw.projected_savings_allocation
                                 + rw.projected_reward_allowance
                                 + rw.projected_next_month_buffer
@@ -353,7 +374,7 @@ with tab_reward:
                 hide_index=True,
             )
 
-    # Panel Penyaluran Alokasi Tabungan & Dompet Reward (Phase 2)
+    # Penyaluran ke Tabungan & Dompet Reward
     if period.period_closed and rw.is_unlocked:
         st.divider()
         st.subheader("Penyaluran Alokasi ke Akun Tabungan & Dompet Reward")
@@ -361,8 +382,8 @@ with tab_reward:
             disbursed_str = period.reward_disbursed_at.strftime("%Y-%m-%d %H:%M UTC")
             st.markdown(
                 note_html(
-                    f"Alokasi periode ini sudah disalurkan ({disbursed_str}): "
-                    f"Tabungan {format_rupiah(rw.savings_allocation)} & Reward {format_rupiah(rw.reward_allowance)}.",
+                    f"Dana bulan ini sudah disalurkan ({disbursed_str}): "
+                    f"Tabungan {format_rupiah(rw.savings_allocation)} dan Reward {format_rupiah(rw.reward_allowance)}.",
                     "ok",
                 ),
                 unsafe_allow_html=True,
@@ -385,7 +406,7 @@ with tab_reward:
             ):
                 st.markdown(
                     note_html(
-                        "Pastikan akun operasional, Tabungan (savings), dan Dompet Reward (reward_wallet) aktif di menu Dompet & Saldo.",
+                        "Pastikan akun harian (bank/e-wallet/tunai), Tabungan, dan Dompet Reward sudah aktif di menu Dompet & Saldo.",
                         "warn",
                     ),
                     unsafe_allow_html=True,
@@ -397,12 +418,12 @@ with tab_reward:
                     sav_map = {f"{a.name} ({format_rupiah(a.current_balance)})": int(a.id) for a in savings_candidates if a.id}
                     rew_map = {f"{a.name} ({format_rupiah(a.current_balance)})": int(a.id) for a in reward_candidates if a.id}
                     with dc1:
-                        sel_src = st.selectbox("Akun Sumber Dana", options=list(src_map.keys()))
+                        sel_src = st.selectbox("Dari Akun", options=list(src_map.keys()))
                     with dc2:
-                        sel_sav = st.selectbox("Akun Tabungan Tujuan", options=list(sav_map.keys())) if sav_map else None
+                        sel_sav = st.selectbox("Ke Akun Tabungan", options=list(sav_map.keys())) if sav_map else None
                     with dc3:
-                        sel_rew = st.selectbox("Akun Dompet Reward Tujuan", options=list(rew_map.keys())) if rew_map else None
-                    if st.form_submit_button("Salurkan Alokasi ke Tabungan & Dompet Reward", type="primary"):
+                        sel_rew = st.selectbox("Ke Dompet Reward", options=list(rew_map.keys())) if rew_map else None
+                    if st.form_submit_button("Salurkan ke Tabungan & Dompet Reward", type="primary"):
                         try:
                             res = service.disburse_period_reward_and_savings(
                                 year,
@@ -414,38 +435,38 @@ with tab_reward:
                                 as_of_date=ref_date,
                             )
                             queue_toast(
-                                f"Penyaluran selesai: Tabungan {format_rupiah(res.savings_amount)} & "
-                                f"Reward {format_rupiah(res.reward_amount)} dipindahkan."
+                                f"Dana berhasil disalurkan: Tabungan {format_rupiah(res.savings_amount)} dan "
+                                f"Reward {format_rupiah(res.reward_amount)}."
                             )
                             st.rerun()
                         except ValidationError as exc:
-                            st.error(f"Penyaluran gagal: {exc}")
+                            st.error(f"Gagal menyalurkan: {exc}")
 
     st.divider()
     ck_left, ck_right = st.columns(2)
     with ck_left:
-        st.markdown('<div class="pfa-section-title">Alasan Reward Terkunci</div>', unsafe_allow_html=True)
+        st.markdown('<div class="pfa-section-title">Yang Belum Terpenuhi</div>', unsafe_allow_html=True)
         if rw.lock_reasons:
             for reason in rw.lock_reasons:
                 st.markdown(note_html(reason, "lock"), unsafe_allow_html=True)
         else:
-            st.markdown(note_html("Tidak ada pengunci — seluruh syarat reward terpenuhi.", "ok"), unsafe_allow_html=True)
+            st.markdown(note_html("Semua syarat reward sudah terpenuhi.", "ok"), unsafe_allow_html=True)
 
     with ck_right:
-        st.markdown('<div class="pfa-section-title">Syarat Terpenuhi</div>', unsafe_allow_html=True)
+        st.markdown('<div class="pfa-section-title">Syarat yang Sudah Terpenuhi</div>', unsafe_allow_html=True)
         if rw.passed_checks:
             for item in rw.passed_checks:
                 st.markdown(note_html(item, "ok"), unsafe_allow_html=True)
         else:
-            st.markdown(note_html("Belum ada syarat yang terpenuhi pada periode ini.", "info"), unsafe_allow_html=True)
+            st.markdown(note_html("Belum ada syarat yang terpenuhi di bulan ini.", "info"), unsafe_allow_html=True)
 
-    with st.expander("Dokumentasi Formula & Pembulatan Integer Rupiah", expanded=False):
+    with st.expander("Cara Hitung Pembagian Sisa Budget", expanded=False):
         st.markdown(
             f"""
-- **{rw.savings_label}** = `monthly_budget - core_budget_expense` = `{format_rupiah(ms.monthly_budget)} - {format_rupiah(ms.expenses_to_date)} = {format_rupiah(rw.verified_monthly_savings)}`
-- **Reward Allowance (jika terbuka)** = `min((amount × {rw.reward_percentage}) // 100, {format_rupiah(rw.maximum_reward)})`
-- **Next-Month Buffer (jika terbuka)** = `(amount × {rw.next_month_buffer_percentage}) // 100`
-- **Savings Allocation** = `amount - reward_allowance - next_month_buffer` (seluruh sisa pembulatan/cap masuk ke Tabungan).
-- **Adherence Minimal**: `{format_percentage(rw.min_adherence_required_pct, decimals=0)}` (aktual: `{format_percentage(rw.actual_daily_adherence_pct, empty_label='Belum Dimulai')}`).
+- **{rw.savings_label}**: `Target bulanan - Terpakai` = `{format_rupiah(ms.monthly_budget)} - {format_rupiah(ms.expenses_to_date)} = {format_rupiah(rw.verified_monthly_savings)}`
+- **Jatah Reward**: `min((sisa x {rw.reward_percentage}) // 100, {format_rupiah(rw.maximum_reward)})`
+- **Cadangan Bulan Depan**: `(sisa x {rw.next_month_buffer_percentage}) // 100`
+- **Porsi Tabungan**: sisa setelah reward dan cadangan (termasuk sisa pembulatan atau kelebihan batas reward).
+- **Syarat Konsistensi Harian**: minimal `{format_percentage(rw.min_adherence_required_pct, decimals=0)}` (saat ini `{format_percentage(rw.actual_daily_adherence_pct, empty_label='Belum berjalan')}`).
 """
         )

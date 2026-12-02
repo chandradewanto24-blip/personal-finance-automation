@@ -1,9 +1,9 @@
-"""Halaman 2 — Transaksi & Auto-Input.
+"""Halaman 2: Transaksi & Catat Cepat.
 
-Menggabungkan 3 alur kerja pencatatan & pengelolaan transaksi dalam satu workspace bersih:
-1. Quick-Input & Catat Manual (parser 1 baris editable + form manual ringkas)
-2. Import Mutasi CSV (3 langkah visual: unggah -> dry-run preview -> commit aman tanpa duplikat)
-3. Riwayat Transaksi (filter, edit, soft delete, dan pemulihan)
+Menyatukan 3 aktivitas transaksi sehari-hari:
+1. Catat Cepat & Manual (ketik 1 baris atau isi form ringkas)
+2. Impor Mutasi CSV (3 langkah: unggah, pratinjau, simpan)
+3. Riwayat Transaksi (filter, ubah, hapus, dan pulihkan)
 """
 
 from __future__ import annotations
@@ -58,16 +58,16 @@ pills = [
         "Periode Tertutup" if period_closed else "Periode Terbuka",
         "neutral" if period_closed else "green",
         title=(
-            "Periode sudah dikonfirmasi. Buka kembali di Analitik & Reward untuk mengubah transaksi."
+            "Bulan ini sudah ditutup. Buka lagi di Analitik & Reward jika perlu mengubah transaksi."
             if period_closed
-            else "Siap menerima transaksi baru."
+            else "Bulan ini terbuka untuk mencatat transaksi."
         ),
     )
 ]
 st.markdown(
     appbar_html(
-        f"Transaksi & Auto-Input — {format_month_year(year, month)}",
-        "Catat cepat 1 baris, formulir manual, impor batch CSV mutasi, dan kelola riwayat transaksi.",
+        f"Transaksi ({format_month_year(year, month)})",
+        "Catat pengeluaran lebih cepat, impor mutasi CSV, dan kelola riwayat transaksi bulanan.",
         pills=pills,
     ),
     unsafe_allow_html=True,
@@ -75,17 +75,17 @@ st.markdown(
 
 tab_input, tab_csv, tab_history = st.tabs(
     [
-        "Quick-Input & Catat Manual",
-        "Import Mutasi CSV",
+        "Catat Cepat & Manual",
+        "Impor Mutasi CSV",
         "Riwayat Transaksi",
     ]
 )
 
 # ==================================================================
-# TAB 1: QUICK-INPUT & CATAT MANUAL
+# TAB 1: CATAT CEPAT & MANUAL
 # ==================================================================
 with tab_input:
-    st.markdown('<div class="pfa-section-title">Smart Quick-Input (Bahasa Alami)</div>', unsafe_allow_html=True)
+    st.markdown('<div class="pfa-section-title">Catat Cepat 1 Baris</div>', unsafe_allow_html=True)
 
     ex_cols = st.columns(len(QUICK_INPUT_SAMPLES))
     for col, (chip_label, sample_text) in zip(ex_cols, QUICK_INPUT_SAMPLES):
@@ -100,10 +100,10 @@ with tab_input:
             )
 
     raw_text = st.text_input(
-        "Catat transaksi dalam 1 baris",
+        "Tulis transaksi dalam 1 baris",
         key="quick_input_text",
         placeholder='Contoh: "makan siang 35rb bca" atau "tf bca ke gopay 200rb admin 2500"',
-        help="Ketik nominal (rb/k/jt), deskripsi, kategori/kata kunci, akun, kata 'reward', 'gaji', atau 'tf ... ke ...'.",
+        help="Otomatis mengenali nominal (rb/k/jt), kategori, akun, reward, pemasukan, dan transfer.",
     )
 
     if str(raw_text).strip():
@@ -114,33 +114,34 @@ with tab_input:
             reference_date=ref_date,
         )
         kind_display = (
-            "Pengeluaran ★ Reward"
+            "Pengeluaran Reward"
             if parsed.kind == "expense" and parsed.is_reward
             else KIND_LABELS.get(parsed.kind, parsed.kind)
         )
         target_info = (
-            f"{parsed.from_account_name or '?'} → {parsed.to_account_name or '?'}"
+            f"{parsed.from_account_name or '?'} -> {parsed.to_account_name or '?'}"
             if parsed.kind == "transfer"
-            else f"{parsed.income_source or '-'} → {parsed.account_name or 'Belum dipilih'}"
+            else f"{parsed.income_source or '-'} -> {parsed.account_name or 'Pilih akun'}"
             if parsed.kind == "income"
-            else f"{parsed.category_name or '-'} • {parsed.account_name or 'Tanpa akun'}"
+            else f"{parsed.category_name or '-'} | {parsed.account_name or 'Tanpa akun'}"
         )
         st.markdown(
             stat_strip_html(
                 [
-                    ("Jenis Terdeteksi", kind_display, f"Keyakinan: {parsed.confidence.title()}", "teal"),
+                    ("Jenis Transaksi", kind_display, f"Tingkat cocok: {parsed.confidence}", "teal"),
                     (
                         "Nominal",
-                        format_rupiah(parsed.amount) if parsed.amount else "Belum Terdeteksi",
+                        format_rupiah(parsed.amount) if parsed.amount else "Belum terbaca",
                         (
-                            f"Admin {format_rupiah(parsed.fee_amount)}"
+                            f"Biaya admin {format_rupiah(parsed.fee_amount)}"
                             if parsed.kind == "transfer" and parsed.fee_amount > 0
-                            else "Integer rupiah eksak"
+                            else "Rupiah bulat"
                         ),
                         "",
                     ),
-                    ("Akun & Klasifikasi", target_info, format_indonesian_date(parsed.entry_date), ""),
-                ]
+                    ("Akun & Kategori", target_info, format_indonesian_date(parsed.entry_date), ""),
+                ],
+                columns=3,
             ),
             unsafe_allow_html=True,
         )
@@ -148,9 +149,9 @@ with tab_input:
             st.markdown(note_html(warn, "warn"), unsafe_allow_html=True)
 
         with st.form("quick_input_confirm_form", border=True):
-            st.markdown("**Pratinjau Editable (Konfirmasi & Simpan)**")
+            st.markdown("**Cek & Sesuaikan Sebelum Simpan**")
             q_kind = st.selectbox(
-                "Jenis Pencatatan",
+                "Jenis Catatan",
                 options=["expense", "income", "transfer"],
                 index=["expense", "income", "transfer"].index(parsed.kind),
                 format_func=lambda k: KIND_LABELS[k],
@@ -159,7 +160,7 @@ with tab_input:
             with f1:
                 q_date = st.date_input("Tanggal", value=parsed.entry_date)
             with f2:
-                q_amount = st.text_input("Nominal (Rp, bilangan bulat)", value=str(parsed.amount or ""))
+                q_amount = st.text_input("Nominal (Rp)", value=str(parsed.amount or ""))
 
             if q_kind == "expense":
                 e1, e2 = st.columns(2)
@@ -169,16 +170,16 @@ with tab_input:
                 with e2:
                     acc_choices = ["(Tanpa Akun)"] + acc_names
                     default_acc_idx = acc_choices.index(parsed.account_name) if parsed.account_name in acc_choices else 0
-                    q_acc = st.selectbox("Akun Sumber Dana", options=acc_choices, index=default_acc_idx)
+                    q_acc = st.selectbox("Sumber Dana", options=acc_choices, index=default_acc_idx)
                 q_desc = st.text_input(
-                    "Deskripsi",
+                    "Catatan",
                     value=parsed.description,
                     max_chars=VALIDATION_LIMITS.max_description_length,
                 )
                 q_is_reward = st.checkbox(
-                    "★ Pengeluaran Reward (is_reward)",
+                    "★ Pakai dana Reward",
                     value=parsed.is_reward,
-                    help="Dipisahkan dari core budget agar tidak merusak adherence, tetapi tetap masuk Total Cash Outflow.",
+                    help="Dicatat terpisah dari jatah belanja harian, tetapi tetap masuk total pengeluaran.",
                 )
             elif q_kind == "income":
                 i1, i2 = st.columns(2)
@@ -188,39 +189,39 @@ with tab_input:
                     q_source = st.selectbox("Sumber Pemasukan", options=src_options, index=default_src_idx)
                 with i2:
                     if not acc_names:
-                        st.markdown(note_html("Buat akun terlebih dahulu di menu Dompet & Saldo.", "warn"), unsafe_allow_html=True)
+                        st.markdown(note_html("Buat akun dulu di menu Dompet & Saldo.", "warn"), unsafe_allow_html=True)
                         q_acc = None
                     else:
                         default_acc_idx = acc_names.index(parsed.account_name) if parsed.account_name in acc_names else 0
-                        q_acc = st.selectbox("Akun Tujuan", options=acc_names, index=default_acc_idx)
+                        q_acc = st.selectbox("Masuk ke Akun", options=acc_names, index=default_acc_idx)
                 q_desc = st.text_input(
-                    "Catatan Pemasukan",
+                    "Catatan",
                     value=parsed.description,
                     max_chars=VALIDATION_LIMITS.max_description_length,
                 )
             else:
                 tr1, tr2, tr3 = st.columns(3)
                 if len(acc_names) < 2:
-                    st.markdown(note_html("Minimal diperlukan 2 akun aktif untuk transfer.", "warn"), unsafe_allow_html=True)
+                    st.markdown(note_html("Perlu minimal 2 akun aktif untuk transfer.", "warn"), unsafe_allow_html=True)
                     q_from = None
                     q_to = None
                     q_fee = "0"
                 else:
                     with tr1:
                         from_idx = acc_names.index(parsed.from_account_name) if parsed.from_account_name in acc_names else 0
-                        q_from = st.selectbox("Akun Asal", options=acc_names, index=from_idx)
+                        q_from = st.selectbox("Dari Akun", options=acc_names, index=from_idx)
                     with tr2:
                         to_idx = (
                             acc_names.index(parsed.to_account_name)
                             if parsed.to_account_name in acc_names
                             else min(1, len(acc_names) - 1)
                         )
-                        q_to = st.selectbox("Akun Tujuan", options=acc_names, index=to_idx)
+                        q_to = st.selectbox("Ke Akun", options=acc_names, index=to_idx)
                     with tr3:
                         q_fee = st.text_input(
                             "Biaya Admin (Rp)",
                             value=str(parsed.fee_amount),
-                            help="Pokok transfer bukan pengeluaran; hanya biaya admin (> Rp0) yang dicatat sebagai expense.",
+                            help="Pokok transfer tidak mengurangi budget; hanya biaya admin yang dicatat sebagai pengeluaran.",
                         )
                 q_desc = st.text_input(
                     "Catatan Transfer",
@@ -228,7 +229,7 @@ with tab_input:
                     max_chars=VALIDATION_LIMITS.max_description_length,
                 )
 
-            if st.form_submit_button("Konfirmasi & Simpan", type="primary"):
+            if st.form_submit_button("Simpan Transaksi", type="primary"):
                 try:
                     tx_dt = q_date if isinstance(q_date, date) else ref_date
                     if q_kind == "expense":
@@ -242,10 +243,10 @@ with tab_input:
                             is_complete=True,
                             account_id=acc_id_val,
                         )
-                        queue_toast(f"Pengeluaran #{saved.id} ({format_rupiah(saved.amount)}) tersimpan.")
+                        queue_toast(f"Pengeluaran {format_rupiah(saved.amount)} tersimpan.")
                     elif q_kind == "income":
                         if not q_acc:
-                            raise ValidationError("Akun tujuan pemasukan wajib dipilih.")
+                            raise ValidationError("Pilih akun tujuan pemasukan dulu.")
                         saved_inc = service.record_income(
                             account_id=acc_name_to_id[q_acc],
                             entry_date=tx_dt,
@@ -254,11 +255,11 @@ with tab_input:
                             notes=q_desc,
                         )
                         queue_toast(
-                            f"Pemasukan #{saved_inc.id} ({format_rupiah(saved_inc.amount)}) ke {saved_inc.account_name} tersimpan."
+                            f"Pemasukan {format_rupiah(saved_inc.amount)} ke {saved_inc.account_name} tersimpan."
                         )
                     else:
                         if not q_from or not q_to:
-                            raise ValidationError("Akun asal dan tujuan transfer wajib dipilih.")
+                            raise ValidationError("Pilih akun asal dan tujuan transfer dulu.")
                         saved_tr = service.record_transfer(
                             from_account_id=acc_name_to_id[q_from],
                             to_account_id=acc_name_to_id[q_to],
@@ -268,25 +269,26 @@ with tab_input:
                             notes=q_desc,
                         )
                         queue_toast(
-                            f"Transfer #{saved_tr.id} ({format_rupiah(saved_tr.amount)}) {saved_tr.from_account_name} → {saved_tr.to_account_name} tersimpan."
+                            f"Transfer {format_rupiah(saved_tr.amount)} dari {saved_tr.from_account_name} "
+                            f"ke {saved_tr.to_account_name} tersimpan."
                         )
                     st.rerun()
                 except ValidationError as exc:
-                    st.error(f"Gagal menyimpan: {exc}")
+                    st.error(f"Belum bisa disimpan: {exc}")
 
     st.divider()
     st.markdown('<div class="pfa-section-title">Catat Pengeluaran Manual</div>', unsafe_allow_html=True)
     if period_closed:
         st.markdown(
             note_html(
-                f"Periode {format_month_year(year, month)} berstatus Tertutup. Pencatatan baru ditolak hingga dibuka kembali di Analitik & Reward.",
+                f"Bulan {format_month_year(year, month)} sudah ditutup. Buka lagi di Analitik & Reward untuk menambah transaksi.",
                 "lock",
             ),
             unsafe_allow_html=True,
         )
 
     if not cat_names:
-        st.markdown(note_html("Belum ada kategori aktif. Tambahkan kategori di menu Pengaturan.", "warn"), unsafe_allow_html=True)
+        st.markdown(note_html("Belum ada kategori aktif. Tambah kategori dulu di Pengaturan.", "warn"), unsafe_allow_html=True)
     else:
         acc_label_map = {
             f"{a.name} ({format_rupiah(a.current_balance)})": int(a.id)
@@ -294,28 +296,28 @@ with tab_input:
             if a.id is not None
         }
         with st.form("manual_expense_form", clear_on_submit=True, border=True):
-            m1, m2, m3 = st.columns([1.0, 1.1, 1.2])
+            m1, m2, m3 = st.columns(3)
             with m1:
                 tx_date = st.date_input("Tanggal", value=default_tx_date)
             with m2:
                 amount_text = st.text_input(
                     "Nominal (Rp)",
                     placeholder="Contoh: 45000",
-                    help="Bilangan bulat rupiah tanpa desimal (float ditolak).",
+                    help="Masukkan angka rupiah bulat tanpa koma atau desimal.",
                 )
             with m3:
-                selected_cat = st.selectbox("Kategori", options=["-- Pilih Kategori --"] + cat_names)
+                selected_cat = st.selectbox("Kategori", options=["Pilih kategori"] + cat_names)
 
             m4, m5 = st.columns([1.1, 1.5])
             with m4:
                 selected_acc = st.selectbox(
-                    "Akun Sumber Dana",
+                    "Sumber Dana",
                     options=["(Tanpa Akun)"] + list(acc_label_map.keys()),
                     help="Jika dipilih, saldo akun langsung berkurang otomatis.",
                 )
             with m5:
                 description = st.text_input(
-                    "Deskripsi",
+                    "Catatan",
                     max_chars=VALIDATION_LIMITS.max_description_length,
                     placeholder="Contoh: Makan siang kantin",
                 )
@@ -323,25 +325,25 @@ with tab_input:
             fl1, fl2, fl3 = st.columns([1.2, 1.2, 1.0], vertical_alignment="center")
             with fl1:
                 is_reward = st.checkbox(
-                    "★ Pengeluaran Reward",
+                    "★ Pakai dana Reward",
                     value=False,
-                    help="Terpisah dari core budget, tetap tercatat di Total Cash Outflow.",
+                    help="Dicatat terpisah dari budget harian, tetap masuk total pengeluaran.",
                 )
             with fl2:
                 is_complete = st.checkbox(
-                    "Data transaksi lengkap",
+                    "Catatan sudah lengkap",
                     value=True,
-                    help="Nonaktifkan hanya jika catatan belum final (mengunci reward sampai dilengkapi).",
+                    help="Hapus centang jika masih sementara (reward tetap terkunci sampai dilengkapi).",
                 )
             with fl3:
                 manual_submit = st.form_submit_button("Simpan Pengeluaran", type="primary", width="stretch")
 
             if manual_submit:
                 try:
-                    if selected_cat == "-- Pilih Kategori --":
-                        raise ValidationError("Kategori pengeluaran wajib dipilih.")
+                    if selected_cat == "Pilih kategori":
+                        raise ValidationError("Pilih kategori pengeluaran terlebih dahulu.")
                     if not amount_text.strip():
-                        raise ValidationError("Nominal pengeluaran wajib diisi dan lebih besar dari Rp0.")
+                        raise ValidationError("Isi nominal pengeluaran lebih dari Rp0.")
                     saved_tx = service.record_expense(
                         transaction_date=tx_date if isinstance(tx_date, date) else default_tx_date,
                         amount=amount_text,  # type: ignore[arg-type]
@@ -352,23 +354,20 @@ with tab_input:
                         require_category=True,
                         account_id=acc_label_map.get(selected_acc),
                     )
-                    queue_toast(
-                        f"Pengeluaran #{saved_tx.id} sebesar {format_rupiah(saved_tx.amount)} [{selected_cat}] tersimpan."
-                    )
+                    queue_toast(f"Pengeluaran {format_rupiah(saved_tx.amount)} ({selected_cat}) tersimpan.")
                     st.rerun()
                 except ValidationError as exc:
-                    st.error(f"Gagal menyimpan transaksi: {exc}")
+                    st.error(f"Belum bisa disimpan: {exc}")
 
 # ==================================================================
-# TAB 2: IMPORT MUTASI CSV (3 LANGKAH VISUAL)
+# TAB 2: IMPOR MUTASI CSV (3 LANGKAH VISUAL)
 # ==================================================================
 with tab_csv:
     sample_csv = generate_sample_statement_csv(ref_date)
 
-    # Tentukan progres langkah visual saat ini
     u1, u2 = st.columns([2.2, 1.0], vertical_alignment="bottom")
     with u1:
-        acc_select_options = ["(Tanpa Akun — pengeluaran saja)"] + [
+        acc_select_options = ["(Tanpa Akun)"] + [
             f"{a.name} ({ACCOUNT_TYPE_LABELS.get(a.account_type, a.account_type)})"
             for a in accounts
         ]
@@ -378,16 +377,16 @@ with tab_csv:
             if a.id is not None
         }
         selected_import_acc = st.selectbox(
-            "Akun Target Impor",
+            "Pilih Akun Tujuan",
             options=acc_select_options,
             index=1 if len(acc_select_options) > 1 else 0,
-            help="Menghubungkan saldo akun serta kunci deduplikasi `idempotency_hash` per akun.",
+            help="Menghubungkan hasil impor dengan saldo akun dan mencegah data ganda.",
         )
     with u2:
         st.download_button(
             label="Unduh Contoh CSV",
             data=sample_csv.encode("utf-8"),
-            file_name="contoh_mutasi_dummy.csv",
+            file_name="contoh_mutasi.csv",
             mime="text/csv",
             width="stretch",
         )
@@ -395,15 +394,15 @@ with tab_csv:
     up1, up2 = st.columns([2.2, 1.0], vertical_alignment="center")
     with up1:
         uploaded_file = st.file_uploader(
-            "Unggah File CSV Mutasi Bank / E-Wallet",
+            "Unggah File Mutasi CSV",
             type=["csv"],
-            help="Mendukung format Amount+Tipe maupun Debit/Kredit terpisah. Diproses lokal di memori.",
+            help="Mendukung format Debit/Kredit maupun Nominal+Tipe. File diproses langsung di perangkat.",
         )
     with up2:
         use_sample = st.checkbox(
-            "Uji dengan CSV sintetis",
+            "Coba pakai CSV contoh",
             value=False,
-            help="Menjalankan alur Dry-Run & Commit langsung dengan file mutasi dummy.",
+            help="Langsung uji pratinjau dan simpan menggunakan file contoh.",
         )
 
     csv_payload: str | bytes | None = (
@@ -416,8 +415,8 @@ with tab_csv:
         steps_html(
             [
                 "Pilih Akun & Unggah CSV",
-                "Dry-Run Preview & Auto-Kategorisasi",
-                "Commit Aman Tanpa Duplikat",
+                "Pratinjau & Kategori Otomatis",
+                "Simpan Tanpa Data Ganda",
             ],
             active_index=active_step,
         ),
@@ -429,10 +428,10 @@ with tab_csv:
         initial_preview = preview_csv_import(csv_payload, service=service, account_id=target_account_id)
 
         if not initial_preview.headers:
-            st.error("File CSV kosong atau tidak memiliki header yang valid.")
+            st.error("File CSV kosong atau tidak punya judul kolom yang valid.")
         else:
-            with st.expander("Sesuaikan Pemetaan Kolom CSV (Otomatis)", expanded=False):
-                col_opts = ["(Tidak Dipetakan)"] + initial_preview.headers
+            with st.expander("Atur Kolom CSV (Opsional)", expanded=False):
+                col_opts = ["(Tidak Dipakai)"] + initial_preview.headers
 
                 def _col_idx(name: str | None) -> int:
                     return col_opts.index(name) if name in col_opts else 0
@@ -440,21 +439,21 @@ with tab_csv:
                 m1, m2, m3 = st.columns(3)
                 with m1:
                     map_date = st.selectbox("Kolom Tanggal", options=col_opts, index=_col_idx(initial_preview.mapping.date_col))
-                    map_desc = st.selectbox("Kolom Deskripsi", options=col_opts, index=_col_idx(initial_preview.mapping.description_col))
+                    map_desc = st.selectbox("Kolom Catatan", options=col_opts, index=_col_idx(initial_preview.mapping.description_col))
                 with m2:
                     map_amount = st.selectbox("Kolom Nominal Tunggal", options=col_opts, index=_col_idx(initial_preview.mapping.amount_col))
                     map_type = st.selectbox("Kolom Tipe DB/CR", options=col_opts, index=_col_idx(initial_preview.mapping.type_col))
                 with m3:
-                    map_debit = st.selectbox("Kolom Debit / Keluar", options=col_opts, index=_col_idx(initial_preview.mapping.debit_col))
-                    map_credit = st.selectbox("Kolom Kredit / Masuk", options=col_opts, index=_col_idx(initial_preview.mapping.credit_col))
+                    map_debit = st.selectbox("Kolom Keluar (Debit)", options=col_opts, index=_col_idx(initial_preview.mapping.debit_col))
+                    map_credit = st.selectbox("Kolom Masuk (Kredit)", options=col_opts, index=_col_idx(initial_preview.mapping.credit_col))
 
                 custom_mapping = CsvColumnMapping(
-                    date_col=None if map_date == "(Tidak Dipetakan)" else map_date,
-                    description_col=None if map_desc == "(Tidak Dipetakan)" else map_desc,
-                    amount_col=None if map_amount == "(Tidak Dipetakan)" else map_amount,
-                    type_col=None if map_type == "(Tidak Dipetakan)" else map_type,
-                    debit_col=None if map_debit == "(Tidak Dipetakan)" else map_debit,
-                    credit_col=None if map_credit == "(Tidak Dipetakan)" else map_credit,
+                    date_col=None if map_date == "(Tidak Dipakai)" else map_date,
+                    description_col=None if map_desc == "(Tidak Dipakai)" else map_desc,
+                    amount_col=None if map_amount == "(Tidak Dipakai)" else map_amount,
+                    type_col=None if map_type == "(Tidak Dipakai)" else map_type,
+                    debit_col=None if map_debit == "(Tidak Dipakai)" else map_debit,
+                    credit_col=None if map_credit == "(Tidak Dipakai)" else map_credit,
                     category_col=initial_preview.mapping.category_col,
                     reward_col=initial_preview.mapping.reward_col,
                 )
@@ -470,8 +469,8 @@ with tab_csv:
                     steps_html(
                         [
                             "Pilih Akun & Unggah CSV",
-                            "Dry-Run Preview & Auto-Kategorisasi",
-                            "Commit Aman Tanpa Duplikat",
+                            "Pratinjau & Kategori Otomatis",
+                            "Simpan Tanpa Data Ganda",
                         ],
                         active_index=2,
                     ),
@@ -482,24 +481,25 @@ with tab_csv:
                 stat_strip_html(
                     [
                         (
-                            "Siap Diimpor",
+                            "Siap Disimpan",
                             str(preview.ready_count),
-                            f"Keluar {format_rupiah(preview.total_ready_expense)} • Masuk {format_rupiah(preview.total_ready_income)}",
+                            f"Keluar {format_rupiah(preview.total_ready_expense)} | Masuk {format_rupiah(preview.total_ready_income)}",
                             "green" if preview.ready_count > 0 else "",
                         ),
-                        ("Duplikat Dilewati", str(preview.duplicate_count), "Cegah via idempotency_hash", "amber" if preview.duplicate_count else ""),
-                        ("Periode Tertutup", str(preview.closed_period_count), "Otomatis ditolak", "red" if preview.closed_period_count else ""),
-                        ("Baris Error", str(preview.error_count), "Format tanggal/nominal invalid", "red" if preview.error_count else ""),
-                    ]
+                        ("Data Ganda Dilewati", str(preview.duplicate_count), "Otomatis dicegah", "amber" if preview.duplicate_count else ""),
+                        ("Bulan Tertutup", str(preview.closed_period_count), "Dilewati demi keamanan", "red" if preview.closed_period_count else ""),
+                        ("Perlu Dicek", str(preview.error_count), "Tanggal/nominal tidak valid", "red" if preview.error_count else ""),
+                    ],
+                    columns=4,
                 ),
                 unsafe_allow_html=True,
             )
 
             status_display = {
-                "ready": "Siap Impor",
-                "duplicate": "Duplikat (Lewati)",
-                "closed_period": "Periode Tertutup",
-                "error": "Error Validasi",
+                "ready": "Siap Simpan",
+                "duplicate": "Ganda (Lewati)",
+                "closed_period": "Bulan Tertutup",
+                "error": "Tidak Valid",
             }
             preview_df = pd.DataFrame(
                 [
@@ -511,13 +511,13 @@ with tab_csv:
                             if r.kind == "income"
                             else "★ Reward"
                             if r.is_reward
-                            else "Core"
+                            else "Budget"
                         ),
                         "Tanggal": r.entry_date.isoformat() if r.entry_date else "-",
                         "Nominal": format_rupiah(r.amount) if r.amount else "-",
                         "Kategori / Sumber": r.income_source if r.kind == "income" else (r.category_name or "-"),
-                        "Deskripsi": r.description,
-                        "Keterangan": r.message,
+                        "Catatan": r.description,
+                        "Info": r.message,
                     }
                     for r in preview.rows
                 ]
@@ -525,17 +525,17 @@ with tab_csv:
             st.dataframe(preview_df, width="stretch", hide_index=True)
 
             if preview.ready_count > 0:
-                if st.button(f"Commit Impor ({preview.ready_count} Baris)", type="primary"):
+                if st.button(f"Simpan Hasil Impor ({preview.ready_count} Baris)", type="primary"):
                     commit_res = commit_csv_import(preview, service=service)
                     queue_toast(
-                        f"Impor selesai: {commit_res.imported_expenses} pengeluaran & "
-                        f"{commit_res.imported_incomes} pemasukan disimpan "
-                        f"({commit_res.skipped_duplicates} duplikat dilewati)."
+                        f"Impor selesai: {commit_res.imported_expenses} pengeluaran dan "
+                        f"{commit_res.imported_incomes} pemasukan tersimpan "
+                        f"({commit_res.skipped_duplicates} ganda dilewati)."
                     )
                     st.rerun()
             else:
                 st.markdown(
-                    note_html("Tidak ada baris baru berstatus Siap Impor (duplikat otomatis dilewati).", "info"),
+                    note_html("Tidak ada baris baru yang siap disimpan. Data yang sudah pernah masuk otomatis dilewati.", "info"),
                     unsafe_allow_html=True,
                 )
 
@@ -547,18 +547,18 @@ with tab_history:
 
     f1, f2, f3 = st.columns([1.2, 1.1, 1.0], vertical_alignment="bottom")
     with f1:
-        filter_cat = st.selectbox("Filter Kategori", options=["Semua Kategori"] + sorted(all_cat_map.keys()))
+        filter_cat = st.selectbox("Kategori", options=["Semua Kategori"] + sorted(all_cat_map.keys()))
     with f2:
-        filter_type = st.selectbox("Jenis Pengeluaran", options=["Semua", "Core Budget", "★ Reward"])
+        filter_type = st.selectbox("Jenis", options=["Semua", "Dari Budget", "★ Reward"])
     with f3:
-        include_deleted = st.checkbox("Tampilkan terhapus (soft-deleted)", value=False)
+        include_deleted = st.checkbox("Tampilkan yang dihapus", value=False)
 
     all_txs = service.list_month_transactions(year, month, include_deleted=include_deleted)
     filtered_txs = [
         tx
         for tx in all_txs
         if (filter_cat == "Semua Kategori" or (tx.category_name or "Tanpa Kategori") == filter_cat)
-        and (filter_type != "Core Budget" or not tx.is_reward)
+        and (filter_type != "Dari Budget" or not tx.is_reward)
         and (filter_type != "★ Reward" or tx.is_reward)
     ]
 
@@ -569,19 +569,20 @@ with tab_history:
     st.markdown(
         stat_strip_html(
             [
-                ("Transaksi Aktif", str(len(active_filtered)), "Sesuai filter", ""),
-                ("Core Budget Expense", format_rupiah(eligible_total), "Masuk budget & KPI", "teal"),
-                ("Reward Expense ★", format_rupiah(reward_total), "Terpisah via is_reward", "amber"),
-                ("Total Cash Outflow", format_rupiah(eligible_total + reward_total), "Core + Reward", ""),
-            ]
+                ("Jumlah Transaksi", str(len(active_filtered)), "Sesuai filter aktif", ""),
+                ("Terpakai dari Budget", format_rupiah(eligible_total), "Masuk hitungan budget", "teal"),
+                ("Pengeluaran Reward ★", format_rupiah(reward_total), "Terpisah dari budget", "amber"),
+                ("Total Pengeluaran", format_rupiah(eligible_total + reward_total), "Budget + Reward", ""),
+            ],
+            columns=4,
         ),
         unsafe_allow_html=True,
     )
 
     if not filtered_txs:
         render_empty_state(
-            "Tidak Ada Transaksi",
-            "Belum ada transaksi yang sesuai filter pada periode ini.",
+            "Belum Ada Transaksi",
+            "Tidak ada catatan transaksi yang cocok dengan filter di bulan ini.",
         )
     else:
         rows = [
@@ -591,28 +592,27 @@ with tab_history:
                 "Kategori": tx.category_name or "Tanpa Kategori",
                 "Akun": tx.account_name or "-",
                 "Nominal": format_rupiah(tx.amount),
-                "Deskripsi": tx.description or "-",
-                "Jenis": "★ Reward" if tx.is_reward else "Core",
-                "Lengkap": "Ya" if tx.is_complete else "Belum",
-                "Status": "Terhapus" if tx.deleted_at else "Aktif",
+                "Catatan": tx.description or "-",
+                "Jenis": "★ Reward" if tx.is_reward else "Budget",
+                "Status": "Dihapus" if tx.deleted_at else "Aktif",
             }
             for tx in reversed(filtered_txs)
         ]
         st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
 
-        st.markdown('<div class="pfa-section-title">Kelola Transaksi (Edit / Soft Delete / Pulihkan)</div>', unsafe_allow_html=True)
+        st.markdown('<div class="pfa-section-title">Ubah atau Hapus Transaksi</div>', unsafe_allow_html=True)
         if period_closed:
             st.markdown(
                 note_html(
-                    f"Periode {format_month_year(year, month)} tertutup — edit, hapus, dan pemulihan dikunci hingga periode dibuka kembali.",
+                    f"Bulan {format_month_year(year, month)} sudah ditutup. Buka lagi di Analitik & Reward untuk mengubah transaksi.",
                     "lock",
                 ),
                 unsafe_allow_html=True,
             )
 
         tx_map = {
-            f"#{tx.id} • {format_indonesian_date(tx.transaction_date)} • {format_rupiah(tx.amount)} • {tx.category_name or 'Tanpa Kategori'} — {tx.description[:36]}"
-            + (" [TERHAPUS]" if tx.deleted_at else ""): tx
+            f"#{tx.id} | {format_indonesian_date(tx.transaction_date)} | {format_rupiah(tx.amount)} | {tx.category_name or 'Tanpa Kategori'} ({tx.description[:32]})"
+            + (" [DIHAPUS]" if tx.deleted_at else ""): tx
             for tx in reversed(filtered_txs)
             if tx.id is not None
         }
@@ -624,10 +624,10 @@ with tab_history:
                 try:
                     assert selected_tx.id is not None
                     service.restore_transaction(selected_tx.id)
-                    queue_toast(f"Transaksi #{selected_tx.id} dipulihkan.")
+                    queue_toast(f"Transaksi #{selected_tx.id} berhasil dipulihkan.")
                     st.rerun()
                 except ValidationError as exc:
-                    st.error(f"Gagal memulihkan transaksi: {exc}")
+                    st.error(f"Gagal memulihkan: {exc}")
         else:
             acc_name_map_all = {a.name: int(a.id) for a in all_accounts if a.id is not None}
             acc_choices_all = ["(Tanpa Akun)"] + list(acc_name_map_all.keys())
@@ -638,7 +638,7 @@ with tab_history:
                 else 0
             )
             with st.form("edit_transaction_form", border=True):
-                e1, e2, e3 = st.columns([1.0, 1.1, 1.2])
+                e1, e2, e3 = st.columns(3)
                 with e1:
                     edit_date = st.date_input("Tanggal", value=selected_tx.transaction_date)
                 with e2:
@@ -648,19 +648,19 @@ with tab_history:
 
                 ec1, ec2 = st.columns([1.1, 1.5])
                 with ec1:
-                    edit_acc = st.selectbox("Akun Sumber Dana", options=acc_choices_all, index=current_acc_idx)
+                    edit_acc = st.selectbox("Sumber Dana", options=acc_choices_all, index=current_acc_idx)
                 with ec2:
                     edit_desc = st.text_input(
-                        "Deskripsi",
+                        "Catatan",
                         value=selected_tx.description,
                         max_chars=VALIDATION_LIMITS.max_description_length,
                     )
 
                 ef1, ef2, ef3 = st.columns([1.2, 1.2, 1.0], vertical_alignment="center")
                 with ef1:
-                    edit_is_reward = st.checkbox("★ Pengeluaran Reward", value=selected_tx.is_reward)
+                    edit_is_reward = st.checkbox("★ Pakai dana Reward", value=selected_tx.is_reward)
                 with ef2:
-                    edit_is_complete = st.checkbox("Transaksi lengkap", value=selected_tx.is_complete)
+                    edit_is_complete = st.checkbox("Catatan lengkap", value=selected_tx.is_complete)
                 with ef3:
                     save_edit = st.form_submit_button("Simpan Perubahan", type="primary", width="stretch")
 
@@ -678,16 +678,16 @@ with tab_history:
                             is_complete=bool(edit_is_complete),
                             account_id=new_acc_id,
                         )
-                        queue_toast(f"Transaksi #{selected_tx.id} diperbarui dan rollover dihitung ulang.")
+                        queue_toast(f"Transaksi #{selected_tx.id} diperbarui.")
                         st.rerun()
                     except ValidationError as exc:
-                        st.error(f"Gagal memperbarui transaksi: {exc}")
+                        st.error(f"Gagal memperbarui: {exc}")
 
-            if st.button(f"Hapus Lembut (Soft Delete) #{selected_tx.id}", type="secondary"):
+            if st.button(f"Hapus Transaksi #{selected_tx.id}", type="secondary", help="Transaksi masih bisa dipulihkan lewat filter 'Tampilkan yang dihapus'."):
                 try:
                     assert selected_tx.id is not None
                     service.soft_delete_transaction(selected_tx.id)
-                    queue_toast(f"Transaksi #{selected_tx.id} dihapus lembut.")
+                    queue_toast(f"Transaksi #{selected_tx.id} dihapus.")
                     st.rerun()
                 except ValidationError as exc:
-                    st.error(f"Gagal menghapus transaksi: {exc}")
+                    st.error(f"Gagal menghapus: {exc}")

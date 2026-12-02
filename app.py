@@ -1,11 +1,9 @@
-"""Entry point aplikasi Streamlit — Personal Auto-Finance (UI/UX Overhaul & Kalender Budget).
+"""Entry point aplikasi Streamlit untuk Catatan Keuangan & Kontrol Budget Harian.
 
 Arsitektur:
-- `app.py` melakukan bootstrap cold-boot (auto-seed saat database kosong),
-  menyuntikkan design system global, merender sidebar ringkas, dan menjalankan
-  navigasi 5 workspace fokus di `pages/`.
-- Seluruh logika akuntansi & bisnis tetap berada di `services/`, `models/`, dan `repositories/`
-  tanpa ketergantungan pada Streamlit.
+- `app.py` menyiapkan database (menghormati mode `clean` atau auto-seed data contoh saat awal),
+  menyuntikkan tema modern, menampilkan sidebar ringkas, dan menjalankan 5 menu utama di `pages/`.
+- Seluruh rumus akuntansi tetap berada di `services/`, `models/`, dan `repositories/`.
 """
 
 from __future__ import annotations
@@ -14,16 +12,14 @@ import streamlit as st
 
 from components.sidebar import ensure_app_bootstrapped, render_shared_sidebar
 from components.styles import inject_global_styles
-from config.settings import APP_NAME
 
 st.set_page_config(
-    page_title=APP_NAME,
+    page_title="Catatan Keuangan & Budget Harian",
     page_icon="💠",
     layout="wide",
     initial_sidebar_state="expanded",
 )
 
-# Cold-boot auto-seed: saat SQLite masih kosong, otomatis inisialisasi & seed di balik layar
 ensure_app_bootstrapped()
 inject_global_styles()
 render_shared_sidebar()
@@ -38,7 +34,7 @@ navigation = st.navigation(
         ),
         st.Page(
             "pages/transactions_hub.py",
-            title="Transaksi & Auto-Input",
+            title="Transaksi",
             icon=":material/receipt_long:",
         ),
         st.Page(

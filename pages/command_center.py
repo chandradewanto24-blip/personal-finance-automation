@@ -1,17 +1,21 @@
-"""Halaman 1 — Ringkasan & Kalender (Command Center).
+"""Halaman 1: Ringkasan & Kalender.
 
-Alur visual yang tenang dan langsung dapat ditindaklanjuti:
-1. Inline Quick-Input 1 baris di paling atas (`makan siang 35rb bca`).
-2. Hero card *Sisa Jatah Hari Ini* + ringkasan cepat kesehatan budget bulan.
-3. Kalender Budget Bulanan Interaktif (Sen–Min) lengkap dengan drill-down per tanggal.
-4. Strip ringkasan arus kas & kekayaan bersih ledger.
+Tata letak 2 kolom bergaya aplikasi bank digital modern:
+- Kolom kiri (sekitar 65%): Catat Cepat 1 baris, kartu utama Sisa Jatah Hari Ini,
+  Kalender Budget Bulanan, dan ringkasan arus kas bulan ini.
+- Kolom kanan (sekitar 35%): Panel Detail Tanggal yang otomatis terbuka di tanggal hari ini,
+  berisi pemilih tanggal ringkas, ringkasan hari itu, daftar transaksi, dan form tambah cepat.
+- Saat database masih kosong (mode Mulai dari 0), tampil panduan 3 langkah sederhana di atas.
 """
 
 from __future__ import annotations
 
 import streamlit as st
 
-from components.budget_calendar import render_interactive_budget_calendar
+from components.budget_calendar import (
+    render_budget_calendar_panel,
+    render_date_detail_panel,
+)
 from components.quick_input import (
     KIND_LABELS,
     QUICK_INPUT_SAMPLES,
@@ -20,27 +24,37 @@ from components.quick_input import (
     quick_save_callback,
     set_text_callback,
 )
-from components.sidebar import get_active_context
+from components.sidebar import PERIOD_SELECT_KEY, get_active_context
+from config.settings import get_database_backend, get_database_path
+from database.bootstrap import load_demo_sandbox
 from utils.formatting import (
     format_indonesian_date,
     format_month_year,
-    format_pacing_index,
     format_rupiah,
     format_signed_rupiah,
 )
-from utils.ui_theme import appbar_html, badge_html, hero_card_html, note_html, stat_strip_html
+from utils.period_selection import resolve_default_active_period
+from utils.ui_theme import (
+    appbar_html,
+    badge_html,
+    hero_card_html,
+    note_html,
+    onboarding_step_html,
+    stat_strip_html,
+)
 
 QUICK_TEXT_KEY = "cc_quick_text"
 QUICK_ERROR_KEY = "cc_quick_error"
 
 flush_toast()
 service, year, month, ref_date = get_active_context()
+periods = service.list_budget_periods()
+categories = service.list_categories(active_only=True)
+accounts = service.list_accounts(active_only=True)
 snapshot = service.get_dashboard_snapshot(year, month, as_of_date=ref_date)
 ms = snapshot.monthly_summary
 focus = snapshot.focus_day
 rw = snapshot.reward_evaluation
-categories = service.list_categories(active_only=True)
-accounts = service.list_accounts(active_only=True)
 
 period_status_text = {
     "past": "Bulan Selesai",
@@ -54,109 +68,177 @@ header_pills = [
         "Periode Tertutup" if snapshot.budget_period.period_closed else "Periode Terbuka",
         "neutral" if snapshot.budget_period.period_closed else "green",
         title=(
-            "Periode sudah dikonfirmasi; mutasi transaksi dikunci."
+            "Periode sudah dikonfirmasi sehingga catatan bulan ini dikunci."
             if snapshot.budget_period.period_closed
-            else "Periode terbuka untuk pencatatan transaksi."
+            else "Bulan ini terbuka untuk mencatat transaksi."
         ),
     ),
     badge_html(f"{ms.active_transaction_count} transaksi", "neutral", icon=False),
 ]
 st.markdown(
     appbar_html(
-        f"Ringkasan & Kalender — {format_month_year(year, month)}",
-        f"Acuan: {format_indonesian_date(ref_date, include_weekday=True)}",
+        f"Ringkasan & Kalender ({format_month_year(year, month)})",
+        f"Hari ini: {format_indonesian_date(ref_date, include_weekday=True)}",
         pills=header_pills,
     ),
     unsafe_allow_html=True,
 )
 
 # ------------------------------------------------------------------
-# 1. Inline Quick-Input 1 baris
+# Panduan Awal 3 Langkah saat data masih kosong (Mulai dari 0)
 # ------------------------------------------------------------------
-in_col, btn_col = st.columns([5.2, 1.0], vertical_alignment="bottom")
-with in_col:
-    raw_quick = st.text_input(
-        "Quick-Input Transaksi",
-        key=QUICK_TEXT_KEY,
-        placeholder='Ketik cepat: "makan siang 35rb bca" • "kopi 45k reward gopay" • "tf bca ke gopay 200rb admin 2500"',
-        label_visibility="collapsed",
-        help="Parser otomatis mengenali nominal (rb/k/jt), kategori, akun, reward, pemasukan, dan transfer.",
-    )
-with btn_col:
-    st.button(
-        "Simpan",
-        key="cc_quick_save",
-        type="primary",
-        width="stretch",
-        on_click=quick_save_callback,
-        args=(QUICK_TEXT_KEY, QUICK_ERROR_KEY, ref_date),
-        disabled=not str(raw_quick).strip(),
-    )
+has_accounts = len(accounts) > 0
+has_periods = len(periods) > 0
+has_categories = len(categories) > 0
+is_clean_onboarding = (not has_accounts) or (not has_periods)
 
-if str(raw_quick).strip():
-    parsed = parse_with_service(raw_quick, ref_date)
-    kind_label = KIND_LABELS.get(parsed.kind, parsed.kind)
-    if parsed.kind == "expense" and parsed.is_reward:
-        kind_label = "Pengeluaran ★ Reward"
-    if parsed.kind == "transfer":
-        target = f"{parsed.from_account_name or '?'} → {parsed.to_account_name or '?'}"
-    elif parsed.kind == "income":
-        target = f"{parsed.income_source or '-'} → {parsed.account_name or 'akun?'}"
+if is_clean_onboarding and ms.active_transaction_count == 0:
+    st.markdown(
+        '<div class="pfa-onboard">'
+        '<div class="pfa-onboard-title">Selamat datang! Yuk mulai atur keuangan dari 0</div>'
+        '<p class="pfa-onboard-sub">Ikuti 3 langkah singkat berikut supaya saldo akun dan target budget bulanan langsung siap dipakai.</p>'
+        "</div>",
+        unsafe_allow_html=True,
+    )
+    ob1, ob2, ob3 = st.columns(3, gap="medium")
+    with ob1:
+        st.markdown(
+            onboarding_step_html(
+                1,
+                "Tambah Akun & Saldo Awal",
+                "Masukkan rekening bank, dompet digital, atau uang tunai yang kamu pakai sehari-hari.",
+                done=has_accounts,
+            ),
+            unsafe_allow_html=True,
+        )
+        if st.button("Buka Dompet & Saldo", key="ob_go_wallets", type="primary" if not has_accounts else "secondary", width="stretch"):
+            st.switch_page("pages/wallets_ledger.py")
+    with ob2:
+        st.markdown(
+            onboarding_step_html(
+                2,
+                "Atur Target Budget Bulanan",
+                "Tentukan batas belanja bulanan dan jatah harian sesuai kebutuhanmu.",
+                done=has_periods,
+            ),
+            unsafe_allow_html=True,
+        )
+        if st.button("Atur Target Budget", key="ob_go_budget", type="primary" if (has_accounts and not has_periods) else "secondary", width="stretch"):
+            st.switch_page("pages/settings_hub.py")
+    with ob3:
+        st.markdown(
+            onboarding_step_html(
+                3,
+                "Sesuaikan Kategori",
+                f"Saat ini tersedia {len(categories)} kategori bawaan. Kamu bisa ubah, tambah, atau hapus kapan saja.",
+                done=has_accounts and has_periods and has_categories,
+            ),
+            unsafe_allow_html=True,
+        )
+        if st.button("Kelola Kategori", key="ob_go_cat", type="secondary", width="stretch"):
+            st.switch_page("pages/settings_hub.py")
+
+    if get_database_backend() == "sqlite":
+        _, demo_col = st.columns([3.2, 1.0])
+        with demo_col:
+            if st.button("Atau Isi Data Contoh", key="ob_load_demo", type="tertiary", width="stretch"):
+                load_demo_sandbox(get_database_path(), reference_date=ref_date)
+                new_periods = service.list_budget_periods()
+                ny, nm = resolve_default_active_period(new_periods, ref_date)
+                st.session_state["active_year"] = ny
+                st.session_state["active_month"] = nm
+                st.session_state[PERIOD_SELECT_KEY] = (ny, nm)
+                st.session_state["pfa_toast"] = "Data contoh berhasil dimuat."
+                st.rerun()
+
+    st.divider()
+
+# ------------------------------------------------------------------
+# Tata Letak 2 Kolom: Kiri ~65% (Catat Cepat + Hero + Kalender) | Kanan ~35% (Detail Tanggal)
+# ------------------------------------------------------------------
+left_col, right_col = st.columns([1.85, 1.0], gap="large")
+
+with left_col:
+    # 1. Catat Cepat 1 baris
+    in_col, btn_col = st.columns([4.6, 1.1], vertical_alignment="bottom")
+    with in_col:
+        raw_quick = st.text_input(
+            "Catat Cepat",
+            key=QUICK_TEXT_KEY,
+            placeholder='Ketik cepat: "makan siang 35rb bca" atau "kopi 45k reward gopay"',
+            label_visibility="collapsed",
+            help="Tulis nominal (rb/k/jt), catatan, dan nama akun dalam 1 baris.",
+        )
+    with btn_col:
+        st.button(
+            "Simpan",
+            key="cc_quick_save",
+            type="primary",
+            width="stretch",
+            on_click=quick_save_callback,
+            args=(QUICK_TEXT_KEY, QUICK_ERROR_KEY, ref_date),
+            disabled=not str(raw_quick).strip(),
+        )
+
+    if str(raw_quick).strip():
+        parsed = parse_with_service(raw_quick, ref_date)
+        kind_label = KIND_LABELS.get(parsed.kind, parsed.kind)
+        if parsed.kind == "expense" and parsed.is_reward:
+            kind_label = "Pengeluaran Reward"
+        if parsed.kind == "transfer":
+            target = f"{parsed.from_account_name or '?'} -> {parsed.to_account_name or '?'}"
+        elif parsed.kind == "income":
+            target = f"{parsed.income_source or '-'} -> {parsed.account_name or 'Pilih akun'}"
+        else:
+            target = f"{parsed.category_name or 'Pilih kategori'} | {parsed.account_name or 'Tanpa akun'}"
+
+        preview_pills = [
+            badge_html(kind_label, "teal", icon=False),
+            badge_html(format_rupiah(parsed.amount) if parsed.amount else "Nominal?", "neutral", icon=False),
+            badge_html(target, "neutral", icon=False),
+            badge_html(
+                "Siap disimpan" if parsed.is_ready else "Lengkapi di Transaksi",
+                "green" if parsed.is_ready else "yellow",
+            ),
+        ]
+        if parsed.kind == "transfer" and parsed.fee_amount:
+            preview_pills.insert(2, badge_html(f"Admin {format_rupiah(parsed.fee_amount)}", "amber", icon=False))
+        st.markdown(f'<div class="pfa-cal-pills">{" ".join(preview_pills)}</div>', unsafe_allow_html=True)
+        for warn in parsed.warnings[:2]:
+            st.markdown(note_html(warn, "warn"), unsafe_allow_html=True)
     else:
-        target = f"{parsed.category_name or 'kategori?'} • {parsed.account_name or 'tanpa akun'}"
+        sample_cols = st.columns(len(QUICK_INPUT_SAMPLES))
+        for col, (chip_label, sample_text) in zip(sample_cols, QUICK_INPUT_SAMPLES):
+            with col:
+                st.button(
+                    chip_label,
+                    key=f"cc_sample_{chip_label}",
+                    type="tertiary",
+                    on_click=set_text_callback,
+                    args=(QUICK_TEXT_KEY, sample_text),
+                    help=f"Isi contoh: {sample_text}",
+                )
 
-    preview_pills = [
-        badge_html(kind_label, "teal", icon=False),
-        badge_html(format_rupiah(parsed.amount) if parsed.amount else "Nominal?", "neutral", icon=False),
-        badge_html(target, "neutral", icon=False),
-        badge_html(format_indonesian_date(parsed.entry_date), "neutral", icon=False),
-        badge_html(
-            "Siap disimpan" if parsed.is_ready else "Lengkapi di Transaksi",
-            "green" if parsed.is_ready else "yellow",
-        ),
-    ]
-    if parsed.kind == "transfer" and parsed.fee_amount:
-        preview_pills.insert(2, badge_html(f"Admin {format_rupiah(parsed.fee_amount)}", "amber", icon=False))
-    st.markdown(f'<div class="pfa-cal-pills">{" ".join(preview_pills)}</div>', unsafe_allow_html=True)
-    for warn in parsed.warnings[:2]:
-        st.markdown(note_html(warn, "warn"), unsafe_allow_html=True)
-else:
-    sample_cols = st.columns(len(QUICK_INPUT_SAMPLES))
-    for col, (chip_label, sample_text) in zip(sample_cols, QUICK_INPUT_SAMPLES):
-        with col:
-            st.button(
-                chip_label,
-                key=f"cc_sample_{chip_label}",
-                type="tertiary",
-                on_click=set_text_callback,
-                args=(QUICK_TEXT_KEY, sample_text),
-                help=f"Isi contoh cepat: {sample_text}",
-            )
+    quick_error = st.session_state.pop(QUICK_ERROR_KEY, None)
+    if quick_error:
+        st.markdown(note_html(f"Belum tersimpan: {quick_error}", "lock"), unsafe_allow_html=True)
 
-quick_error = st.session_state.pop(QUICK_ERROR_KEY, None)
-if quick_error:
-    st.markdown(note_html(f"Belum tersimpan: {quick_error}", "lock"), unsafe_allow_html=True)
-
-# ------------------------------------------------------------------
-# 2. Hero Card Sisa Jatah Hari Ini + Kesehatan Budget Bulan
-# ------------------------------------------------------------------
-hero_col, side_col = st.columns([1.55, 1.0], gap="medium")
-with hero_col:
+    # 2. Hero Card Sisa Jatah Hari Ini
     if focus is not None:
         remaining_today = focus.effective_available_today - focus.actual_today
         is_today = focus.target_date == ref_date
         hero_label = (
             "Sisa Jatah Hari Ini"
             if is_today
-            else f"Sisa Jatah — {format_indonesian_date(focus.target_date)}"
+            else f"Sisa Jatah ({format_indonesian_date(focus.target_date)})"
         )
         guardrail_active = focus.is_monthly_cap_applied or focus.rollover_guardrail_applied
         badges = badge_html(focus.status_label, focus.status_tone)
         if guardrail_active:
             badges += " " + badge_html(
-                "Guardrail Aktif",
+                "Batas Aman Aktif",
                 "yellow",
-                title=focus.guardrail_message or "Kapasitas harian dibatasi guardrail bulanan/rollover.",
+                title=focus.guardrail_message or "Jatah harian dibatasi agar sisa bulan tetap aman.",
             )
         st.markdown(
             hero_card_html(
@@ -167,16 +249,15 @@ with hero_col:
                     else f"-{format_rupiah(abs(remaining_today))}"
                 ),
                 subtitle=(
-                    f"Jatah efektif {format_rupiah(focus.effective_available_today)} − terpakai "
-                    f"{format_rupiah(focus.actual_today)} • "
-                    f"{format_indonesian_date(focus.target_date, include_weekday=True)}"
+                    f"Jatah {format_rupiah(focus.effective_available_today)} dikurangi terpakai "
+                    f"{format_rupiah(focus.actual_today)} | Sisa budget bulan ini {format_rupiah(ms.remaining_budget)}"
                 ),
                 badge=f"<span>{badges}</span>",
                 breakdown=[
                     ("Budget Dasar", format_rupiah(focus.daily_base_budget)),
-                    ("Rollover Dilepas", format_signed_rupiah(focus.usable_opening_rollover)),
-                    ("Jatah Efektif", format_rupiah(focus.effective_available_today)),
-                    ("Terpakai (Core)", format_rupiah(focus.actual_today)),
+                    ("Tambahan Kemarin", format_signed_rupiah(focus.usable_opening_rollover)),
+                    ("Jatah Hari Ini", format_rupiah(focus.effective_available_today)),
+                    ("Terpakai", format_rupiah(focus.actual_today)),
                 ],
                 negative=remaining_today < 0,
             ),
@@ -186,97 +267,62 @@ with hero_col:
             st.caption(f"▲ {focus.guardrail_message}")
     else:
         st.markdown(
-            note_html("Belum ada hari berjalan pada periode ini.", "info"),
+            note_html("Belum ada hari berjalan pada bulan yang dipilih.", "info"),
             unsafe_allow_html=True,
         )
 
-with side_col:
+    # Slot kalender (diisi setelah kolom kanan memilih tanggal agar highlight langsung sinkron)
+    calendar_slot = st.container()
+
+    # 4. Ringkasan Bulanan (2 baris x 3 kartu lega, tidak pernah terpotong)
+    st.markdown('<div class="pfa-section-title">Ringkasan Bulan Ini</div>', unsafe_allow_html=True)
+    ledger = snapshot.ledger_summary
     req_limit = (
         format_rupiah(ms.required_daily_spending_limit)
         if ms.required_daily_spending_limit is not None
-        else "—"
-    )
-    reward_value = format_rupiah(rw.reward_allowance) if rw.is_unlocked else "Terkunci"
-    pacing_tone = (
-        "green"
-        if ms.pacing_status_tone == "green"
-        else "red"
-        if ms.pacing_status_tone == "red"
-        else "amber"
+        else "Bulan selesai"
     )
     st.markdown(
         stat_strip_html(
             [
+                ("Terpakai dari Budget", format_rupiah(ms.core_budget_expense), f"Dari target {format_rupiah(ms.monthly_budget)}", "teal"),
+                ("Pengeluaran Reward ★", format_rupiah(ms.reward_expense), "Terpisah dari jatah harian", "amber"),
+                ("Total Pengeluaran", format_rupiah(ms.total_cash_outflow), "Budget + Reward", ""),
+                ("Total Pemasukan", format_rupiah(ms.total_cash_inflow), f"{len(snapshot.incomes)} catatan masuk", "green"),
                 (
-                    "Sisa Budget Bulan",
-                    format_rupiah(ms.remaining_budget),
-                    f"dari {format_rupiah(ms.monthly_budget)}",
-                    "red" if ms.remaining_budget < 0 else "teal",
+                    "Sisa Kas Bersih",
+                    format_signed_rupiah(ms.net_cash_flow),
+                    f"Batas aman: {req_limit}",
+                    "green" if ms.net_cash_flow > 0 else "red" if ms.net_cash_flow < 0 else "",
                 ),
                 (
-                    "Batas Aman / Hari",
-                    req_limit,
-                    f"{ms.remaining_days} hari tersisa" if ms.remaining_days > 0 else "Periode berakhir",
-                    "",
+                    "Total Saldo Semua Akun",
+                    format_rupiah(ledger.total_net_worth) if ledger else format_rupiah(0),
+                    f"{ledger.active_account_count} akun aktif" if ledger else "Belum ada akun",
+                    "teal",
                 ),
-                (
-                    "Pacing Index",
-                    format_pacing_index(ms.pacing_index, empty_label="—"),
-                    ms.pacing_status_label,
-                    pacing_tone,
-                ),
-                (
-                    "Reward Bulan Ini",
-                    reward_value,
-                    rw.status_label,
-                    "amber" if rw.is_unlocked else "",
-                ),
-            ]
+            ],
+            columns=3,
         ),
         unsafe_allow_html=True,
     )
-    st.caption(
-        "Rollover positif menunjukkan kapasitas tersisa dari hari sebelumnya, bukan target untuk dihabiskan."
+
+with right_col:
+    selected_date = render_date_detail_panel(
+        snapshot,
+        service,
+        year=year,
+        month=month,
+        reference_date=ref_date,
+        categories=categories,
+        accounts=accounts,
     )
 
-# ------------------------------------------------------------------
-# 3. Kalender Budget Bulanan Interaktif + Drill-Down Tanggal
-# ------------------------------------------------------------------
-render_interactive_budget_calendar(
-    snapshot,
-    service,
-    year=year,
-    month=month,
-    reference_date=ref_date,
-    categories=categories,
-    accounts=accounts,
-)
-
-# ------------------------------------------------------------------
-# 4. Ringkasan Arus Kas & Saldo Bulan Ini
-# ------------------------------------------------------------------
-st.markdown('<div class="pfa-section-title">Ringkasan Arus Kas &amp; Saldo</div>', unsafe_allow_html=True)
-ledger = snapshot.ledger_summary
-st.markdown(
-    stat_strip_html(
-        [
-            ("Core Budget Expense", format_rupiah(ms.core_budget_expense), "Dinilai vs target budget", "teal"),
-            ("Reward Expense ★", format_rupiah(ms.reward_expense), "Terpisah dari core budget", "amber"),
-            ("Total Cash Outflow", format_rupiah(ms.total_cash_outflow), "Core + Reward (tanpa double count)", ""),
-            ("Cash Inflow", format_rupiah(ms.total_cash_inflow), f"{len(snapshot.incomes)} pemasukan", "green"),
-            (
-                "Net Cash Flow",
-                format_signed_rupiah(ms.net_cash_flow),
-                "Cash Inflow − Cash Outflow",
-                "green" if ms.net_cash_flow > 0 else "red" if ms.net_cash_flow < 0 else "",
-            ),
-            (
-                "Net Worth (Ledger)",
-                format_rupiah(ledger.total_net_worth) if ledger else format_rupiah(0),
-                f"{ledger.active_account_count} akun aktif" if ledger else "Belum ada akun",
-                "teal",
-            ),
-        ]
-    ),
-    unsafe_allow_html=True,
-)
+with calendar_slot:
+    render_budget_calendar_panel(
+        snapshot,
+        year=year,
+        month=month,
+        reference_date=ref_date,
+        selected_date=selected_date,
+    )
