@@ -149,8 +149,11 @@ def validate_budget_period_input(
     reward_percentage: Any = 10,
     next_month_buffer_percentage: Any = 10,
     maximum_reward: Any = 100_000,
-) -> dict[str, int]:
-    """Memvalidasi seluruh field konfigurasi periode budget bulanan."""
+    rollover_release_percentage: Any = 100,
+    max_daily_rollover_cap: Any = None,
+    protected_savings_buffer: Any = 0,
+) -> dict[str, int | None]:
+    """Memvalidasi seluruh field konfigurasi periode budget bulanan (Phase 1 & Phase 2)."""
     if isinstance(year, bool) or not isinstance(year, int):
         raise ValidationError("Tahun periode wajib berupa bilangan bulat.")
     if year < VALIDATION_LIMITS.min_year or year > VALIDATION_LIMITS.max_year:
@@ -177,6 +180,34 @@ def validate_budget_period_input(
         maximum_reward, "Maksimum reward bulanan", allow_zero=True
     )
 
+    if (
+        isinstance(rollover_release_percentage, bool)
+        or not isinstance(rollover_release_percentage, int)
+        or rollover_release_percentage < 0
+        or rollover_release_percentage > 100
+    ):
+        raise ValidationError(
+            "Persentase pelepasan rollover (rollover_release_percentage) wajib bilangan bulat 0 hingga 100."
+        )
+
+    clean_rollover_cap: int | None
+    if max_daily_rollover_cap is None or max_daily_rollover_cap == 0:
+        clean_rollover_cap = None
+    else:
+        clean_rollover_cap = validate_rupiah_amount(
+            max_daily_rollover_cap, "Maksimum rollover harian", allow_zero=True
+        )
+        if clean_rollover_cap == 0:
+            clean_rollover_cap = None
+
+    clean_protected_buffer = validate_rupiah_amount(
+        protected_savings_buffer, "Protected savings buffer", allow_zero=True
+    )
+    if clean_protected_buffer > clean_monthly:
+        raise ValidationError(
+            "Protected savings buffer tidak boleh melebihi monthly budget."
+        )
+
     return {
         "year": year,
         "month": month,
@@ -186,6 +217,9 @@ def validate_budget_period_input(
         "reward_percentage": clean_reward_pct,
         "next_month_buffer_percentage": clean_buffer_pct,
         "maximum_reward": clean_max_reward,
+        "rollover_release_percentage": rollover_release_percentage,
+        "max_daily_rollover_cap": clean_rollover_cap,
+        "protected_savings_buffer": clean_protected_buffer,
     }
 
 

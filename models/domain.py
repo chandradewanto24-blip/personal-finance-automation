@@ -25,6 +25,10 @@ class BudgetPeriod:
     maximum_reward: int = 100_000
     period_closed: bool = False
     closed_at: datetime | None = None
+    rollover_release_percentage: int = 100
+    max_daily_rollover_cap: int | None = None
+    protected_savings_buffer: int = 0
+    reward_disbursed_at: datetime | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
 
@@ -57,6 +61,9 @@ class Transaction:
     updated_at: datetime | None = None
     deleted_at: datetime | None = None
     category_name: str | None = None
+    account_id: int | None = None
+    account_name: str | None = None
+    idempotency_hash: str | None = None
 
 
 @dataclass
@@ -89,6 +96,8 @@ class DailyBudgetSummary:
     status_label: str
     status_tone: str  # "green" | "yellow" | "red" | "neutral"
     total_cash_outflow_today: int = 0
+    usable_opening_rollover: int = 0
+    rollover_guardrail_applied: bool = False
 
 
 @dataclass(frozen=True)

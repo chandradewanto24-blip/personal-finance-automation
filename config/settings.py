@@ -12,9 +12,9 @@ from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
 
-APP_NAME = "Kontrol Budget Harian — Personal Finance Automation"
-APP_VERSION = "0.1.0-phase1"
-APP_ENV_LABEL = "Phase 1 — Mode Dummy Data (SQLite Lokal)"
+APP_NAME = "Personal Auto-Finance — Kontrol Budget & Ledger"
+APP_VERSION = "0.2.0-phase2"
+APP_ENV_LABEL = "Phase 2 — Personal Auto-Finance (SQLite Dummy Lokal)"
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DATA_DIR = PROJECT_ROOT / "data"
@@ -22,12 +22,28 @@ DEFAULT_DB_FILENAME = "phase1_dummy_finance.db"
 DEFAULT_DB_PATH = DEFAULT_DATA_DIR / DEFAULT_DB_FILENAME
 
 # Prefix/kata kunci nama file database yang diizinkan untuk operasi reset dummy.
-SAFE_DUMMY_DB_MARKERS = ("dummy", "test", "demo", "sandbox", "phase1")
+SAFE_DUMMY_DB_MARKERS = ("dummy", "test", "demo", "sandbox", "phase1", "phase2")
+
+ALLOWED_ACCOUNT_TYPES: tuple[str, ...] = (
+    "bank",
+    "ewallet",
+    "cash",
+    "savings",
+    "reward_wallet",
+)
+
+ACCOUNT_TYPE_LABELS: dict[str, str] = {
+    "bank": "Rekening Bank",
+    "ewallet": "E-Wallet",
+    "cash": "Kas / Tunai",
+    "savings": "Tabungan",
+    "reward_wallet": "Dompet Reward",
+}
 
 
 @dataclass(frozen=True)
 class DefaultBudgetConfig:
-    """Nilai default pengaturan budget bulanan dan harian (integer rupiah)."""
+    """Nilai default pengaturan budget bulanan, harian, dan rollover guardrails (integer rupiah)."""
 
     monthly_budget: int = 3_000_000
     default_daily_budget: int = 100_000
@@ -35,6 +51,9 @@ class DefaultBudgetConfig:
     reward_percentage: int = 10
     next_month_buffer_percentage: int = 10
     maximum_reward: int = 100_000
+    rollover_release_percentage: int = 100
+    max_daily_rollover_cap: int = 0  # 0 atau None = tanpa batas
+    protected_savings_buffer: int = 0
 
 
 @dataclass(frozen=True)
@@ -88,6 +107,7 @@ class ValidationLimits:
     max_amount_rupiah: int = 1_000_000_000_000  # Rp1 triliun sebagai batas kewajaran
     max_description_length: int = 200
     max_category_name_length: int = 60
+    max_account_name_length: int = 60
     allowed_transaction_types: tuple[str, ...] = ("expense",)
 
 
@@ -97,7 +117,7 @@ ADHERENCE_THRESHOLDS = AdherenceThresholds()
 REWARD_POLICY = RewardPolicyConfig()
 VALIDATION_LIMITS = ValidationLimits()
 
-# Kategori pengeluaran awal untuk Phase 1 (seluruhnya generik dan aman).
+# Kategori pengeluaran awal (seluruhnya generik dan aman).
 DEFAULT_CATEGORIES: tuple[tuple[str, str], ...] = (
     ("Makanan & Minuman", "expense"),
     ("Transportasi", "expense"),
@@ -108,6 +128,16 @@ DEFAULT_CATEGORIES: tuple[tuple[str, str], ...] = (
     ("Pendidikan & Pengembangan", "expense"),
     ("Reward Pribadi", "expense"),
     ("Lainnya", "expense"),
+)
+
+# Sumber pemasukan standar untuk pencatatan income Phase 2.
+DEFAULT_INCOME_SOURCES: tuple[str, ...] = (
+    "Gaji Bulanan",
+    "Bonus & Tunjangan",
+    "Freelance & Proyek",
+    "Investasi & Dividen",
+    "Pengembalian / Cashback",
+    "Lainnya",
 )
 
 # Nilai awal tabel application_settings (satu sumber konfigurasi persisten).
@@ -125,22 +155,37 @@ DEFAULT_SETTINGS_RECORDS: tuple[tuple[str, str, str], ...] = (
     (
         "default_savings_percentage",
         str(DEFAULT_BUDGET_CONFIG.savings_percentage),
-        "Persentase default alokasi tabungan dari verified savings.",
+        "Persentase default alokasi tabungan dari penghematan terkonfirmasi.",
     ),
     (
         "default_reward_percentage",
         str(DEFAULT_BUDGET_CONFIG.reward_percentage),
-        "Persentase default alokasi reward dari verified savings.",
+        "Persentase default alokasi reward dari penghematan terkonfirmasi.",
     ),
     (
         "default_next_month_buffer_percentage",
         str(DEFAULT_BUDGET_CONFIG.next_month_buffer_percentage),
-        "Persentase default buffer bulan berikutnya dari verified savings.",
+        "Persentase default buffer bulan berikutnya dari penghematan terkonfirmasi.",
     ),
     (
         "default_maximum_reward",
         str(DEFAULT_BUDGET_CONFIG.maximum_reward),
         "Batas maksimum reward allowance bulanan (rupiah integer).",
+    ),
+    (
+        "default_rollover_release_percentage",
+        str(DEFAULT_BUDGET_CONFIG.rollover_release_percentage),
+        "Persentase default rollover positif yang dilepas ke kapasitas harian (0-100%, default 100%).",
+    ),
+    (
+        "default_max_daily_rollover_cap",
+        str(DEFAULT_BUDGET_CONFIG.max_daily_rollover_cap),
+        "Batas maksimum rollover positif per hari (rupiah integer; 0 berarti tanpa batas).",
+    ),
+    (
+        "default_protected_savings_buffer",
+        str(DEFAULT_BUDGET_CONFIG.protected_savings_buffer),
+        "Nominal penghematan yang dikunci dari kapasitas belanja harian (rupiah integer, default 0).",
     ),
     (
         "pacing_ahead_max",
@@ -178,6 +223,20 @@ DEFAULT_SETTINGS_RECORDS: tuple[tuple[str, str, str], ...] = (
         "Minimal Daily Adherence (%) agar reward bulanan dapat dibuka.",
     ),
 )
+
+
+def get_database_url() -> str | None:
+    """Mengembalikan `DATABASE_URL` (PostgreSQL / Supabase) jika diatur di environment."""
+    raw = os.environ.get("DATABASE_URL", "").strip()
+    return raw or None
+
+
+def get_database_backend() -> str:
+    """Menentukan backend database aktif: 'postgres' jika DATABASE_URL valid, selain itu 'sqlite'."""
+    url = get_database_url()
+    if url and url.lower().startswith(("postgres://", "postgresql://")):
+        return "postgres"
+    return "sqlite"
 
 
 def get_database_path(explicit_path: str | Path | None = None) -> Path:

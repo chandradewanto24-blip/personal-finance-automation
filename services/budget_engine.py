@@ -166,6 +166,11 @@ def calculate_daily_summaries(
     opening_rollover = 0
     cumulative_eligible_before_today = 0
 
+    release_pct = int(getattr(period, "rollover_release_percentage", 100))
+    raw_cap = getattr(period, "max_daily_rollover_cap", None)
+    daily_rollover_cap = int(raw_cap) if raw_cap is not None and int(raw_cap) > 0 else None
+    protected_buffer = max(0, int(getattr(period, "protected_savings_buffer", 0)))
+
     for day_date in get_month_dates(period.year, period.month):
         is_elapsed = period_status == "past" or (
             period_status == "current" and day_date <= as_of_date
@@ -175,28 +180,69 @@ def calculate_daily_summaries(
         available_before_cap = daily_base + opening_rollover
         monthly_remaining_before = int(period.monthly_budget) - cumulative_eligible_before_today
 
-        # Guardrail: available budget tidak boleh memberi kesan pengguna bisa belanja
-        # melebihi sisa budget bulanan.
-        monthly_cap_ceiling = max(0, monthly_remaining_before)
-        effective_available = min(available_before_cap, monthly_cap_ceiling)
-        is_monthly_cap_applied = available_before_cap > monthly_remaining_before
+        # Phase 2 Rollover Guardrails (hanya membatasi rollover POSITIF; defisit selalu penuh!)
+        guardrail_notes: list[str] = []
+        if opening_rollover > 0:
+            after_protected = max(0, opening_rollover - protected_buffer)
+            released_rollover = (after_protected * release_pct) // 100
+            if daily_rollover_cap is not None:
+                usable_opening = min(released_rollover, daily_rollover_cap)
+            else:
+                usable_opening = released_rollover
 
-        guardrail_message: str | None = None
+            if usable_opening < opening_rollover:
+                parts: list[str] = []
+                if protected_buffer > 0:
+                    parts.append(f"protected savings buffer {format_rupiah(protected_buffer)}")
+                if release_pct < 100:
+                    parts.append(f"release {release_pct}%")
+                if daily_rollover_cap is not None and released_rollover > daily_rollover_cap:
+                    parts.append(f"cap harian {format_rupiah(daily_rollover_cap)}")
+                guardrail_notes.append(
+                    f"Kontrol Rollover Aktif ({', '.join(parts)}): rollover positif "
+                    f"{format_rupiah(opening_rollover)} dilepas menjadi {format_rupiah(usable_opening)}."
+                )
+        else:
+            usable_opening = opening_rollover
+
+        usable_available_before_monthly = daily_base + usable_opening
+        rollover_guardrail_applied = usable_opening < opening_rollover
+
+        # Guardrail bulanan + protected savings buffer:
+        # effective_available_today tidak pernah melebihi max(0, monthly_remaining_before - protected_buffer)
+        # dan otomatis selalu <= max(0, monthly_remaining_before).
+        spendable_monthly_remaining = monthly_remaining_before - protected_buffer
+        monthly_cap_ceiling = max(0, spendable_monthly_remaining)
+        effective_available = min(usable_available_before_monthly, monthly_cap_ceiling)
+        is_monthly_cap_applied = usable_available_before_monthly > spendable_monthly_remaining
+        if protected_buffer > 0 and usable_available_before_monthly > monthly_cap_ceiling:
+            rollover_guardrail_applied = True
+
         if is_monthly_cap_applied:
             if monthly_remaining_before <= 0:
-                guardrail_message = (
+                guardrail_notes.append(
                     f"Guardrail Batas Bulanan Aktif: Budget bulanan telah terlampaui sebesar "
                     f"{format_rupiah(abs(monthly_remaining_before))}. Available budget hari ini "
                     f"dibatasi menjadi {format_rupiah(effective_available)} "
                     f"(nilai rollover sebelum batas: {format_rupiah(available_before_cap)})."
                 )
+            elif protected_buffer > 0 and spendable_monthly_remaining < monthly_remaining_before:
+                guardrail_notes.append(
+                    f"Guardrail Batas Bulanan & Protected Savings Aktif: Sisa bulanan "
+                    f"{format_rupiah(monthly_remaining_before)} dikurangi protected buffer "
+                    f"{format_rupiah(protected_buffer)} menyisakan kapasitas bulanan "
+                    f"{format_rupiah(monthly_cap_ceiling)}. Available hari ini dibatasi menjadi "
+                    f"{format_rupiah(effective_available)}."
+                )
             else:
-                guardrail_message = (
+                guardrail_notes.append(
                     f"Guardrail Batas Bulanan Aktif: Perhitungan rollover "
                     f"({format_rupiah(available_before_cap)}) melebihi sisa budget bulanan "
                     f"({format_rupiah(monthly_remaining_before)}). Available budget hari ini "
                     f"dibatasi menjadi {format_rupiah(effective_available)}."
                 )
+
+        guardrail_message = " ".join(guardrail_notes) if guardrail_notes else None
 
         actual_today = int(eligible_by_day.get(day_date, 0))
         reward_today = int(reward_by_day.get(day_date, 0))
@@ -240,6 +286,8 @@ def calculate_daily_summaries(
                 status_label=status_label,
                 status_tone=status_tone,
                 total_cash_outflow_today=total_outflow_today,
+                usable_opening_rollover=usable_opening,
+                rollover_guardrail_applied=rollover_guardrail_applied,
             )
         )
 
