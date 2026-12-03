@@ -6,8 +6,8 @@ from datetime import date
 
 import streamlit as st
 
-from config.settings import get_database_backend, get_database_path
-from database.bootstrap import ensure_database_ready
+from config.settings import get_database_backend, get_database_path, is_safe_dummy_db_path
+from database.bootstrap import ensure_database_ready, load_demo_sandbox, reset_to_clean_zero
 from services.budget_service import BudgetControlService
 from utils.formatting import format_indonesian_date
 from utils.period_selection import (
@@ -19,6 +19,15 @@ from utils.period_selection import (
 PERIOD_SELECT_KEY = "sidebar_period_select"
 PENDING_PERIOD_KEY = "_pending_period_select"
 REF_DATE_KEY = "sidebar_ref_date"
+CONFIRM_RESET_KEY = "_sidebar_confirm_reset_zero"
+
+_TRANSIENT_EDIT_KEYS = (
+    "wallets_editing_account_id",
+    "tx_editing_id",
+    "settings_editing_cat_id",
+    "cc_quick_panel",
+    "settings_confirm_reset_zero",
+)
 
 
 def request_period_switch(year: int, month: int) -> None:
@@ -26,6 +35,11 @@ def request_period_switch(year: int, month: int) -> None:
     st.session_state["active_year"] = int(year)
     st.session_state["active_month"] = int(month)
     st.session_state[PENDING_PERIOD_KEY] = (int(year), int(month))
+
+
+def _clear_transient_edit_states() -> None:
+    for key in _TRANSIENT_EDIT_KEYS:
+        st.session_state.pop(key, None)
 
 
 def ensure_app_bootstrapped() -> None:
@@ -49,13 +63,13 @@ def get_backend_label(sandbox_mode: str | None = None) -> str:
 
 
 def render_shared_sidebar() -> tuple[int, int, date]:
-    """Menampilkan pemilih periode (1 dropdown) dan simulasi tanggal di sidebar."""
+    """Menampilkan pemilih periode (1 dropdown), simulasi tanggal, dan tombol Reset ke 0 di sidebar."""
     ensure_app_bootstrapped()
     today = date.today()
     service = get_service()
     periods = service.list_budget_periods()
 
-    # Terapkan permintaan pindah periode (mis. setelah Mulai dari 0 / Isi Data Contoh) sebelum widget dibuat
+    # Terapkan permintaan pindah periode (mis. setelah Reset ke 0 / Isi Data Contoh) sebelum widget dibuat
     pending = st.session_state.pop(PENDING_PERIOD_KEY, None)
     if isinstance(pending, tuple) and len(pending) == 2:
         st.session_state["active_year"] = int(pending[0])
@@ -115,9 +129,68 @@ def render_shared_sidebar() -> tuple[int, int, date]:
         if get_database_backend() == "postgres":
             st.caption("Data tersimpan aman di database cloud.")
         elif sandbox_mode == "clean":
-            st.caption("Data pribadi tersimpan lokal. Bisa diatur ulang kapan saja di Pengaturan.")
+            st.caption("Semua data mulai dari 0 (Mode Trial). Tetap 0 saat halaman di-refresh.")
         else:
             st.caption("Ini masih pakai data contoh, jangan isi data rekening asli dulu.")
+
+        # Tombol cepat Reset ke 0 (Mode Trial) & Isi Data Contoh langsung di sidebar
+        db_backend = get_database_backend()
+        db_path = get_database_path()
+        if db_backend == "sqlite" and is_safe_dummy_db_path(db_path):
+            if st.session_state.get(CONFIRM_RESET_KEY):
+                st.warning("Hapus semua akun, saldo, transaksi, dan target budget jadi 0?")
+                c_yes, c_no = st.columns(2, gap="small")
+                with c_yes:
+                    if st.button(
+                        "Ya, Reset ke 0",
+                        key="sidebar_confirm_reset_yes",
+                        type="primary",
+                        width="stretch",
+                    ):
+                        reset_to_clean_zero(db_path)
+                        st.session_state.pop(CONFIRM_RESET_KEY, None)
+                        _clear_transient_edit_states()
+                        request_period_switch(today.year, today.month)
+                        st.session_state["pfa_toast"] = (
+                            "Semua angka sudah di-reset ke 0 (Mode Trial). Data tetap 0 saat refresh."
+                        )
+                        st.rerun()
+                with c_no:
+                    if st.button(
+                        "Batal",
+                        key="sidebar_confirm_reset_no",
+                        type="secondary",
+                        width="stretch",
+                    ):
+                        st.session_state.pop(CONFIRM_RESET_KEY, None)
+                        st.rerun()
+            else:
+                if st.button(
+                    "Reset ke 0 (Mode Trial)",
+                    key="sidebar_reset_zero_btn",
+                    type="secondary",
+                    width="stretch",
+                    help="Kosongkan semua angka dan data contoh menjadi 0 agar siap dicoba dengan data sendiri.",
+                ):
+                    st.session_state[CONFIRM_RESET_KEY] = True
+                    st.rerun()
+
+            if st.button(
+                "Isi Data Contoh",
+                key="sidebar_load_demo_btn",
+                type="tertiary",
+                width="stretch",
+                help="Muat ulang data contoh untuk mencoba simulasi lagi.",
+            ):
+                ref_dt = st.session_state.get("reference_date", today)
+                load_demo_sandbox(db_path, reference_date=ref_dt if isinstance(ref_dt, date) else today)
+                st.session_state.pop(CONFIRM_RESET_KEY, None)
+                _clear_transient_edit_states()
+                new_periods = service.list_budget_periods()
+                ny, nm = resolve_default_active_period(new_periods, ref_dt if isinstance(ref_dt, date) else today)
+                request_period_switch(ny, nm)
+                st.session_state["pfa_toast"] = "Data contoh berhasil dimuat lagi."
+                st.rerun()
 
     return (
         int(st.session_state["active_year"]),

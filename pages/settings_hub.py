@@ -1,19 +1,22 @@
 """Halaman 5: Pengaturan.
 
-Berisi 3 tab konfigurasi utama:
-1. Target Budget (atur, ubah, dan hapus target bulanan serta batas tambahan harian).
-2. Kategori (tambah, ubah nama/status, dan hapus kategori pengeluaran).
-3. Data & Reset (tombol "Mulai dari 0" permanen dan tombol "Isi Data Contoh").
+Menggunakan navigasi bagian berbasis session_state agar klik tombol tidak
+mental balik ke tab pertama:
+1. Target Budget: daftar target dengan tombol Edit & Hapus per baris + form ubah langsung.
+2. Kategori: tambah kategori baru + daftar kategori dengan tombol Edit & Hapus per baris.
+3. Data & Reset: tombol Reset ke 0 (Mode Trial) dengan konfirmasi 1 klik & tombol Isi Data Contoh.
 """
 
 from __future__ import annotations
 
+import html
 from datetime import date
 
 import pandas as pd
 import streamlit as st
 
 from components.quick_input import flush_toast, queue_toast
+from components.section_nav import render_section_nav
 from components.sidebar import get_active_context, get_backend_label, request_period_switch
 from config.settings import (
     VALIDATION_LIMITS,
@@ -29,6 +32,15 @@ from utils.formatting import format_month_year, format_rupiah
 from utils.period_selection import resolve_default_active_period
 from utils.ui_theme import appbar_html, badge_html, note_html
 
+SECTION_STATE_KEY = "settings_active_section"
+EDIT_CAT_STATE_KEY = "settings_editing_cat_id"
+CONFIRM_RESET_KEY = "settings_confirm_reset_zero"
+SECTIONS: tuple[str, ...] = (
+    "Target Budget",
+    "Kategori",
+    "Data & Reset",
+)
+
 flush_toast()
 service, year, month, ref_date = get_active_context()
 period, is_saved = service.get_or_default_budget_period(year, month)
@@ -41,7 +53,7 @@ sandbox_mode = service.get_sandbox_mode()
 st.markdown(
     appbar_html(
         f"Pengaturan ({format_month_year(year, month)})",
-        "Atur target budget bulanan, kelola kategori, atau mulai ulang data dari 0.",
+        "Atur target budget bulanan, kelola kategori per baris, atau reset semua data ke 0.",
         pills=[
             badge_html(
                 get_backend_label(sandbox_mode),
@@ -57,18 +69,12 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-tab_budget, tab_categories, tab_data = st.tabs(
-    [
-        "Target Budget",
-        "Kategori",
-        "Data & Reset",
-    ]
-)
+active_section = render_section_nav(SECTIONS, state_key=SECTION_STATE_KEY)
 
 # ==================================================================
-# TAB 1: TARGET BUDGET (EDIT & HAPUS PENUH)
+# BAGIAN 1: TARGET BUDGET (EDIT & HAPUS PER BARIS)
 # ==================================================================
-with tab_budget:
+if active_section == "Target Budget":
     if period.period_closed:
         st.markdown(
             note_html(
@@ -79,7 +85,8 @@ with tab_budget:
             unsafe_allow_html=True,
         )
 
-    with st.form("budget_period_form", border=True):
+    # Form ber-key bulan aktif agar input selalu terisi segar saat pindah bulan / klik Edit baris
+    with st.form(f"budget_period_form_{year}_{month:02d}", border=True):
         st.markdown(f"**Target Budget {format_month_year(year, month)}**")
         c1, c2 = st.columns(2)
         with c1:
@@ -90,6 +97,7 @@ with tab_budget:
                 step=100_000,
                 format="%d",
                 help="Total batas belanja bulanan pakai angka rupiah bulat.",
+                disabled=period.period_closed,
             )
         with c2:
             default_daily_budget = st.number_input(
@@ -99,6 +107,7 @@ with tab_budget:
                 step=10_000,
                 format="%d",
                 help=f"Jatah standar tiap hari sebelum sisa kemarin ({days_in_month} hari di bulan ini).",
+                disabled=period.period_closed,
             )
 
         implied_monthly = int(default_daily_budget) * days_in_month
@@ -112,11 +121,17 @@ with tab_budget:
         st.markdown("**Pembagian Sisa Budget Akhir Bulan (Total Harus 100%)**")
         p1, p2, p3, p4 = st.columns(4)
         with p1:
-            savings_pct = st.number_input("Tabungan (%)", min_value=0, max_value=100, value=int(period.savings_percentage), step=5, format="%d")
+            savings_pct = st.number_input(
+                "Tabungan (%)", min_value=0, max_value=100, value=int(period.savings_percentage), step=5, format="%d", disabled=period.period_closed
+            )
         with p2:
-            reward_pct = st.number_input("Reward (%)", min_value=0, max_value=100, value=int(period.reward_percentage), step=5, format="%d")
+            reward_pct = st.number_input(
+                "Reward (%)", min_value=0, max_value=100, value=int(period.reward_percentage), step=5, format="%d", disabled=period.period_closed
+            )
         with p3:
-            buffer_pct = st.number_input("Cadangan (%)", min_value=0, max_value=100, value=int(period.next_month_buffer_percentage), step=5, format="%d")
+            buffer_pct = st.number_input(
+                "Cadangan (%)", min_value=0, max_value=100, value=int(period.next_month_buffer_percentage), step=5, format="%d", disabled=period.period_closed
+            )
         with p4:
             maximum_reward = st.number_input(
                 "Batas Maks Reward (Rp)",
@@ -125,6 +140,7 @@ with tab_budget:
                 step=10_000,
                 format="%d",
                 help="Batas atas reward per bulan. Kalau lebih, sisanya otomatis masuk Tabungan.",
+                disabled=period.period_closed,
             )
 
         st.markdown("**Batas Tambahan Harian (Kontrol Sisa Kemarin)**")
@@ -138,6 +154,7 @@ with tab_budget:
                 step=10,
                 format="%d",
                 help="Atur berapa persen sisa hemat kemarin yang boleh dipakai hari ini. Kalau minus, tetap dihitung penuh 100%.",
+                disabled=period.period_closed,
             )
         with g2:
             max_rollover_cap = st.number_input(
@@ -147,6 +164,7 @@ with tab_budget:
                 step=25_000,
                 format="%d",
                 help="Batas maksimal tambahan dari sisa kemarin dalam sehari.",
+                disabled=period.period_closed,
             )
         with g3:
             protected_savings_buf = st.number_input(
@@ -156,9 +174,10 @@ with tab_budget:
                 step=50_000,
                 format="%d",
                 help="Uang tabungan yang langsung disisihkan biar tidak ikut kepakai di jatah harian.",
+                disabled=period.period_closed,
             )
 
-        if st.form_submit_button("Simpan Target Budget", type="primary"):
+        if st.form_submit_button("Simpan Target Budget", type="primary", disabled=period.period_closed):
             try:
                 saved = service.save_budget_period(
                     year=year,
@@ -182,31 +201,6 @@ with tab_budget:
             except ValidationError as exc:
                 st.error(f"Belum bisa disimpan: {exc}")
 
-    # Hapus target budget periode aktif (selama belum ditutup)
-    if is_saved:
-        del_col1, del_col2 = st.columns([2.5, 1.0], vertical_alignment="center")
-        with del_col1:
-            st.caption(
-                f"Target {format_month_year(year, month)} bisa dihapus kapan saja selama periodenya belum ditutup."
-            )
-        with del_col2:
-            if st.button(
-                f"Hapus Target {format_month_year(year, month)}",
-                key=f"del_period_{year}_{month:02d}",
-                type="secondary",
-                disabled=period.period_closed,
-                width="stretch",
-            ):
-                try:
-                    service.delete_budget_period(year, month)
-                    remaining = service.list_budget_periods()
-                    ny, nm = resolve_default_active_period(remaining, date.today())
-                    request_period_switch(ny, nm)
-                    queue_toast(f"Target budget {format_month_year(year, month)} berhasil dihapus.")
-                    st.rerun()
-                except ValidationError as exc:
-                    st.error(str(exc))
-
     with st.expander("Buat atau Buka Target Bulan Lain", expanded=False):
         today = date.today()
         ny1, ny2, ny3 = st.columns([1.0, 1.3, 1.0], vertical_alignment="bottom")
@@ -220,31 +214,78 @@ with tab_budget:
                 format_func=lambda m: INDONESIAN_MONTHS[m],
             )
         with ny3:
-            if st.button("Buka Bulan Ini", width="stretch"):
+            if st.button("Buka Bulan Ini", key="settings_open_other_month", width="stretch"):
                 request_period_switch(int(target_year), int(target_month))
+                queue_toast(f"Menampilkan target {format_month_year(int(target_year), int(target_month))}.")
                 st.rerun()
 
     st.markdown('<div class="pfa-section-title">Daftar Target Budget Tersimpan</div>', unsafe_allow_html=True)
-    all_periods = service.list_budget_periods()
+    period_err = st.session_state.pop("settings_period_error", None)
+    if period_err:
+        st.error(period_err)
+
+    all_periods = sorted(service.list_budget_periods(), key=lambda p: (p.year, p.month), reverse=True)
     if all_periods:
-        df_periods = pd.DataFrame(
-            [
-                {
-                    "Bulan": format_month_year(p.year, p.month),
-                    "Status": "Tertutup" if p.period_closed else "Terbuka",
-                    "Target Bulanan": format_rupiah(p.monthly_budget),
-                    "Budget Harian": format_rupiah(p.default_daily_budget),
-                    "Sisa Dilepas": f"{p.rollover_release_percentage}%",
-                    "Maks Tambahan": format_rupiah(p.max_daily_rollover_cap) if p.max_daily_rollover_cap else "Bebas",
-                    "Tabungan Dikunci": format_rupiah(p.protected_savings_buffer),
-                    "Porsi (Tab/Rew/Cad)": f"{p.savings_percentage}/{p.reward_percentage}/{p.next_month_buffer_percentage}%",
-                }
-                for p in all_periods
-            ]
-        )
-        st.dataframe(df_periods, width="stretch", hide_index=True)
+        for p in all_periods:
+            is_current_edit = p.year == year and p.month == month
+            status_b = (
+                badge_html("Tertutup", "neutral")
+                if p.period_closed
+                else badge_html("Sedang Diedit", "teal", icon=False)
+                if is_current_edit
+                else badge_html("Terbuka", "green")
+            )
+            cap_str = format_rupiah(p.max_daily_rollover_cap) if p.max_daily_rollover_cap else "Bebas"
+            with st.container(border=True):
+                pc1, pc2, pc3, pc4 = st.columns([2.2, 2.2, 0.85, 0.85], vertical_alignment="center")
+                with pc1:
+                    st.markdown(
+                        f'<div class="pfa-row-title">{html.escape(format_month_year(p.year, p.month))} {status_b}</div>'
+                        f'<div class="pfa-row-sub">Porsi {p.savings_percentage}/{p.reward_percentage}/{p.next_month_buffer_percentage}% '
+                        f'| Sisa dilepas {p.rollover_release_percentage}% | Maks tambahan {html.escape(cap_str)}</div>',
+                        unsafe_allow_html=True,
+                    )
+                with pc2:
+                    st.markdown(
+                        f'<div class="pfa-row-amt">{html.escape(format_rupiah(p.monthly_budget))}/bulan</div>'
+                        f'<div class="pfa-row-sub">Budget dasar {html.escape(format_rupiah(p.default_daily_budget))}/hari</div>',
+                        unsafe_allow_html=True,
+                    )
+                with pc3:
+                    if st.button(
+                        "Edit",
+                        key=f"edit_period_row_{p.year}_{p.month:02d}",
+                        type="primary" if is_current_edit else "secondary",
+                        width="stretch",
+                    ):
+                        request_period_switch(p.year, p.month)
+                        queue_toast(f"Target {format_month_year(p.year, p.month)} siap diubah di formulir atas.")
+                        st.rerun()
+                with pc4:
+                    if st.button(
+                        "Hapus",
+                        key=f"del_period_row_{p.year}_{p.month:02d}",
+                        type="secondary",
+                        disabled=p.period_closed,
+                        width="stretch",
+                        help=(
+                            "Bulan tertutup tidak bisa dihapus sebelum dibuka lagi."
+                            if p.period_closed
+                            else "Hapus target budget bulan ini."
+                        ),
+                    ):
+                        try:
+                            service.delete_budget_period(p.year, p.month)
+                            remaining = service.list_budget_periods()
+                            ny, nm = resolve_default_active_period(remaining, date.today())
+                            request_period_switch(ny, nm)
+                            queue_toast(f"Target budget {format_month_year(p.year, p.month)} berhasil dihapus.")
+                            st.rerun()
+                        except ValidationError as exc:
+                            st.session_state["settings_period_error"] = str(exc)
+                            st.rerun()
     else:
-        st.caption("Belum ada target budget bulanan yang tersimpan.")
+        st.caption("Belum ada target budget bulanan yang tersimpan. Isi formulir di atas lalu klik Simpan Target Budget.")
 
     with st.expander("Pengaturan Bawaan untuk Bulan Baru", expanded=False):
         settings_map = {s.key: s.value for s in service.list_settings()}
@@ -288,93 +329,119 @@ with tab_budget:
                     st.error(f"Belum bisa disimpan: {exc}")
 
 # ==================================================================
-# TAB 2: KATEGORI (TAMBAH, EDIT, & HAPUS PENUH)
+# BAGIAN 2: KATEGORI (EDIT & HAPUS PER BARIS)
 # ==================================================================
-with tab_categories:
+elif active_section == "Kategori":
     all_categories = service.list_categories(active_only=False)
 
-    st.markdown('<div class="pfa-section-title">Daftar Kategori Pengeluaran</div>', unsafe_allow_html=True)
-    if all_categories:
-        cat_df = pd.DataFrame(
-            [
-                {
-                    "ID": c.id,
-                    "Nama Kategori": c.name,
-                    "Status": "Aktif" if c.is_active else "Nonaktif",
-                }
-                for c in all_categories
-            ]
-        )
-        st.dataframe(cat_df, width="stretch", hide_index=True)
-
-    col_add, col_edit = st.columns(2, gap="large")
-    with col_add:
-        st.markdown('<div class="pfa-section-title">Tambah Kategori Baru</div>', unsafe_allow_html=True)
-        with st.form("add_category_form", clear_on_submit=True, border=True):
+    st.markdown('<div class="pfa-section-title">Tambah Kategori Baru</div>', unsafe_allow_html=True)
+    with st.form("add_category_form", clear_on_submit=True, border=True):
+        ac1, ac2 = st.columns([3.0, 1.0], vertical_alignment="bottom")
+        with ac1:
             new_cat_name = st.text_input(
                 "Nama Kategori",
                 max_chars=VALIDATION_LIMITS.max_category_name_length,
                 placeholder="Contoh: Olahraga, Kopi & Jajan",
             )
-            if st.form_submit_button("Tambah Kategori", type="primary", width="stretch"):
-                try:
-                    created = service.create_category(new_cat_name)
-                    queue_toast(f"Kategori '{created.name}' ditambahkan.")
+        with ac2:
+            add_cat_submit = st.form_submit_button("Tambah Kategori", type="primary", width="stretch")
+        if add_cat_submit:
+            try:
+                created = service.create_category(new_cat_name)
+                queue_toast(f"Kategori '{created.name}' berhasil ditambahkan.")
+                st.rerun()
+            except ValidationError as exc:
+                st.error(str(exc))
+
+    # Panel edit kategori inline saat klik Edit pada baris kategori
+    editing_cat_id = st.session_state.get(EDIT_CAT_STATE_KEY)
+    editing_cat = next((c for c in all_categories if c.id == editing_cat_id), None)
+    if editing_cat is not None and editing_cat.id is not None:
+        with st.container(border=True):
+            ch1, ch2 = st.columns([4.0, 1.0], vertical_alignment="center")
+            with ch1:
+                st.markdown(f"**Edit Kategori: {editing_cat.name}**")
+            with ch2:
+                if st.button("Tutup", key="settings_close_cat_edit", type="secondary", width="stretch"):
+                    st.session_state.pop(EDIT_CAT_STATE_KEY, None)
                     st.rerun()
-                except ValidationError as exc:
-                    st.error(str(exc))
-
-    with col_edit:
-        st.markdown('<div class="pfa-section-title">Ubah atau Hapus Kategori</div>', unsafe_allow_html=True)
-        if not all_categories:
-            st.caption("Belum ada kategori untuk diubah.")
-        else:
-            cat_edit_map = {
-                f"{c.name}" + (" [Nonaktif]" if not c.is_active else ""): c
-                for c in all_categories
-                if c.id is not None
-            }
-            chosen_cat_label = st.selectbox("Pilih Kategori", options=list(cat_edit_map.keys()), key="edit_cat_select")
-            chosen_cat = cat_edit_map[chosen_cat_label]
-            assert chosen_cat.id is not None
-
-            with st.form(f"edit_category_form_{chosen_cat.id}", border=True):
-                upd_cat_name = st.text_input(
-                    "Nama Kategori",
-                    value=chosen_cat.name,
-                    max_chars=VALIDATION_LIMITS.max_category_name_length,
-                )
-                upd_cat_active = st.checkbox("Kategori aktif", value=chosen_cat.is_active)
-                if st.form_submit_button("Simpan Perubahan Kategori", type="primary", width="stretch"):
+            with st.form(f"edit_category_form_{editing_cat.id}", border=False):
+                ec1, ec2, ec3 = st.columns([2.2, 1.0, 1.2], vertical_alignment="bottom")
+                with ec1:
+                    upd_cat_name = st.text_input(
+                        "Nama Kategori",
+                        value=editing_cat.name,
+                        max_chars=VALIDATION_LIMITS.max_category_name_length,
+                    )
+                with ec2:
+                    upd_cat_active = st.checkbox("Kategori aktif", value=editing_cat.is_active)
+                with ec3:
+                    save_cat = st.form_submit_button("Simpan Perubahan", type="primary", width="stretch")
+                if save_cat:
                     try:
                         updated = service.update_category(
-                            chosen_cat.id,
+                            editing_cat.id,
                             name=upd_cat_name,
                             is_active=bool(upd_cat_active),
                         )
-                        queue_toast(f"Kategori '{updated.name}' diperbarui.")
+                        st.session_state.pop(EDIT_CAT_STATE_KEY, None)
+                        queue_toast(f"Kategori '{updated.name}' berhasil diperbarui.")
                         st.rerun()
                     except ValidationError as exc:
                         st.error(str(exc))
 
-            if st.button(
-                f"Hapus Kategori '{chosen_cat.name}'",
-                key=f"del_cat_{chosen_cat.id}",
-                type="secondary",
-                width="stretch",
-                help="Bisa dihapus permanen jika belum dipakai di transaksi mana pun.",
-            ):
-                try:
-                    service.delete_category(chosen_cat.id)
-                    queue_toast(f"Kategori '{chosen_cat.name}' berhasil dihapus.")
-                    st.rerun()
-                except ValidationError as exc:
-                    st.error(str(exc))
+    st.markdown('<div class="pfa-section-title">Daftar Kategori Pengeluaran</div>', unsafe_allow_html=True)
+    cat_err = st.session_state.pop("settings_cat_error", None)
+    if cat_err:
+        st.error(cat_err)
+
+    if all_categories:
+        for cat in all_categories:
+            assert cat.id is not None
+            is_editing = st.session_state.get(EDIT_CAT_STATE_KEY) == cat.id
+            status_b = (
+                badge_html("Aktif", "green") if cat.is_active else badge_html("Nonaktif", "neutral")
+            )
+            with st.container(border=True):
+                rc1, rc2, rc3 = st.columns([3.4, 0.85, 0.85], vertical_alignment="center")
+                with rc1:
+                    st.markdown(
+                        f'<div class="pfa-row-title">{html.escape(cat.name)} {status_b}</div>',
+                        unsafe_allow_html=True,
+                    )
+                with rc2:
+                    if st.button(
+                        "Sedang Diedit" if is_editing else "Edit",
+                        key=f"edit_cat_row_{cat.id}",
+                        type="primary" if is_editing else "secondary",
+                        width="stretch",
+                    ):
+                        st.session_state[EDIT_CAT_STATE_KEY] = int(cat.id)
+                        st.rerun()
+                with rc3:
+                    if st.button(
+                        "Hapus",
+                        key=f"del_cat_row_{cat.id}",
+                        type="secondary",
+                        width="stretch",
+                        help="Bisa dihapus permanen jika belum dipakai di transaksi mana pun.",
+                    ):
+                        try:
+                            service.delete_category(cat.id)
+                            if st.session_state.get(EDIT_CAT_STATE_KEY) == cat.id:
+                                st.session_state.pop(EDIT_CAT_STATE_KEY, None)
+                            queue_toast(f"Kategori '{cat.name}' berhasil dihapus.")
+                            st.rerun()
+                        except ValidationError as exc:
+                            st.session_state["settings_cat_error"] = str(exc)
+                            st.rerun()
+    else:
+        st.caption("Belum ada kategori tersimpan.")
 
 # ==================================================================
-# TAB 3: DATA & RESET (MULAI DARI 0 & ISI DATA CONTOH)
+# BAGIAN 3: DATA & RESET (RESET KE 0 MODE TRIAL & ISI DATA CONTOH)
 # ==================================================================
-with tab_data:
+else:
     st.markdown('<div class="pfa-section-title">Status Penyimpanan</div>', unsafe_allow_html=True)
     if db_backend == "postgres":
         st.markdown(
@@ -383,7 +450,7 @@ with tab_data:
         )
     else:
         if sandbox_mode == "clean":
-            mode_desc = "Mode Pribadi aktif (data kosong bersih, tidak otomatis diisi data contoh)."
+            mode_desc = "Mode Pribadi aktif (semua data mulai dari 0, tidak otomatis diisi data contoh)."
         else:
             mode_desc = "Mode Simulasi aktif. Ini masih pakai data contoh, jangan isi data rekening asli dulu."
         st.markdown(
@@ -401,39 +468,55 @@ with tab_data:
 
     with col_zero:
         with st.container(border=True):
-            st.markdown("**Mulai dari 0 (Kosong Bersih)**")
+            st.markdown("**Reset ke 0 (Mode Trial)**")
             st.caption(
-                "Hapus semua data contoh (periode, transaksi, pemasukan, transfer, dan akun) biar kamu bisa catat keuangan sendiri dari nol. "
-                "Data contoh tidak bakal balik lagi saat halaman di-refresh."
+                "Hapus bersih semua data contoh (akun, saldo awal, transaksi, pemasukan, transfer, "
+                "rekonsiliasi, dan target budget) jadi 0. Data tetap 0 meskipun halaman di-refresh."
             )
-            confirm_clean = st.checkbox(
-                "Saya yakin mau kosongkan semua data jadi 0",
-                value=False,
-                key="confirm_clean_zero",
-                disabled=(db_backend != "sqlite" or not is_safe_dummy),
-            )
-            if st.button(
-                "Mulai dari 0",
-                key="btn_start_from_zero",
-                type="primary",
-                width="stretch",
-                disabled=(db_backend != "sqlite" or not is_safe_dummy or not confirm_clean),
-            ):
-                try:
-                    reset_to_clean_zero(db_path)
-                    today = date.today()
-                    request_period_switch(today.year, today.month)
-                    queue_toast("Semua data berhasil dikosongkan. Selamat mulai dari 0!")
+            if st.session_state.get(CONFIRM_RESET_KEY):
+                st.warning("Yakin hapus semua angka jadi 0 sekarang?")
+                cy, cn = st.columns(2, gap="small")
+                with cy:
+                    if st.button(
+                        "Ya, Reset Semua ke 0",
+                        key="btn_confirm_reset_zero_yes",
+                        type="primary",
+                        width="stretch",
+                        disabled=(db_backend != "sqlite" or not is_safe_dummy),
+                    ):
+                        try:
+                            reset_to_clean_zero(db_path)
+                            st.session_state.pop(CONFIRM_RESET_KEY, None)
+                            st.session_state.pop(EDIT_CAT_STATE_KEY, None)
+                            today = date.today()
+                            request_period_switch(today.year, today.month)
+                            queue_toast(
+                                "Semua angka berhasil di-reset ke 0 (Mode Trial). Data tetap 0 saat refresh."
+                            )
+                            st.rerun()
+                        except PermissionError as exc:
+                            st.error(str(exc))
+                with cn:
+                    if st.button("Batal", key="btn_confirm_reset_zero_no", type="secondary", width="stretch"):
+                        st.session_state.pop(CONFIRM_RESET_KEY, None)
+                        st.rerun()
+            else:
+                if st.button(
+                    "Reset ke 0 (Mode Trial)",
+                    key="btn_start_from_zero",
+                    type="primary",
+                    width="stretch",
+                    disabled=(db_backend != "sqlite" or not is_safe_dummy),
+                ):
+                    st.session_state[CONFIRM_RESET_KEY] = True
                     st.rerun()
-                except PermissionError as exc:
-                    st.error(str(exc))
 
     with col_demo:
         with st.container(border=True):
             st.markdown("**Isi Data Contoh (Mode Simulasi)**")
             st.caption(
                 "Muat ulang data contoh (4 bulan, 6 akun, transaksi harian, pemasukan, dan transfer) "
-                "buat coba-coba semua fitur aplikasi."
+                "buat coba-coba semua fitur aplikasi lagi."
             )
             if st.button(
                 "Isi Data Contoh",
@@ -444,6 +527,7 @@ with tab_data:
             ):
                 try:
                     res = load_demo_sandbox(db_path, reference_date=ref_date)
+                    st.session_state.pop(CONFIRM_RESET_KEY, None)
                     new_periods = service.list_budget_periods()
                     ny, nm = resolve_default_active_period(new_periods, ref_date)
                     request_period_switch(ny, nm)

@@ -647,7 +647,7 @@ def load_dummy_data(
             tx.account_id = _pick_dummy_account_id(cat_name, tx.amount, tx.is_reward, acc_ids)
         tx_repo.create(tx)
 
-    # 3. Catat pemasukan (income_entries) sintetis untuk setiap periode
+    # 3. Catat pemasukan contoh untuk setiap periode
     dummy_incomes: list[IncomeEntry] = [
         IncomeEntry(
             id=None,
@@ -656,7 +656,7 @@ def load_dummy_data(
             entry_date=date(y_prev3, m_prev3, 1),
             amount=8_500_000,
             source="Gaji Bulanan",
-            notes="Gaji bulanan sintetis (dummy)",
+            notes="Gaji bulanan (contoh)",
         ),
         IncomeEntry(
             id=None,
@@ -665,7 +665,7 @@ def load_dummy_data(
             entry_date=date(y_prev2, m_prev2, 1),
             amount=8_500_000,
             source="Gaji Bulanan",
-            notes="Gaji bulanan sintetis (dummy)",
+            notes="Gaji bulanan (contoh)",
         ),
         IncomeEntry(
             id=None,
@@ -674,7 +674,7 @@ def load_dummy_data(
             entry_date=date(y_prev1, m_prev1, 1),
             amount=8_500_000,
             source="Gaji Bulanan",
-            notes="Gaji bulanan sintetis (dummy)",
+            notes="Gaji bulanan (contoh)",
         ),
         IncomeEntry(
             id=None,
@@ -683,7 +683,7 @@ def load_dummy_data(
             entry_date=date(y_prev1, m_prev1, 12),
             amount=1_250_000,
             source="Freelance & Proyek",
-            notes="Honor proyek konsultasi sintetis (dummy)",
+            notes="Honor proyek sampingan (contoh)",
         ),
         IncomeEntry(
             id=None,
@@ -692,7 +692,7 @@ def load_dummy_data(
             entry_date=date(y_curr, m_curr, 1),
             amount=8_500_000,
             source="Gaji Bulanan",
-            notes="Gaji bulanan berjalan sintetis (dummy)",
+            notes="Gaji bulan ini (contoh)",
         ),
     ]
     if ref.day >= 5:
@@ -704,13 +704,13 @@ def load_dummy_data(
                 entry_date=date(y_curr, m_curr, 5),
                 amount=750_000,
                 source="Bonus & Tunjangan",
-                notes="Tunjangan kinerja sintetis (dummy)",
+                notes="Tunjangan kinerja (contoh)",
             )
         )
     for inc in dummy_incomes:
         inc_repo.create(inc)
 
-    # 4. Catat transfer antar-akun sintetis (termasuk 1 transfer berbiaya admin di bulan berjalan M)
+    # 4. Catat transfer antar akun contoh (termasuk 1 transfer berbiaya admin di bulan berjalan M)
     transfers_created = 0
     tr_repo.create(
         AccountTransfer(
@@ -720,7 +720,7 @@ def load_dummy_data(
             transfer_date=date(y_prev1, m_prev1, 2),
             amount=3_000_000,
             fee_amount=0,
-            notes="Pemindahan alokasi operasional bulanan (dummy)",
+            notes="Pindah dana bulanan (contoh)",
         )
     )
     transfers_created += 1
@@ -733,7 +733,7 @@ def load_dummy_data(
             transfer_date=date(y_prev1, m_prev1, 3),
             amount=2_500_000,
             fee_amount=0,
-            notes="Setoran rutin tabungan bulanan (dummy)",
+            notes="Setoran rutin tabungan (contoh)",
         )
     )
     transfers_created += 1
@@ -747,7 +747,7 @@ def load_dummy_data(
             transaction_type="expense",
             amount=2_500,
             category_id=cat_ids["Tagihan & Utilitas"],
-            description="Biaya admin transfer Bank BCA ke GoPay (top-up rutin dummy)",
+            description="Biaya admin transfer Bank BCA ke GoPay (contoh)",
             is_reward=False,
             is_complete=True,
             account_id=acc_ids["Bank BCA"],
@@ -762,12 +762,12 @@ def load_dummy_data(
             amount=500_000,
             fee_amount=2_500,
             fee_transaction_id=fee_tx.id,
-            notes="Top-up rutin GoPay (dummy)",
+            notes="Isi saldo GoPay (contoh)",
         )
     )
     transfers_created += 1
 
-    # 5. Hitung ulang saldo seluruh akun lalu tambahkan 1 contoh rekonsiliasi saldo Dompet Tunai
+    # 5. Hitung ulang saldo seluruh akun lalu tambahkan 1 contoh pencocokan saldo Dompet Tunai
     acc_repo.recalculate_all_balances()
     cash_acc = acc_repo.get_by_id(acc_ids["Dompet Tunai"])
     reconciliations_created = 0
@@ -782,7 +782,7 @@ def load_dummy_data(
                 system_balance=cash_acc.current_balance,
                 actual_balance=target_actual,
                 discrepancy_amount=target_actual - cash_acc.current_balance,
-                notes="Penyesuaian hitung fisik uang tunai dompet (dummy)",
+                notes="Cek uang fisik di dompet (contoh)",
             )
         )
         reconciliations_created = 1

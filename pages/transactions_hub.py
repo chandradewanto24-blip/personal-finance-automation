@@ -8,6 +8,7 @@ Menyatukan 3 aktivitas transaksi sehari-hari:
 
 from __future__ import annotations
 
+import html
 from datetime import date
 
 import pandas as pd
@@ -22,6 +23,7 @@ from components.quick_input import (
     queue_toast,
     set_text_callback,
 )
+from components.section_nav import render_section_nav
 from components.sidebar import get_active_context
 from config.settings import ACCOUNT_TYPE_LABELS, DEFAULT_INCOME_SOURCES, VALIDATION_LIMITS
 from models.validators import ValidationError
@@ -35,6 +37,14 @@ from services.statement_importer import (
 from utils.date_utils import get_month_date_range
 from utils.formatting import format_indonesian_date, format_month_year, format_rupiah
 from utils.ui_theme import appbar_html, badge_html, note_html, stat_strip_html, steps_html
+
+SECTION_STATE_KEY = "tx_active_section"
+EDIT_TX_STATE_KEY = "tx_editing_id"
+SECTIONS: tuple[str, ...] = (
+    "Catat Cepat & Manual",
+    "Impor Mutasi CSV",
+    "Riwayat Transaksi",
+)
 
 flush_toast()
 service, year, month, ref_date = get_active_context()
@@ -67,24 +77,18 @@ pills = [
 st.markdown(
     appbar_html(
         f"Transaksi ({format_month_year(year, month)})",
-        "Catat transaksi cepat, impor mutasi CSV, atau rapikan riwayat bulan ini.",
+        "Catat transaksi cepat, impor mutasi CSV, atau ubah dan hapus riwayat bulan ini.",
         pills=pills,
     ),
     unsafe_allow_html=True,
 )
 
-tab_input, tab_csv, tab_history = st.tabs(
-    [
-        "Catat Cepat & Manual",
-        "Impor Mutasi CSV",
-        "Riwayat Transaksi",
-    ]
-)
+active_section = render_section_nav(SECTIONS, state_key=SECTION_STATE_KEY)
 
 # ==================================================================
-# TAB 1: CATAT CEPAT & MANUAL
+# BAGIAN 1: CATAT CEPAT & MANUAL
 # ==================================================================
-with tab_input:
+if active_section == "Catat Cepat & Manual":
     st.markdown('<div class="pfa-section-title">Catat Cepat 1 Baris</div>', unsafe_allow_html=True)
 
     ex_cols = st.columns(len(QUICK_INPUT_SAMPLES))
@@ -360,9 +364,9 @@ with tab_input:
                     st.error(f"Belum bisa disimpan: {exc}")
 
 # ==================================================================
-# TAB 2: IMPOR MUTASI CSV (3 LANGKAH VISUAL)
+# BAGIAN 2: IMPOR MUTASI CSV (3 LANGKAH VISUAL)
 # ==================================================================
-with tab_csv:
+elif active_section == "Impor Mutasi CSV":
     sample_csv = generate_sample_statement_csv(ref_date)
 
     u1, u2 = st.columns([2.2, 1.0], vertical_alignment="bottom")
@@ -540,9 +544,9 @@ with tab_csv:
                 )
 
 # ==================================================================
-# TAB 3: RIWAYAT TRANSAKSI
+# BAGIAN 3: RIWAYAT TRANSAKSI (EDIT & HAPUS LANGSUNG PER BARIS)
 # ==================================================================
-with tab_history:
+else:
     all_cat_map = {c.name: int(c.id) for c in all_categories if c.id is not None}
 
     f1, f2, f3 = st.columns([1.2, 1.1, 1.0], vertical_alignment="bottom")
@@ -579,115 +583,215 @@ with tab_history:
         unsafe_allow_html=True,
     )
 
+    if period_closed:
+        st.markdown(
+            note_html(
+                f"Bulan {format_month_year(year, month)} sudah ditutup. Buka lagi di Analitik & Reward kalau mau ubah atau hapus transaksi.",
+                "lock",
+            ),
+            unsafe_allow_html=True,
+        )
+
+    tx_err = st.session_state.pop("tx_row_error", None)
+    if tx_err:
+        st.error(tx_err)
+
     if not filtered_txs:
         render_empty_state(
             "Belum Ada Transaksi",
             "Belum ada transaksi yang cocok sama filter ini.",
         )
     else:
-        rows = [
-            {
-                "ID": tx.id,
-                "Tanggal": tx.transaction_date.isoformat(),
-                "Kategori": tx.category_name or "Tanpa Kategori",
-                "Akun": tx.account_name or "-",
-                "Nominal": format_rupiah(tx.amount),
-                "Catatan": tx.description or "-",
-                "Jenis": "★ Reward" if tx.is_reward else "Budget",
-                "Status": "Dihapus" if tx.deleted_at else "Aktif",
-            }
-            for tx in reversed(filtered_txs)
-        ]
-        st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
+        ordered_txs = list(reversed(filtered_txs))
+        active_editable_txs = [tx for tx in ordered_txs if tx.id is not None and tx.deleted_at is None]
 
-        st.markdown('<div class="pfa-section-title">Ubah atau Hapus Transaksi</div>', unsafe_allow_html=True)
-        if period_closed:
-            st.markdown(
-                note_html(
-                    f"Bulan {format_month_year(year, month)} sudah ditutup. Buka lagi di Analitik & Reward untuk mengubah transaksi.",
-                    "lock",
-                ),
-                unsafe_allow_html=True,
-            )
+        # Panel Edit Transaksi (pemilih transaksi di luar form agar isi form langsung berubah saat ganti pilihan)
+        editing_tx_id = st.session_state.get(EDIT_TX_STATE_KEY)
+        editing_tx = next((tx for tx in active_editable_txs if tx.id == editing_tx_id), None)
 
-        tx_map = {
-            f"#{tx.id} | {format_indonesian_date(tx.transaction_date)} | {format_rupiah(tx.amount)} | {tx.category_name or 'Tanpa Kategori'} ({tx.description[:32]})"
-            + (" [DIHAPUS]" if tx.deleted_at else ""): tx
-            for tx in reversed(filtered_txs)
-            if tx.id is not None
-        }
-        selected_label = st.selectbox("Pilih Transaksi", options=list(tx_map.keys()))
-        selected_tx = tx_map[selected_label]
-
-        if selected_tx.deleted_at is not None:
-            if st.button(f"Pulihkan Transaksi #{selected_tx.id}", type="primary"):
-                try:
-                    assert selected_tx.id is not None
-                    service.restore_transaction(selected_tx.id)
-                    queue_toast(f"Transaksi #{selected_tx.id} berhasil dipulihkan.")
-                    st.rerun()
-                except ValidationError as exc:
-                    st.error(f"Gagal memulihkan: {exc}")
-        else:
-            acc_name_map_all = {a.name: int(a.id) for a in all_accounts if a.id is not None}
-            acc_choices_all = ["(Tanpa Akun)"] + list(acc_name_map_all.keys())
-            current_cat_idx = cat_names.index(selected_tx.category_name) if selected_tx.category_name in cat_names else 0
-            current_acc_idx = (
-                acc_choices_all.index(selected_tx.account_name)
-                if selected_tx.account_name in acc_choices_all
-                else 0
-            )
-            with st.form("edit_transaction_form", border=True):
-                e1, e2, e3 = st.columns(3)
-                with e1:
-                    edit_date = st.date_input("Tanggal", value=selected_tx.transaction_date)
-                with e2:
-                    edit_amount = st.text_input("Nominal (Rp)", value=str(selected_tx.amount))
-                with e3:
-                    edit_cat = st.selectbox("Kategori", options=cat_names, index=current_cat_idx)
-
-                ec1, ec2 = st.columns([1.1, 1.5])
-                with ec1:
-                    edit_acc = st.selectbox("Sumber Dana", options=acc_choices_all, index=current_acc_idx)
-                with ec2:
-                    edit_desc = st.text_input(
-                        "Catatan",
-                        value=selected_tx.description,
-                        max_chars=VALIDATION_LIMITS.max_description_length,
-                    )
-
-                ef1, ef2, ef3 = st.columns([1.2, 1.2, 1.0], vertical_alignment="center")
-                with ef1:
-                    edit_is_reward = st.checkbox("★ Pakai dana Reward", value=selected_tx.is_reward)
-                with ef2:
-                    edit_is_complete = st.checkbox("Catatan lengkap", value=selected_tx.is_complete)
-                with ef3:
-                    save_edit = st.form_submit_button("Simpan Perubahan", type="primary", width="stretch")
-
-                if save_edit:
-                    try:
-                        assert selected_tx.id is not None
-                        new_acc_id = None if edit_acc == "(Tanpa Akun)" else acc_name_map_all.get(edit_acc)
-                        service.update_expense(
-                            selected_tx.id,
-                            transaction_date=edit_date if isinstance(edit_date, date) else selected_tx.transaction_date,
-                            amount=edit_amount,  # type: ignore[arg-type]
-                            category_id=cat_name_to_id[edit_cat],
-                            description=edit_desc,
-                            is_reward=bool(edit_is_reward),
-                            is_complete=bool(edit_is_complete),
-                            account_id=new_acc_id,
-                        )
-                        queue_toast(f"Transaksi #{selected_tx.id} diperbarui.")
+        if editing_tx is not None and editing_tx.id is not None:
+            with st.container(border=True):
+                eh1, eh2 = st.columns([4.0, 1.0], vertical_alignment="center")
+                with eh1:
+                    st.markdown(f"**Edit Transaksi #{editing_tx.id}**")
+                with eh2:
+                    if st.button("Tutup", key="tx_close_edit_panel", type="secondary", width="stretch"):
+                        st.session_state.pop(EDIT_TX_STATE_KEY, None)
                         st.rerun()
-                    except ValidationError as exc:
-                        st.error(f"Gagal memperbarui: {exc}")
 
-            if st.button(f"Hapus Transaksi #{selected_tx.id}", type="secondary", help="Transaksi masih bisa dipulihkan lewat filter 'Tampilkan yang dihapus'."):
-                try:
-                    assert selected_tx.id is not None
-                    service.soft_delete_transaction(selected_tx.id)
-                    queue_toast(f"Transaksi #{selected_tx.id} dihapus.")
+                # Pemilih cepat di luar form agar bisa langsung pindah ke transaksi lain
+                pick_ids = [int(tx.id) for tx in active_editable_txs if tx.id is not None]
+                pick_labels = {
+                    int(tx.id): (
+                        f"#{tx.id} | {format_indonesian_date(tx.transaction_date)} | "
+                        f"{format_rupiah(tx.amount)} | {tx.category_name or 'Tanpa Kategori'} "
+                        f"({(tx.description or '-')[:28]})"
+                    )
+                    for tx in active_editable_txs
+                    if tx.id is not None
+                }
+                chosen_id = st.selectbox(
+                    "Ganti Transaksi yang Diedit",
+                    options=pick_ids,
+                    index=pick_ids.index(int(editing_tx.id)),
+                    format_func=lambda tid: pick_labels[tid],
+                    key=f"tx_edit_switcher_{editing_tx.id}",
+                )
+                if chosen_id != editing_tx.id:
+                    st.session_state[EDIT_TX_STATE_KEY] = int(chosen_id)
                     st.rerun()
-                except ValidationError as exc:
-                    st.error(f"Gagal menghapus: {exc}")
+
+                acc_name_map_all = {a.name: int(a.id) for a in all_accounts if a.id is not None}
+                acc_choices_all = ["(Tanpa Akun)"] + list(acc_name_map_all.keys())
+                cat_choices_all = cat_names if cat_names else [editing_tx.category_name or "Lainnya"]
+                current_cat_idx = (
+                    cat_choices_all.index(editing_tx.category_name)
+                    if editing_tx.category_name in cat_choices_all
+                    else 0
+                )
+                current_acc_idx = (
+                    acc_choices_all.index(editing_tx.account_name)
+                    if editing_tx.account_name in acc_choices_all
+                    else 0
+                )
+
+                # Form ber-key ID transaksi agar semua nilai langsung terisi ulang saat ganti transaksi
+                with st.form(f"edit_transaction_form_{editing_tx.id}", border=False):
+                    e1, e2, e3 = st.columns(3)
+                    with e1:
+                        edit_date = st.date_input("Tanggal", value=editing_tx.transaction_date, disabled=period_closed)
+                    with e2:
+                        edit_amount = st.text_input("Nominal (Rp)", value=str(editing_tx.amount), disabled=period_closed)
+                    with e3:
+                        edit_cat = st.selectbox(
+                            "Kategori", options=cat_choices_all, index=current_cat_idx, disabled=period_closed
+                        )
+
+                    ec1, ec2 = st.columns([1.1, 1.5])
+                    with ec1:
+                        edit_acc = st.selectbox(
+                            "Sumber Dana", options=acc_choices_all, index=current_acc_idx, disabled=period_closed
+                        )
+                    with ec2:
+                        edit_desc = st.text_input(
+                            "Catatan",
+                            value=editing_tx.description,
+                            max_chars=VALIDATION_LIMITS.max_description_length,
+                            disabled=period_closed,
+                        )
+
+                    ef1, ef2, ef3 = st.columns([1.2, 1.2, 1.0], vertical_alignment="center")
+                    with ef1:
+                        edit_is_reward = st.checkbox(
+                            "★ Pakai dana Reward", value=editing_tx.is_reward, disabled=period_closed
+                        )
+                    with ef2:
+                        edit_is_complete = st.checkbox(
+                            "Catatan lengkap", value=editing_tx.is_complete, disabled=period_closed
+                        )
+                    with ef3:
+                        save_edit = st.form_submit_button(
+                            "Simpan Perubahan", type="primary", width="stretch", disabled=period_closed
+                        )
+
+                    if save_edit:
+                        try:
+                            new_acc_id = None if edit_acc == "(Tanpa Akun)" else acc_name_map_all.get(edit_acc)
+                            cat_id_val = cat_name_to_id.get(edit_cat) or editing_tx.category_id
+                            if cat_id_val is None:
+                                raise ValidationError("Pilih kategori dulu.")
+                            service.update_expense(
+                                editing_tx.id,
+                                transaction_date=edit_date if isinstance(edit_date, date) else editing_tx.transaction_date,
+                                amount=edit_amount,  # type: ignore[arg-type]
+                                category_id=cat_id_val,
+                                description=edit_desc,
+                                is_reward=bool(edit_is_reward),
+                                is_complete=bool(edit_is_complete),
+                                account_id=new_acc_id,
+                            )
+                            st.session_state.pop(EDIT_TX_STATE_KEY, None)
+                            queue_toast(f"Transaksi #{editing_tx.id} berhasil diperbarui.")
+                            st.rerun()
+                        except ValidationError as exc:
+                            st.error(f"Gagal memperbarui: {exc}")
+
+        st.markdown('<div class="pfa-section-title">Daftar Transaksi</div>', unsafe_allow_html=True)
+        for tx in ordered_txs:
+            if tx.id is None:
+                continue
+            is_deleted = tx.deleted_at is not None
+            is_editing = st.session_state.get(EDIT_TX_STATE_KEY) == tx.id
+            badges = []
+            if tx.is_reward:
+                badges.append(badge_html("Reward", "amber"))
+            if is_deleted:
+                badges.append(badge_html("Dihapus", "red", icon=False))
+            badge_str = " ".join(badges)
+            amt_cls = "pfa-row-amt pfa-row-amt-reward" if tx.is_reward else "pfa-row-amt"
+            title_text = tx.description or (tx.category_name or "Pengeluaran")
+            sub_text = (
+                f"#{tx.id} | {format_indonesian_date(tx.transaction_date)} | "
+                f"{tx.category_name or 'Tanpa Kategori'} | {tx.account_name or 'Tanpa Akun'}"
+            )
+            with st.container(border=True):
+                rc1, rc2, rc3, rc4 = st.columns([2.9, 1.25, 0.85, 0.85], vertical_alignment="center")
+                with rc1:
+                    st.markdown(
+                        f'<div class="pfa-row-title">{html.escape(title_text)} {badge_str}</div>'
+                        f'<div class="pfa-row-sub">{html.escape(sub_text)}</div>',
+                        unsafe_allow_html=True,
+                    )
+                with rc2:
+                    st.markdown(
+                        f'<div class="{amt_cls}">{html.escape(format_rupiah(tx.amount))}</div>',
+                        unsafe_allow_html=True,
+                    )
+                if is_deleted:
+                    with rc3:
+                        st.caption("Dihapus")
+                    with rc4:
+                        if st.button(
+                            "Pulihkan",
+                            key=f"restore_tx_row_{tx.id}",
+                            type="primary",
+                            width="stretch",
+                            disabled=period_closed,
+                        ):
+                            try:
+                                service.restore_transaction(tx.id)
+                                queue_toast(f"Transaksi #{tx.id} berhasil dipulihkan.")
+                                st.rerun()
+                            except ValidationError as exc:
+                                st.session_state["tx_row_error"] = f"Gagal memulihkan: {exc}"
+                                st.rerun()
+                else:
+                    with rc3:
+                        if st.button(
+                            "Edit",
+                            key=f"edit_tx_row_{tx.id}",
+                            type="primary" if is_editing else "secondary",
+                            width="stretch",
+                            disabled=period_closed,
+                        ):
+                            st.session_state[EDIT_TX_STATE_KEY] = int(tx.id)
+                            st.rerun()
+                    with rc4:
+                        if st.button(
+                            "Hapus",
+                            key=f"del_tx_row_{tx.id}",
+                            type="secondary",
+                            width="stretch",
+                            disabled=period_closed,
+                            help="Bisa dipulihkan lagi lewat centang 'Tampilkan yang dihapus'.",
+                        ):
+                            try:
+                                service.soft_delete_transaction(tx.id)
+                                if st.session_state.get(EDIT_TX_STATE_KEY) == tx.id:
+                                    st.session_state.pop(EDIT_TX_STATE_KEY, None)
+                                queue_toast(f"Transaksi #{tx.id} berhasil dihapus.")
+                                st.rerun()
+                            except ValidationError as exc:
+                                st.session_state["tx_row_error"] = f"Gagal menghapus: {exc}"
+                                st.rerun()
+

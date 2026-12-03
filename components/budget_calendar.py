@@ -302,13 +302,31 @@ def render_budget_calendar_panel(
     month: int,
     reference_date: date,
     selected_date: date | None,
+    is_trial_zero: bool = False,
 ) -> None:
     """Merender Kalender Budget Bulanan untuk kolom kiri (65%) tanpa deretan 31 tombol."""
     import streamlit as st
 
-    from utils.ui_theme import badge_html
+    from utils.ui_theme import badge_html, note_html
 
     daily = list(snapshot.daily_summaries)
+    if is_trial_zero:
+        st.markdown(
+            '<div class="pfa-section-title">'
+            f"<span>Kalender Budget {html.escape(format_month_year(year, month))}</span>"
+            f"{badge_html('Target Rp0 (Belum Diatur)', 'yellow')}"
+            "</div>",
+            unsafe_allow_html=True,
+        )
+        st.markdown(
+            note_html(
+                "Kalender harian akan otomatis terisi setelah kamu klik 'Ubah Target Budget' di atas.",
+                "info",
+            ),
+            unsafe_allow_html=True,
+        )
+        return
+
     stats = compute_calendar_month_stats(daily)
 
     adherence_text = (
@@ -345,6 +363,7 @@ def render_date_detail_panel(
     reference_date: date,
     categories: Sequence,
     accounts: Sequence,
+    is_trial_zero: bool = False,
 ) -> date:
     """Merender Panel Detail Tanggal untuk kolom kanan (35%), otomatis terbuka di Hari Ini."""
     import streamlit as st
@@ -416,14 +435,21 @@ def render_date_detail_panel(
     st.markdown(
         '<div class="pfa-detail-head">'
         f'<div class="pfa-detail-date">{html.escape(format_indonesian_date(selected_date, include_weekday=True))}</div>'
-        f"<div>{badge_html(label, tone)}"
+        f"<div>{badge_html('Belum Diatur', 'yellow') if is_trial_zero else badge_html(label, tone)}"
         + (" " + badge_html("Hari Ini", "teal", icon=False) if selected_date == reference_date else "")
         + (" " + badge_html("Periode Tertutup", "neutral") if period_closed else "")
         + "</div></div>",
         unsafe_allow_html=True,
     )
 
-    if day.is_elapsed:
+    if is_trial_zero:
+        tiles = [
+            ("Jatah Hari Ini", format_rupiah(0), "Target belum diatur", "teal"),
+            ("Terpakai", format_rupiah(day.actual_today), "Dari budget harian", ""),
+            ("Pengeluaran Reward", format_rupiah(day.reward_spending_today), "Di luar budget harian", ""),
+            ("Sisa ke Besok", format_rupiah(0), "Target belum diatur", ""),
+        ]
+    elif day.is_elapsed:
         tiles = [
             ("Jatah Hari Ini", format_rupiah(day.effective_available_today), "Dasar + sisa kemarin", "teal"),
             ("Terpakai", format_rupiah(day.actual_today), "Dari budget harian", "red" if code == "over" else ""),

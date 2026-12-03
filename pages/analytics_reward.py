@@ -17,6 +17,7 @@ from components.charts import (
 )
 from components.metrics import render_empty_state, render_metric_card
 from components.quick_input import flush_toast, queue_toast
+from components.section_nav import render_section_nav
 from components.sidebar import get_active_context
 from models.validators import ValidationError
 from utils.date_utils import INDONESIAN_WEEKDAYS
@@ -28,6 +29,12 @@ from utils.formatting import (
     format_signed_rupiah,
 )
 from utils.ui_theme import appbar_html, badge_html, note_html, stat_strip_html
+
+SECTION_STATE_KEY = "analytics_active_section"
+SECTIONS: tuple[str, ...] = (
+    "Tren & Ringkasan Bulanan",
+    "Evaluasi Reward & Tutup Periode",
+)
 
 # Mapping seluruh 8 indikator ke istilah sehari-hari yang mudah dipahami
 FRIENDLY_KPI_LABELS: dict[str, str] = {
@@ -134,17 +141,12 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-tab_analytics, tab_reward = st.tabs(
-    [
-        "Tren & Ringkasan Bulanan",
-        "Evaluasi Reward & Tutup Periode",
-    ]
-)
+active_section = render_section_nav(SECTIONS, state_key=SECTION_STATE_KEY)
 
 # ==================================================================
-# TAB 1: TREN & RINGKASAN BULANAN
+# BAGIAN 1: TREN & RINGKASAN BULANAN
 # ==================================================================
-with tab_analytics:
+if active_section == "Tren & Ringkasan Bulanan":
     req_display = (
         format_rupiah(ms.required_daily_spending_limit)
         if ms.required_daily_spending_limit is not None
@@ -290,9 +292,9 @@ with tab_analytics:
             )
 
 # ==================================================================
-# TAB 2: EVALUASI REWARD & TUTUP PERIODE
+# BAGIAN 2: EVALUASI REWARD & TUTUP PERIODE
 # ==================================================================
-with tab_reward:
+else:
     st.markdown('<div class="pfa-section-title">Konfirmasi & Penutupan Akhir Bulan</div>', unsafe_allow_html=True)
 
     if period.period_closed:

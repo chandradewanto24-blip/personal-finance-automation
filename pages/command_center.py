@@ -1,11 +1,12 @@
 """Halaman 1: Ringkasan & Kalender.
 
 Tata letak 2 kolom bergaya aplikasi bank digital modern:
+- Tombol cepat Ubah Target Budget & Ubah Saldo Awal Akun langsung di halaman utama.
 - Kolom kiri (sekitar 65%): Catat Cepat 1 baris, kartu utama Sisa Jatah Hari Ini,
   Kalender Budget Bulanan, dan ringkasan arus kas bulan ini.
 - Kolom kanan (sekitar 35%): Panel Detail Tanggal yang otomatis terbuka di tanggal hari ini,
-  berisi pemilih tanggal ringkas, ringkasan hari itu, daftar transaksi, dan form tambah cepat.
-- Saat database masih kosong (mode Mulai dari 0), tampil panduan 3 langkah sederhana di atas.
+  berisi pemilih tanggal ringkas, ringkasan 2x2, daftar transaksi, dan form tambah cepat.
+- Saat database masih kosong (Mode Trial / Reset ke 0), tampil panduan 3 langkah sederhana di atas.
 """
 
 from __future__ import annotations
@@ -29,12 +30,20 @@ from components.quick_input import (
     QUICK_INPUT_SAMPLES,
     flush_toast,
     parse_with_service,
+    queue_toast,
     quick_save_callback,
     set_text_callback,
 )
 from components.sidebar import get_active_context, request_period_switch
-from config.settings import get_database_backend, get_database_path
+from config.settings import (
+    ACCOUNT_TYPE_LABELS,
+    ALLOWED_ACCOUNT_TYPES,
+    VALIDATION_LIMITS,
+    get_database_backend,
+    get_database_path,
+)
 from database.bootstrap import load_demo_sandbox
+from models.validators import ValidationError
 from utils.formatting import (
     format_indonesian_date,
     format_month_year,
@@ -53,16 +62,19 @@ from utils.ui_theme import (
 
 QUICK_TEXT_KEY = "cc_quick_text"
 QUICK_ERROR_KEY = "cc_quick_error"
+QUICK_PANEL_KEY = "cc_quick_panel"
 
 flush_toast()
 service, year, month, ref_date = get_active_context()
 periods = service.list_budget_periods()
 categories = service.list_categories(active_only=True)
 accounts = service.list_accounts(active_only=True)
+all_accounts = service.list_accounts(active_only=False)
+active_period, is_period_saved = service.get_or_default_budget_period(year, month)
 snapshot = service.get_dashboard_snapshot(year, month, as_of_date=ref_date)
 ms = snapshot.monthly_summary
 focus = snapshot.focus_day
-rw = snapshot.reward_evaluation
+sandbox_mode = service.get_sandbox_mode()
 
 period_status_text = {
     "past": "Bulan Selesai",
@@ -93,12 +105,196 @@ st.markdown(
 )
 
 # ------------------------------------------------------------------
-# Panduan Awal 3 Langkah saat data masih kosong (Mulai dari 0)
+# Tombol cepat ubah Target Budget & Saldo Awal Akun langsung di halaman utama
+# ------------------------------------------------------------------
+active_quick_panel = st.session_state.get(QUICK_PANEL_KEY)
+qa1, qa2, qa_spacer = st.columns([1.25, 1.35, 2.4], gap="small")
+with qa1:
+    if st.button(
+        "Ubah Target Budget",
+        key="cc_toggle_quick_budget",
+        type="primary" if active_quick_panel == "budget" else "secondary",
+        width="stretch",
+    ):
+        st.session_state[QUICK_PANEL_KEY] = None if active_quick_panel == "budget" else "budget"
+        st.rerun()
+with qa2:
+    acc_btn_label = "Ubah Saldo Awal Akun" if all_accounts else "+ Tambah Akun & Saldo Awal"
+    if st.button(
+        acc_btn_label,
+        key="cc_toggle_quick_account",
+        type="primary" if active_quick_panel == "account" else "secondary",
+        width="stretch",
+    ):
+        st.session_state[QUICK_PANEL_KEY] = None if active_quick_panel == "account" else "account"
+        st.rerun()
+
+if active_quick_panel == "budget":
+    with st.container(border=True):
+        bh1, bh2 = st.columns([4.2, 0.8], vertical_alignment="center")
+        with bh1:
+            st.markdown(f"**Ubah Cepat Target Budget ({format_month_year(year, month)})**")
+        with bh2:
+            if st.button("Tutup", key="cc_close_quick_budget", type="secondary", width="stretch"):
+                st.session_state.pop(QUICK_PANEL_KEY, None)
+                st.rerun()
+        if active_period.period_closed:
+            st.markdown(
+                note_html(
+                    "Bulan ini sudah ditutup. Buka lagi di Analitik & Reward kalau mau ubah target.",
+                    "lock",
+                ),
+                unsafe_allow_html=True,
+            )
+        else:
+            with st.form(f"cc_quick_budget_form_{year}_{month:02d}", border=False):
+                qb1, qb2, qb3 = st.columns([1.4, 1.4, 1.0], vertical_alignment="bottom")
+                with qb1:
+                    qb_monthly = st.number_input(
+                        "Target Budget Bulanan (Rp)",
+                        min_value=1,
+                        value=int(active_period.monthly_budget),
+                        step=100_000,
+                        format="%d",
+                    )
+                with qb2:
+                    qb_daily = st.number_input(
+                        "Budget Dasar Harian (Rp)",
+                        min_value=1,
+                        value=int(active_period.default_daily_budget),
+                        step=10_000,
+                        format="%d",
+                    )
+                with qb3:
+                    qb_save = st.form_submit_button("Simpan Target", type="primary", width="stretch")
+                if qb_save:
+                    try:
+                        saved_p = service.save_budget_period(
+                            year=year,
+                            month=month,
+                            monthly_budget=int(qb_monthly),
+                            default_daily_budget=int(qb_daily),
+                            savings_percentage=int(active_period.savings_percentage),
+                            reward_percentage=int(active_period.reward_percentage),
+                            next_month_buffer_percentage=int(active_period.next_month_buffer_percentage),
+                            maximum_reward=int(active_period.maximum_reward),
+                            rollover_release_percentage=int(active_period.rollover_release_percentage),
+                            max_daily_rollover_cap=active_period.max_daily_rollover_cap,
+                            protected_savings_buffer=int(active_period.protected_savings_buffer),
+                        )
+                        st.session_state.pop(QUICK_PANEL_KEY, None)
+                        request_period_switch(saved_p.year, saved_p.month)
+                        queue_toast(
+                            f"Target {format_month_year(saved_p.year, saved_p.month)} diperbarui jadi "
+                            f"{format_rupiah(saved_p.monthly_budget)}/bulan."
+                        )
+                        st.rerun()
+                    except ValidationError as exc:
+                        st.error(f"Belum bisa disimpan: {exc}")
+
+elif active_quick_panel == "account":
+    with st.container(border=True):
+        ah1, ah2 = st.columns([4.2, 0.8], vertical_alignment="center")
+        with ah1:
+            st.markdown(
+                "**Ubah Cepat Saldo Awal Akun**" if all_accounts else "**Tambah Akun & Saldo Awal**"
+            )
+        with ah2:
+            if st.button("Tutup", key="cc_close_quick_account", type="secondary", width="stretch"):
+                st.session_state.pop(QUICK_PANEL_KEY, None)
+                st.rerun()
+        if all_accounts:
+            acc_pick_map = {
+                f"{a.name} ({ACCOUNT_TYPE_LABELS.get(a.account_type, a.account_type)} | saldo {format_rupiah(a.current_balance)})": a
+                for a in all_accounts
+                if a.id is not None
+            }
+            # Pemilih akun berada di luar form agar input form langsung berganti saat pilih akun lain
+            chosen_label = st.selectbox(
+                "Pilih Akun",
+                options=list(acc_pick_map.keys()),
+                key="cc_quick_acc_select",
+            )
+            chosen_acc = acc_pick_map[chosen_label]
+            assert chosen_acc.id is not None
+            with st.form(f"cc_quick_acc_form_{chosen_acc.id}", border=False):
+                qa_c1, qa_c2, qa_c3, qa_c4 = st.columns([1.3, 1.1, 1.2, 0.9], vertical_alignment="bottom")
+                with qa_c1:
+                    qa_name = st.text_input(
+                        "Nama Akun",
+                        value=chosen_acc.name,
+                        max_chars=VALIDATION_LIMITS.max_account_name_length,
+                    )
+                with qa_c2:
+                    t_opts = list(ALLOWED_ACCOUNT_TYPES)
+                    qa_type = st.selectbox(
+                        "Jenis Akun",
+                        options=t_opts,
+                        index=t_opts.index(chosen_acc.account_type) if chosen_acc.account_type in t_opts else 0,
+                        format_func=lambda t: ACCOUNT_TYPE_LABELS.get(t, t),
+                    )
+                with qa_c3:
+                    qa_initial = st.text_input("Saldo Awal (Rp)", value=str(chosen_acc.initial_balance))
+                with qa_c4:
+                    qa_save = st.form_submit_button("Simpan Saldo", type="primary", width="stretch")
+                if qa_save:
+                    try:
+                        updated_a = service.update_account(
+                            chosen_acc.id,
+                            name=qa_name,
+                            account_type=qa_type,
+                            initial_balance=qa_initial,  # type: ignore[arg-type]
+                            is_active=chosen_acc.is_active,
+                        )
+                        st.session_state.pop(QUICK_PANEL_KEY, None)
+                        queue_toast(
+                            f"Saldo awal '{updated_a.name}' diubah (saldo sekarang {format_rupiah(updated_a.current_balance)})."
+                        )
+                        st.rerun()
+                    except ValidationError as exc:
+                        st.error(f"Belum bisa disimpan: {exc}")
+        else:
+            with st.form("cc_quick_add_first_acc_form", border=False):
+                na1, na2, na3, na4 = st.columns([1.3, 1.1, 1.2, 0.9], vertical_alignment="bottom")
+                with na1:
+                    na_name = st.text_input(
+                        "Nama Akun",
+                        placeholder="Contoh: Bank BCA",
+                        max_chars=VALIDATION_LIMITS.max_account_name_length,
+                    )
+                with na2:
+                    na_type = st.selectbox(
+                        "Jenis Akun",
+                        options=list(ALLOWED_ACCOUNT_TYPES),
+                        format_func=lambda t: ACCOUNT_TYPE_LABELS.get(t, t),
+                    )
+                with na3:
+                    na_bal = st.text_input("Saldo Awal (Rp)", value="0")
+                with na4:
+                    na_save = st.form_submit_button("Tambah Akun", type="primary", width="stretch")
+                if na_save:
+                    try:
+                        created_a = service.create_account(
+                            name=na_name,
+                            account_type=na_type,
+                            initial_balance=na_bal or 0,  # type: ignore[arg-type]
+                        )
+                        st.session_state.pop(QUICK_PANEL_KEY, None)
+                        queue_toast(
+                            f"Akun '{created_a.name}' ditambahkan dengan saldo {format_rupiah(created_a.initial_balance)}."
+                        )
+                        st.rerun()
+                    except ValidationError as exc:
+                        st.error(f"Belum bisa disimpan: {exc}")
+
+# ------------------------------------------------------------------
+# Panduan Awal 3 Langkah saat data masih kosong (Mode Trial / Mulai dari 0)
 # ------------------------------------------------------------------
 has_accounts = len(accounts) > 0
 has_periods = len(periods) > 0
 has_categories = len(categories) > 0
 is_clean_onboarding = (not has_accounts) or (not has_periods)
+is_trial_zero = sandbox_mode == "clean" and not is_period_saved
 
 if is_clean_onboarding and ms.active_transaction_count == 0:
     st.markdown(
@@ -154,7 +350,7 @@ if is_clean_onboarding and ms.active_transaction_count == 0:
                 new_periods = service.list_budget_periods()
                 ny, nm = resolve_default_active_period(new_periods, ref_date)
                 request_period_switch(ny, nm)
-                st.session_state["pfa_toast"] = "Data contoh berhasil dimuat."
+                queue_toast("Data contoh berhasil dimuat.")
                 st.rerun()
 
     st.divider()
@@ -230,7 +426,24 @@ with left_col:
         st.markdown(note_html(f"Belum tersimpan: {quick_error}", "lock"), unsafe_allow_html=True)
 
     # 2. Hero Card Sisa Jatah Hari Ini
-    if focus is not None:
+    if is_trial_zero:
+        st.markdown(
+            hero_card_html(
+                label="Sisa Jatah Hari Ini",
+                amount_text=format_rupiah(0),
+                subtitle="Target budget bulan ini masih Rp0. Klik 'Ubah Target Budget' di atas untuk mulai.",
+                badge=badge_html("Belum Diatur", "yellow"),
+                breakdown=[
+                    ("Budget Dasar", format_rupiah(0)),
+                    ("Tambahan Kemarin", format_rupiah(0)),
+                    ("Jatah Hari Ini", format_rupiah(0)),
+                    ("Terpakai", format_rupiah(ms.core_budget_expense)),
+                ],
+                negative=False,
+            ),
+            unsafe_allow_html=True,
+        )
+    elif focus is not None:
         remaining_today = focus.effective_available_today - focus.actual_today
         is_today = focus.target_date == ref_date
         hero_label = (
@@ -288,15 +501,22 @@ with left_col:
     # 4. Ringkasan Bulanan (2 baris x 3 kartu lega, tidak pernah terpotong)
     st.markdown('<div class="pfa-section-title">Ringkasan Bulan Ini</div>', unsafe_allow_html=True)
     ledger = snapshot.ledger_summary
+    target_caption = (
+        "Target belum diatur"
+        if is_trial_zero
+        else f"Dari target {format_rupiah(ms.monthly_budget)}"
+    )
     req_limit = (
-        format_rupiah(ms.required_daily_spending_limit)
+        "Belum diatur"
+        if is_trial_zero
+        else format_rupiah(ms.required_daily_spending_limit)
         if ms.required_daily_spending_limit is not None
         else "Bulan selesai"
     )
     st.markdown(
         stat_strip_html(
             [
-                ("Terpakai dari Budget", format_rupiah(ms.core_budget_expense), f"Dari target {format_rupiah(ms.monthly_budget)}", "teal"),
+                ("Terpakai dari Budget", format_rupiah(ms.core_budget_expense), target_caption, "teal"),
                 ("Pengeluaran Reward ★", format_rupiah(ms.reward_expense), "Di luar jatah harian", "amber"),
                 ("Total Pengeluaran", format_rupiah(ms.total_cash_outflow), "Budget + Reward", ""),
                 ("Total Pemasukan", format_rupiah(ms.total_cash_inflow), f"{len(snapshot.incomes)} catatan masuk", "green"),
@@ -327,6 +547,7 @@ with right_col:
         reference_date=ref_date,
         categories=categories,
         accounts=accounts,
+        is_trial_zero=is_trial_zero,
     )
 
 with calendar_slot:
@@ -336,4 +557,5 @@ with calendar_slot:
         month=month,
         reference_date=ref_date,
         selected_date=selected_date,
+        is_trial_zero=is_trial_zero,
     )

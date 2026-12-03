@@ -1,11 +1,13 @@
 """Halaman 3: Dompet & Saldo.
 
-Menampilkan kartu saldo tiap akun, pencatatan pemasukan, transfer antar akun,
-pencocokan saldo aktual, serta tambah, ubah, dan hapus akun.
+Menampilkan ringkasan saldo, kartu tiap akun dengan tombol Edit & Hapus langsung di tempatnya,
+panel edit akun inline, serta navigasi bagian berbasis session_state (Catat Pemasukan,
+Transfer Antar Akun, Cocokkan Saldo, dan Tambah Akun Baru) tanpa loncat balik ke tab awal.
 """
 
 from __future__ import annotations
 
+import html
 from datetime import date
 
 import pandas as pd
@@ -13,6 +15,7 @@ import streamlit as st
 
 from components.metrics import render_empty_state
 from components.quick_input import default_entry_date, flush_toast, queue_toast
+from components.section_nav import render_section_nav, set_section_nav
 from components.sidebar import get_active_context
 from config.settings import (
     ACCOUNT_TYPE_LABELS,
@@ -29,12 +32,20 @@ from utils.formatting import (
     format_signed_rupiah,
 )
 from utils.ui_theme import (
-    account_card_html,
-    account_grid_html,
+    ACCOUNT_TYPE_ICONS,
     appbar_html,
     badge_html,
     note_html,
     stat_strip_html,
+)
+
+SECTION_STATE_KEY = "wallets_active_section"
+EDIT_ACC_STATE_KEY = "wallets_editing_account_id"
+SECTIONS: tuple[str, ...] = (
+    "Catat Pemasukan",
+    "Transfer Antar Akun",
+    "Cocokkan Saldo",
+    "Tambah Akun Baru",
 )
 
 flush_toast()
@@ -52,7 +63,7 @@ all_reconciliations = service.list_reconciliations()
 st.markdown(
     appbar_html(
         f"Dompet & Saldo ({format_month_year(year, month)})",
-        "Cek saldo tiap rekening, catat pemasukan, transfer, atau atur daftar akun.",
+        "Cek saldo tiap rekening, ubah atau hapus akun langsung dari kartunya, dan catat arus kas.",
         pills=[
             badge_html(f"{ledger.active_account_count} Akun Aktif", "teal", icon=False),
             badge_html(
@@ -65,7 +76,7 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-# 4 kartu saldo utama yang lega
+# 4 kartu ringkasan saldo utama
 st.markdown(
     stat_strip_html(
         [
@@ -79,38 +90,146 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-# Grid kartu akun modern
-st.markdown('<div class="pfa-section-title">Daftar Akun</div>', unsafe_allow_html=True)
+# Header daftar akun + tombol cepat tambah akun
+hdr_left, hdr_right = st.columns([3.4, 1.0], vertical_alignment="center")
+with hdr_left:
+    st.markdown('<div class="pfa-section-title">Daftar Akun</div>', unsafe_allow_html=True)
+with hdr_right:
+    if st.button("+ Tambah Akun", key="wallets_jump_add_acc", type="secondary", width="stretch"):
+        set_section_nav(SECTION_STATE_KEY, "Tambah Akun Baru")
+        st.session_state.pop(EDIT_ACC_STATE_KEY, None)
+        st.rerun()
+
+# Grid 3 kolom native Streamlit dengan tombol Edit & Hapus langsung di setiap kartu akun
+action_error = st.session_state.pop("wallets_action_error", None)
+if action_error:
+    st.error(action_error)
+
 if all_accounts:
-    cards = []
-    for acc in all_accounts:
-        delta = acc.current_balance - acc.initial_balance
-        delta_text = f"Saldo awal {format_rupiah(acc.initial_balance)} ({format_signed_rupiah(delta)})"
-        cards.append(
-            account_card_html(
-                name=acc.name,
-                account_type=acc.account_type,
-                type_label=ACCOUNT_TYPE_LABELS.get(acc.account_type, acc.account_type),
-                balance_text=format_rupiah(acc.current_balance),
-                subtitle=delta_text,
-                is_active=acc.is_active,
+    for row_start in range(0, len(all_accounts), 3):
+        row_accs = all_accounts[row_start : row_start + 3]
+        cols = st.columns(3, gap="medium")
+        for col, acc in zip(cols, row_accs):
+            assert acc.id is not None
+            delta = acc.current_balance - acc.initial_balance
+            delta_text = f"Saldo awal {format_rupiah(acc.initial_balance)} ({format_signed_rupiah(delta)})"
+            icon = ACCOUNT_TYPE_ICONS.get(acc.account_type, "💼")
+            type_label = ACCOUNT_TYPE_LABELS.get(acc.account_type, acc.account_type)
+            status_badge = (
+                badge_html(type_label, "teal", icon=False)
+                if acc.is_active
+                else badge_html("Nonaktif", "neutral")
             )
-        )
-    st.markdown(account_grid_html(cards), unsafe_allow_html=True)
+            accent_cls = f"pfa-acc-accent pfa-acc-accent-{html.escape(acc.account_type)}"
+            with col:
+                with st.container(border=True):
+                    st.markdown(
+                        f'<div class="{accent_cls}"></div>'
+                        f'<div class="pfa-acc-name"><span class="pfa-acc-icon">{icon}</span> {html.escape(acc.name)}</div>'
+                        f'<div class="pfa-acc-balance pfa-num">{html.escape(format_rupiah(acc.current_balance))}</div>'
+                        f"<div>{status_badge}</div>"
+                        f'<div class="pfa-acc-sub">{html.escape(delta_text)}</div>',
+                        unsafe_allow_html=True,
+                    )
+                    b_edit, b_del = st.columns(2, gap="small")
+                    with b_edit:
+                        is_editing = st.session_state.get(EDIT_ACC_STATE_KEY) == acc.id
+                        if st.button(
+                            "Sedang Diedit" if is_editing else "Edit",
+                            key=f"wallet_card_edit_{acc.id}",
+                            type="primary" if is_editing else "secondary",
+                            width="stretch",
+                        ):
+                            st.session_state[EDIT_ACC_STATE_KEY] = int(acc.id)
+                            st.rerun()
+                    with b_del:
+                        if st.button(
+                            "Hapus",
+                            key=f"wallet_card_del_{acc.id}",
+                            type="secondary",
+                            width="stretch",
+                            help="Hapus akun permanen jika belum punya riwayat transaksi.",
+                        ):
+                            try:
+                                service.delete_account(acc.id)
+                                if st.session_state.get(EDIT_ACC_STATE_KEY) == acc.id:
+                                    st.session_state.pop(EDIT_ACC_STATE_KEY, None)
+                                queue_toast(f"Akun '{acc.name}' berhasil dihapus.")
+                                st.rerun()
+                            except ValidationError as exc:
+                                st.session_state["wallets_action_error"] = str(exc)
+                                st.rerun()
 else:
     render_empty_state(
         "Belum Ada Akun",
-        "Tambah rekening bank, e-wallet, atau uang tunai pertamamu di tab Kelola Akun di bawah.",
+        "Tambah rekening bank, e-wallet, atau uang tunai pertamamu di bagian Tambah Akun Baru di bawah.",
     )
 
-# Tab operasi dompet & saldo
-tab_income, tab_transfer, tab_reconcile, tab_manage = st.tabs(
-    [
-        "Catat Pemasukan",
-        "Transfer Antar Akun",
-        "Cocokkan Saldo",
-        "Kelola Akun",
-    ]
+# Panel Edit Akun inline (otomatis terbuka saat tombol Edit pada kartu akun diklik)
+editing_acc_id = st.session_state.get(EDIT_ACC_STATE_KEY)
+editing_acc = next((a for a in all_accounts if a.id == editing_acc_id), None)
+if editing_acc is not None and editing_acc.id is not None:
+    with st.container(border=True):
+        eh1, eh2 = st.columns([4.0, 1.0], vertical_alignment="center")
+        with eh1:
+            st.markdown(f"**Edit Akun: {editing_acc.name}**")
+        with eh2:
+            if st.button("Tutup", key="wallet_close_edit_panel", type="secondary", width="stretch"):
+                st.session_state.pop(EDIT_ACC_STATE_KEY, None)
+                st.rerun()
+
+        with st.form(f"wallet_inline_edit_form_{editing_acc.id}", border=False):
+            ec1, ec2, ec3 = st.columns([1.4, 1.1, 1.2])
+            with ec1:
+                e_name = st.text_input(
+                    "Nama Akun",
+                    value=editing_acc.name,
+                    max_chars=VALIDATION_LIMITS.max_account_name_length,
+                )
+            with ec2:
+                type_list = list(ALLOWED_ACCOUNT_TYPES)
+                e_type = st.selectbox(
+                    "Jenis Akun",
+                    options=type_list,
+                    index=type_list.index(editing_acc.account_type) if editing_acc.account_type in type_list else 0,
+                    format_func=lambda t: ACCOUNT_TYPE_LABELS.get(t, t),
+                )
+            with ec3:
+                e_initial = st.text_input(
+                    "Saldo Awal (Rp)",
+                    value=str(editing_acc.initial_balance),
+                    help="Saldo sekarang otomatis dihitung ulang dari saldo awal dan semua riwayatnya.",
+                )
+            ef1, ef2 = st.columns([2.0, 1.0], vertical_alignment="center")
+            with ef1:
+                e_active = st.checkbox("Akun aktif", value=editing_acc.is_active)
+            with ef2:
+                save_acc_btn = st.form_submit_button("Simpan Perubahan Akun", type="primary", width="stretch")
+
+            if save_acc_btn:
+                try:
+                    updated = service.update_account(
+                        editing_acc.id,
+                        name=e_name,
+                        account_type=e_type,
+                        initial_balance=e_initial,  # type: ignore[arg-type]
+                        is_active=bool(e_active),
+                    )
+                    st.session_state.pop(EDIT_ACC_STATE_KEY, None)
+                    queue_toast(
+                        f"Akun '{updated.name}' diperbarui (saldo sekarang {format_rupiah(updated.current_balance)})."
+                    )
+                    st.rerun()
+                except ValidationError as exc:
+                    st.error(f"Gagal mengubah akun: {exc}")
+
+st.markdown("")
+
+# Navigasi bagian tersimpan di session_state (tidak pernah loncat balik ke tab pertama)
+active_section = render_section_nav(
+    SECTIONS,
+    state_key=SECTION_STATE_KEY,
+    default="Tambah Akun Baru" if not all_accounts else "Catat Pemasukan",
 )
 
 acc_options = {
@@ -122,10 +241,13 @@ acc_options = {
 }
 acc_labels = list(acc_options.keys())
 
-# --- TAB 1: CATAT PEMASUKAN ---
-with tab_income:
+# --- BAGIAN 1: CATAT PEMASUKAN ---
+if active_section == "Catat Pemasukan":
     if not acc_labels:
-        st.markdown(note_html("Buat minimal 1 akun aktif dulu di tab Kelola Akun.", "warn"), unsafe_allow_html=True)
+        st.markdown(
+            note_html("Buat minimal 1 akun aktif dulu di bagian Tambah Akun Baru.", "warn"),
+            unsafe_allow_html=True,
+        )
     else:
         with st.form("record_income_form", clear_on_submit=True, border=True):
             c1, c2 = st.columns(2)
@@ -165,44 +287,37 @@ with tab_income:
         unsafe_allow_html=True,
     )
     if month_incomes:
-        inc_df = pd.DataFrame(
-            [
-                {
-                    "ID": inc.id,
-                    "Tanggal": inc.entry_date.isoformat(),
-                    "Akun": inc.account_name or f"Akun #{inc.account_id}",
-                    "Sumber": inc.source,
-                    "Nominal": format_rupiah(inc.amount),
-                    "Catatan": inc.notes or "-",
-                }
-                for inc in reversed(month_incomes)
-            ]
-        )
-        st.dataframe(inc_df, width="stretch", hide_index=True)
-
-        inc_del_map = {
-            f"#{inc.id} | {format_indonesian_date(inc.entry_date)} | {format_rupiah(inc.amount)} | {inc.source}": int(
-                inc.id
-            )
-            for inc in reversed(month_incomes)
-            if inc.id is not None
-        }
-        d1, d2 = st.columns([3, 1], vertical_alignment="bottom")
-        with d1:
-            sel_inc_del = st.selectbox("Pilih pemasukan untuk dihapus", options=list(inc_del_map.keys()))
-        with d2:
-            if st.button("Hapus Pemasukan", type="secondary", width="stretch"):
-                try:
-                    service.soft_delete_income(inc_del_map[sel_inc_del])
-                    queue_toast("Pemasukan dihapus dan saldo akun diperbarui.")
-                    st.rerun()
-                except ValidationError as exc:
-                    st.error(str(exc))
+        for inc in reversed(month_incomes):
+            assert inc.id is not None
+            with st.container(border=True):
+                ic1, ic2, ic3 = st.columns([3.0, 1.3, 0.9], vertical_alignment="center")
+                with ic1:
+                    st.markdown(
+                        f'<div class="pfa-row-title">{html.escape(inc.source)}</div>'
+                        f'<div class="pfa-row-sub">{html.escape(format_indonesian_date(inc.entry_date))} | '
+                        f'{html.escape(inc.account_name or f"Akun #{inc.account_id}")}'
+                        + (f" | {html.escape(inc.notes)}" if inc.notes else "")
+                        + "</div>",
+                        unsafe_allow_html=True,
+                    )
+                with ic2:
+                    st.markdown(
+                        f'<div class="pfa-row-amt">+{html.escape(format_rupiah(inc.amount))}</div>',
+                        unsafe_allow_html=True,
+                    )
+                with ic3:
+                    if st.button("Hapus", key=f"del_inc_row_{inc.id}", type="secondary", width="stretch"):
+                        try:
+                            service.soft_delete_income(inc.id)
+                            queue_toast(f"Pemasukan {format_rupiah(inc.amount)} dihapus dan saldo diperbarui.")
+                            st.rerun()
+                        except ValidationError as exc:
+                            st.error(str(exc))
     else:
         st.caption(f"Belum ada pemasukan di bulan {format_month_year(year, month)}.")
 
-# --- TAB 2: TRANSFER ANTAR AKUN ---
-with tab_transfer:
+# --- BAGIAN 2: TRANSFER ANTAR AKUN ---
+elif active_section == "Transfer Antar Akun":
     if len(acc_labels) < 2:
         st.markdown(note_html("Perlu minimal 2 akun aktif untuk melakukan transfer.", "warn"), unsafe_allow_html=True)
     else:
@@ -270,10 +385,10 @@ with tab_transfer:
     else:
         st.caption("Belum ada riwayat transfer.")
 
-# --- TAB 3: COCOKKAN SALDO (REKONSILIASI) ---
-with tab_reconcile:
+# --- BAGIAN 3: COCOKKAN SALDO ---
+elif active_section == "Cocokkan Saldo":
     if not acc_labels:
-        st.markdown(note_html("Buat akun dulu di tab Kelola Akun.", "warn"), unsafe_allow_html=True)
+        st.markdown(note_html("Buat akun dulu di bagian Tambah Akun Baru.", "warn"), unsafe_allow_html=True)
     else:
         with st.form("reconcile_form", clear_on_submit=True, border=True):
             r1, r2 = st.columns(2)
@@ -327,102 +442,39 @@ with tab_reconcile:
     else:
         st.caption("Belum ada riwayat pencocokan saldo.")
 
-# --- TAB 4: KELOLA AKUN (TAMBAH, EDIT, & HAPUS PENUH) ---
-with tab_manage:
-    col_add, col_edit = st.columns(2, gap="large")
-
-    with col_add:
-        st.markdown('<div class="pfa-section-title">Tambah Akun Baru</div>', unsafe_allow_html=True)
-        with st.form("create_account_form", clear_on_submit=True, border=True):
+# --- BAGIAN 4: TAMBAH AKUN BARU ---
+else:
+    st.markdown('<div class="pfa-section-title">Tambah Akun Baru</div>', unsafe_allow_html=True)
+    with st.form("create_account_form", clear_on_submit=True, border=True):
+        a1, a2, a3 = st.columns([1.4, 1.1, 1.2])
+        with a1:
             new_acc_name = st.text_input(
                 "Nama Akun",
                 max_chars=VALIDATION_LIMITS.max_account_name_length,
                 placeholder="Contoh: Bank Jago, OVO, Dompet Tunai",
             )
+        with a2:
             new_acc_type = st.selectbox(
                 "Jenis Akun",
                 options=list(ALLOWED_ACCOUNT_TYPES),
                 format_func=lambda t: ACCOUNT_TYPE_LABELS.get(t, t),
             )
+        with a3:
             new_acc_balance = st.text_input(
                 "Saldo Awal (Rp)",
                 value="0",
                 help="Isi saldo awal pakai angka rupiah bulat.",
             )
-            if st.form_submit_button("Tambah Akun", type="primary", width="stretch"):
-                try:
-                    created_acc = service.create_account(
-                        name=new_acc_name,
-                        account_type=new_acc_type,
-                        initial_balance=new_acc_balance or 0,  # type: ignore[arg-type]
-                    )
-                    queue_toast(
-                        f"Akun '{created_acc.name}' ditambahkan dengan saldo awal {format_rupiah(created_acc.initial_balance)}."
-                    )
-                    st.rerun()
-                except ValidationError as exc:
-                    st.error(f"Gagal menambahkan akun: {exc}")
-
-    with col_edit:
-        st.markdown('<div class="pfa-section-title">Ubah atau Hapus Akun</div>', unsafe_allow_html=True)
-        if not all_accounts:
-            st.caption("Belum ada akun untuk diubah.")
-        else:
-            edit_map = {
-                f"{a.name} ({ACCOUNT_TYPE_LABELS.get(a.account_type, a.account_type)})"
-                + (" [Nonaktif]" if not a.is_active else ""): a
-                for a in all_accounts
-                if a.id is not None
-            }
-            chosen_acc_label = st.selectbox("Pilih Akun", options=list(edit_map.keys()), key="edit_acc_select")
-            chosen_acc = edit_map[chosen_acc_label]
-            assert chosen_acc.id is not None
-
-            with st.form(f"edit_account_form_{chosen_acc.id}", border=True):
-                e_name = st.text_input(
-                    "Nama Akun",
-                    value=chosen_acc.name,
-                    max_chars=VALIDATION_LIMITS.max_account_name_length,
+        if st.form_submit_button("Tambah Akun", type="primary"):
+            try:
+                created_acc = service.create_account(
+                    name=new_acc_name,
+                    account_type=new_acc_type,
+                    initial_balance=new_acc_balance or 0,  # type: ignore[arg-type]
                 )
-                type_list = list(ALLOWED_ACCOUNT_TYPES)
-                e_type = st.selectbox(
-                    "Jenis Akun",
-                    options=type_list,
-                    index=type_list.index(chosen_acc.account_type) if chosen_acc.account_type in type_list else 0,
-                    format_func=lambda t: ACCOUNT_TYPE_LABELS.get(t, t),
+                queue_toast(
+                    f"Akun '{created_acc.name}' ditambahkan dengan saldo awal {format_rupiah(created_acc.initial_balance)}."
                 )
-                e_initial = st.text_input(
-                    "Saldo Awal (Rp)",
-                    value=str(chosen_acc.initial_balance),
-                    help="Saldo sekarang otomatis dihitung ulang dari saldo awal dan semua riwayatnya.",
-                )
-                e_active = st.checkbox("Akun aktif", value=chosen_acc.is_active)
-                if st.form_submit_button("Simpan Perubahan Akun", type="primary", width="stretch"):
-                    try:
-                        updated = service.update_account(
-                            chosen_acc.id,
-                            name=e_name,
-                            account_type=e_type,
-                            initial_balance=e_initial,  # type: ignore[arg-type]
-                            is_active=bool(e_active),
-                        )
-                        queue_toast(
-                            f"Akun '{updated.name}' diperbarui (saldo terkini {format_rupiah(updated.current_balance)})."
-                        )
-                        st.rerun()
-                    except ValidationError as exc:
-                        st.error(f"Gagal mengubah akun: {exc}")
-
-            if st.button(
-                f"Hapus Akun '{chosen_acc.name}'",
-                key=f"del_acc_{chosen_acc.id}",
-                type="secondary",
-                width="stretch",
-                help="Bisa dihapus kalau akun ini belum punya riwayat transaksi, pemasukan, atau transfer.",
-            ):
-                try:
-                    service.delete_account(chosen_acc.id)
-                    queue_toast(f"Akun '{chosen_acc.name}' berhasil dihapus.")
-                    st.rerun()
-                except ValidationError as exc:
-                    st.error(str(exc))
+                st.rerun()
+            except ValidationError as exc:
+                st.error(f"Gagal menambahkan akun: {exc}")
