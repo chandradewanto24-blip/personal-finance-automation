@@ -58,16 +58,16 @@ pills = [
         "Periode Tertutup" if period_closed else "Periode Terbuka",
         "neutral" if period_closed else "green",
         title=(
-            "Bulan ini sudah ditutup. Buka lagi di Analitik & Reward jika perlu mengubah transaksi."
+            "Bulan ini sudah ditutup. Buka lagi di Analitik & Reward kalau mau ubah transaksi."
             if period_closed
-            else "Bulan ini terbuka untuk mencatat transaksi."
+            else "Bulan ini masih aktif dan bisa diisi transaksi."
         ),
     )
 ]
 st.markdown(
     appbar_html(
         f"Transaksi ({format_month_year(year, month)})",
-        "Catat pengeluaran lebih cepat, impor mutasi CSV, dan kelola riwayat transaksi bulanan.",
+        "Catat transaksi cepat, impor mutasi CSV, atau rapikan riwayat bulan ini.",
         pills=pills,
     ),
     unsafe_allow_html=True,
@@ -103,7 +103,7 @@ with tab_input:
         "Tulis transaksi dalam 1 baris",
         key="quick_input_text",
         placeholder='Contoh: "makan siang 35rb bca" atau "tf bca ke gopay 200rb admin 2500"',
-        help="Otomatis mengenali nominal (rb/k/jt), kategori, akun, reward, pemasukan, dan transfer.",
+        help="Otomatis baca nominal (rb/k/jt), kategori, akun, reward, pemasukan, dan transfer.",
     )
 
     if str(raw_text).strip():
@@ -179,7 +179,7 @@ with tab_input:
                 q_is_reward = st.checkbox(
                     "★ Pakai dana Reward",
                     value=parsed.is_reward,
-                    help="Dicatat terpisah dari jatah belanja harian, tetapi tetap masuk total pengeluaran.",
+                    help="Di luar jatah harian, tapi tetap masuk total pengeluaran.",
                 )
             elif q_kind == "income":
                 i1, i2 = st.columns(2)
@@ -221,7 +221,7 @@ with tab_input:
                         q_fee = st.text_input(
                             "Biaya Admin (Rp)",
                             value=str(parsed.fee_amount),
-                            help="Pokok transfer tidak mengurangi budget; hanya biaya admin yang dicatat sebagai pengeluaran.",
+                            help="Uang yang dipindah tidak mengurangi budget, cuma biaya admin yang dihitung keluar.",
                         )
                 q_desc = st.text_input(
                     "Catatan Transfer",
@@ -281,7 +281,7 @@ with tab_input:
     if period_closed:
         st.markdown(
             note_html(
-                f"Bulan {format_month_year(year, month)} sudah ditutup. Buka lagi di Analitik & Reward untuk menambah transaksi.",
+                f"Bulan {format_month_year(year, month)} sudah ditutup. Buka lagi di Analitik & Reward kalau mau tambah transaksi.",
                 "lock",
             ),
             unsafe_allow_html=True,
@@ -303,7 +303,7 @@ with tab_input:
                 amount_text = st.text_input(
                     "Nominal (Rp)",
                     placeholder="Contoh: 45000",
-                    help="Masukkan angka rupiah bulat tanpa koma atau desimal.",
+                    help="Tulis angka rupiah bulat tanpa koma desimal.",
                 )
             with m3:
                 selected_cat = st.selectbox("Kategori", options=["Pilih kategori"] + cat_names)
@@ -313,7 +313,7 @@ with tab_input:
                 selected_acc = st.selectbox(
                     "Sumber Dana",
                     options=["(Tanpa Akun)"] + list(acc_label_map.keys()),
-                    help="Jika dipilih, saldo akun langsung berkurang otomatis.",
+                    help="Kalau dipilih, saldo akun langsung berkurang otomatis.",
                 )
             with m5:
                 description = st.text_input(
@@ -327,13 +327,13 @@ with tab_input:
                 is_reward = st.checkbox(
                     "★ Pakai dana Reward",
                     value=False,
-                    help="Dicatat terpisah dari budget harian, tetap masuk total pengeluaran.",
+                    help="Di luar budget harian, tetap masuk total pengeluaran.",
                 )
             with fl2:
                 is_complete = st.checkbox(
                     "Catatan sudah lengkap",
                     value=True,
-                    help="Hapus centang jika masih sementara (reward tetap terkunci sampai dilengkapi).",
+                    help="Lepas centang kalau catatan masih sementara (reward tetap terkunci sampai lengkap).",
                 )
             with fl3:
                 manual_submit = st.form_submit_button("Simpan Pengeluaran", type="primary", width="stretch")
@@ -341,7 +341,7 @@ with tab_input:
             if manual_submit:
                 try:
                     if selected_cat == "Pilih kategori":
-                        raise ValidationError("Pilih kategori pengeluaran terlebih dahulu.")
+                        raise ValidationError("Pilih kategori dulu.")
                     if not amount_text.strip():
                         raise ValidationError("Isi nominal pengeluaran lebih dari Rp0.")
                     saved_tx = service.record_expense(
@@ -380,7 +380,7 @@ with tab_csv:
             "Pilih Akun Tujuan",
             options=acc_select_options,
             index=1 if len(acc_select_options) > 1 else 0,
-            help="Menghubungkan hasil impor dengan saldo akun dan mencegah data ganda.",
+            help="Biar saldo akun ikut ter-update dan data yang sama tidak masuk dua kali.",
         )
     with u2:
         st.download_button(
@@ -396,13 +396,13 @@ with tab_csv:
         uploaded_file = st.file_uploader(
             "Unggah File Mutasi CSV",
             type=["csv"],
-            help="Mendukung format Debit/Kredit maupun Nominal+Tipe. File diproses langsung di perangkat.",
+            help="Bisa format Debit/Kredit atau Nominal + Tipe. File diproses langsung di sini.",
         )
     with up2:
         use_sample = st.checkbox(
             "Coba pakai CSV contoh",
             value=False,
-            help="Langsung uji pratinjau dan simpan menggunakan file contoh.",
+            help="Coba lihat pratinjau pakai file CSV contoh.",
         )
 
     csv_payload: str | bytes | None = (
@@ -487,7 +487,7 @@ with tab_csv:
                             "green" if preview.ready_count > 0 else "",
                         ),
                         ("Data Ganda Dilewati", str(preview.duplicate_count), "Otomatis dicegah", "amber" if preview.duplicate_count else ""),
-                        ("Bulan Tertutup", str(preview.closed_period_count), "Dilewati demi keamanan", "red" if preview.closed_period_count else ""),
+                        ("Bulan Tertutup", str(preview.closed_period_count), "Bulan sudah dikunci", "red" if preview.closed_period_count else ""),
                         ("Perlu Dicek", str(preview.error_count), "Tanggal/nominal tidak valid", "red" if preview.error_count else ""),
                     ],
                     columns=4,
@@ -535,7 +535,7 @@ with tab_csv:
                     st.rerun()
             else:
                 st.markdown(
-                    note_html("Tidak ada baris baru yang siap disimpan. Data yang sudah pernah masuk otomatis dilewati.", "info"),
+                    note_html("Belum ada baris baru yang bisa disimpan. Data yang sudah pernah masuk otomatis dilewati.", "info"),
                     unsafe_allow_html=True,
                 )
 
@@ -571,7 +571,7 @@ with tab_history:
             [
                 ("Jumlah Transaksi", str(len(active_filtered)), "Sesuai filter aktif", ""),
                 ("Terpakai dari Budget", format_rupiah(eligible_total), "Masuk hitungan budget", "teal"),
-                ("Pengeluaran Reward ★", format_rupiah(reward_total), "Terpisah dari budget", "amber"),
+                ("Pengeluaran Reward ★", format_rupiah(reward_total), "Di luar budget harian", "amber"),
                 ("Total Pengeluaran", format_rupiah(eligible_total + reward_total), "Budget + Reward", ""),
             ],
             columns=4,
@@ -582,7 +582,7 @@ with tab_history:
     if not filtered_txs:
         render_empty_state(
             "Belum Ada Transaksi",
-            "Tidak ada catatan transaksi yang cocok dengan filter di bulan ini.",
+            "Belum ada transaksi yang cocok sama filter ini.",
         )
     else:
         rows = [

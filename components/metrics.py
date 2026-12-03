@@ -10,7 +10,7 @@ from utils.ui_theme import badge_html, note_html, stat_strip_html
 
 
 def status_badge_html(label: str, tone: str = "neutral") -> str:
-    """Menghasilkan HTML badge status dengan ikon, teks eksplisit, dan warna konsisten."""
+    """Menghasilkan HTML badge status dengan ikon, teks jelas, dan warna konsisten."""
     return badge_html(label, tone)
 
 
@@ -38,7 +38,7 @@ def render_metric_card(
     status_label: str | None = None,
     status_tone: str = "neutral",
 ) -> None:
-    """Menampilkan kartu KPI/metrik dengan angka tabular rapi dan badge status opsional."""
+    """Menampilkan kartu ringkasan dengan angka rapi dan badge status opsional."""
     badge_block = (
         f'<div style="margin-bottom:0.25rem;">{status_badge_html(status_label, status_tone)}</div>'
         if status_label
@@ -69,10 +69,10 @@ def render_stat_strip(tiles: list[tuple[str, str, str, str]]) -> None:
 
 
 def render_guardrail_alert(message: str) -> None:
-    """Menampilkan catatan guardrail batas bulanan secara ringkas."""
+    """Menampilkan catatan batas aman bulanan secara ringkas."""
     markup = (
         '<div class="pfa-guardrail">'
-        f"<strong>▲ Guardrail aktif:</strong> {html.escape(message)}"
+        f"<strong>▲ Batas aman aktif:</strong> {html.escape(message)}"
         "</div>"
     )
     st.markdown(markup, unsafe_allow_html=True)

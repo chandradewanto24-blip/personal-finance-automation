@@ -12,9 +12,9 @@ from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
 
-APP_NAME = "Personal Auto-Finance — Kontrol Budget & Ledger"
+APP_NAME = "Catatan Keuangan - Budget Harian & Rekening"
 APP_VERSION = "0.2.0-phase2"
-APP_ENV_LABEL = "Phase 2 — Personal Auto-Finance (SQLite Dummy Lokal)"
+APP_ENV_LABEL = "Mode Simulasi (Data Contoh Lokal)"
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DATA_DIR = PROJECT_ROOT / "data"
@@ -145,82 +145,82 @@ DEFAULT_SETTINGS_RECORDS: tuple[tuple[str, str, str], ...] = (
     (
         "default_monthly_budget",
         str(DEFAULT_BUDGET_CONFIG.monthly_budget),
-        "Default budget bulanan (rupiah integer) untuk periode baru.",
+        "Target budget bulanan bawaan untuk bulan baru (Rp).",
     ),
     (
         "default_daily_budget",
         str(DEFAULT_BUDGET_CONFIG.default_daily_budget),
-        "Default budget dasar harian (rupiah integer) untuk periode baru.",
+        "Budget dasar harian bawaan untuk bulan baru (Rp).",
     ),
     (
         "default_savings_percentage",
         str(DEFAULT_BUDGET_CONFIG.savings_percentage),
-        "Persentase default alokasi tabungan dari penghematan terkonfirmasi.",
+        "Porsi tabungan bawaan dari sisa budget akhir bulan (%).",
     ),
     (
         "default_reward_percentage",
         str(DEFAULT_BUDGET_CONFIG.reward_percentage),
-        "Persentase default alokasi reward dari penghematan terkonfirmasi.",
+        "Porsi reward bawaan dari sisa budget akhir bulan (%).",
     ),
     (
         "default_next_month_buffer_percentage",
         str(DEFAULT_BUDGET_CONFIG.next_month_buffer_percentage),
-        "Persentase default buffer bulan berikutnya dari penghematan terkonfirmasi.",
+        "Porsi cadangan bulan depan bawaan dari sisa budget (%).",
     ),
     (
         "default_maximum_reward",
         str(DEFAULT_BUDGET_CONFIG.maximum_reward),
-        "Batas maksimum reward allowance bulanan (rupiah integer).",
+        "Batas maksimal jatah reward per bulan (Rp).",
     ),
     (
         "default_rollover_release_percentage",
         str(DEFAULT_BUDGET_CONFIG.rollover_release_percentage),
-        "Persentase default rollover positif yang dilepas ke kapasitas harian (0-100%, default 100%).",
+        "Persentase sisa hemat kemarin yang dilepas ke jatah harian (0-100%, bawaan 100%).",
     ),
     (
         "default_max_daily_rollover_cap",
         str(DEFAULT_BUDGET_CONFIG.max_daily_rollover_cap),
-        "Batas maksimum rollover positif per hari (rupiah integer; 0 berarti tanpa batas).",
+        "Batas maksimal tambahan harian dari sisa kemarin (Rp, 0 berarti bebas).",
     ),
     (
         "default_protected_savings_buffer",
         str(DEFAULT_BUDGET_CONFIG.protected_savings_buffer),
-        "Nominal penghematan yang dikunci dari kapasitas belanja harian (rupiah integer, default 0).",
+        "Tabungan yang disisihkan dan tidak ikut masuk jatah belanja harian (Rp).",
     ),
     (
         "pacing_ahead_max",
         str(PACING_THRESHOLDS.ahead_max),
-        "Batas atas Pacing Index untuk status Lebih Hemat dari Rencana.",
+        "Batas atas laju belanja untuk status Lebih Hemat dari Rencana.",
     ),
     (
         "pacing_on_track_max",
         str(PACING_THRESHOLDS.on_track_max),
-        "Batas atas Pacing Index untuk status Sesuai Rencana.",
+        "Batas atas laju belanja untuk status Sesuai Rencana.",
     ),
     (
         "pacing_at_risk_max",
         str(PACING_THRESHOLDS.at_risk_max),
-        "Batas atas Pacing Index untuk status Berisiko (di atas ini Keluar Jalur).",
+        "Batas atas laju belanja untuk status Berisiko (di atas ini Keluar Jalur).",
     ),
     (
         "adherence_excellent_min",
         str(ADHERENCE_THRESHOLDS.excellent_min),
-        "Batas bawah Daily Adherence (%) untuk status Sangat Baik.",
+        "Batas bawah konsistensi harian (%) untuk status Sangat Baik.",
     ),
     (
         "adherence_good_min",
         str(ADHERENCE_THRESHOLDS.good_min),
-        "Batas bawah Daily Adherence (%) untuk status Baik.",
+        "Batas bawah konsistensi harian (%) untuk status Baik.",
     ),
     (
         "adherence_monitor_min",
         str(ADHERENCE_THRESHOLDS.monitor_min),
-        "Batas bawah Daily Adherence (%) untuk status Perlu Dipantau.",
+        "Batas bawah konsistensi harian (%) untuk status Perlu Dipantau.",
     ),
     (
         "reward_min_adherence_pct",
         str(REWARD_POLICY.min_daily_adherence_pct),
-        "Minimal Daily Adherence (%) agar reward bulanan dapat dibuka.",
+        "Minimal konsistensi harian (%) supaya reward bulanan bisa dibuka.",
     ),
 )
 

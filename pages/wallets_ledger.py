@@ -52,7 +52,7 @@ all_reconciliations = service.list_reconciliations()
 st.markdown(
     appbar_html(
         f"Dompet & Saldo ({format_month_year(year, month)})",
-        "Lihat saldo semua akun, catat pemasukan, pindahkan saldo, dan kelola daftar akunmu.",
+        "Cek saldo tiap rekening, catat pemasukan, transfer, atau atur daftar akun.",
         pills=[
             badge_html(f"{ledger.active_account_count} Akun Aktif", "teal", icon=False),
             badge_html(
@@ -100,7 +100,7 @@ if all_accounts:
 else:
     render_empty_state(
         "Belum Ada Akun",
-        "Tambahkan rekening bank, e-wallet, atau tunai pertamamu melalui tab Kelola Akun di bawah.",
+        "Tambah rekening bank, e-wallet, atau uang tunai pertamamu di tab Kelola Akun di bawah.",
     )
 
 # Tab operasi dompet & saldo
@@ -136,7 +136,7 @@ with tab_income:
                 inc_amount = st.text_input(
                     "Nominal Pemasukan (Rp)",
                     placeholder="Contoh: 8500000",
-                    help="Menambah saldo akun tanpa mengubah target budget bulanan.",
+                    help="Saldo akun bertambah, target budget bulanan tetap sama.",
                 )
                 inc_source = st.selectbox("Sumber Pemasukan", options=list(DEFAULT_INCOME_SOURCES))
             inc_notes = st.text_input(
@@ -223,7 +223,7 @@ with tab_transfer:
                 tr_fee = st.text_input(
                     "Biaya Admin (Rp, isi 0 jika gratis)",
                     value="0",
-                    help="Hanya biaya admin (> Rp0) yang otomatis dicatat sebagai pengeluaran.",
+                    help="Cuma biaya admin (> Rp0) yang dihitung jadi pengeluaran.",
                 )
             with t4:
                 tr_notes = st.text_input(
@@ -284,7 +284,7 @@ with tab_reconcile:
                 rec_actual = st.text_input(
                     "Saldo Aktual di Rekening/Dompet (Rp)",
                     placeholder="Contoh: 450000",
-                    help="Selisih antara saldo aktual dan catatan aplikasi akan otomatis disimpan.",
+                    help="Selisih saldo asli dan catatan aplikasi bakal langsung disesuaikan.",
                 )
                 rec_notes = st.text_input(
                     "Catatan (opsional)",
@@ -347,7 +347,7 @@ with tab_manage:
             new_acc_balance = st.text_input(
                 "Saldo Awal (Rp)",
                 value="0",
-                help="Masukkan saldo awal dalam rupiah bulat.",
+                help="Isi saldo awal pakai angka rupiah bulat.",
             )
             if st.form_submit_button("Tambah Akun", type="primary", width="stretch"):
                 try:
@@ -394,7 +394,7 @@ with tab_manage:
                 e_initial = st.text_input(
                     "Saldo Awal (Rp)",
                     value=str(chosen_acc.initial_balance),
-                    help="Saldo saat ini otomatis dihitung ulang dari saldo awal + seluruh riwayat akun.",
+                    help="Saldo sekarang otomatis dihitung ulang dari saldo awal dan semua riwayatnya.",
                 )
                 e_active = st.checkbox("Akun aktif", value=chosen_acc.is_active)
                 if st.form_submit_button("Simpan Perubahan Akun", type="primary", width="stretch"):
@@ -418,7 +418,7 @@ with tab_manage:
                 key=f"del_acc_{chosen_acc.id}",
                 type="secondary",
                 width="stretch",
-                help="Hanya bisa dihapus jika akun belum dipakai transaksi, pemasukan, transfer, atau pencocokan saldo.",
+                help="Bisa dihapus kalau akun ini belum punya riwayat transaksi, pemasukan, atau transfer.",
             ):
                 try:
                     service.delete_account(chosen_acc.id)

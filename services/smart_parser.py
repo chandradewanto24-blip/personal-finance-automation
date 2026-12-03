@@ -732,7 +732,7 @@ def parse_quick_input(
     if cat_id is None:
         warnings.append("Kategori belum terdeteksi. Pilih kategori di pratinjau.")
     if matched_acc is None and accounts:
-        warnings.append("Akun sumber dana tidak disebutkan (opsional — dapat dipilih di pratinjau).")
+        warnings.append("Akun belum disebut (opsional, bisa dipilih di pratinjau).")
 
     hard_missing = amount is None or cat_id is None
     confidence = "tinggi" if not hard_missing and matched_acc is not None else (

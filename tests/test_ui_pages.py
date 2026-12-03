@@ -24,14 +24,29 @@ PAGE_FILES: tuple[str, ...] = (
 UI_SOURCE_FILES: tuple[str, ...] = (
     "app.py",
     *PAGE_FILES,
+    "components/__init__.py",
     "components/budget_calendar.py",
     "components/charts.py",
     "components/metrics.py",
     "components/quick_input.py",
     "components/sidebar.py",
     "components/styles.py",
+    "utils/__init__.py",
+    "utils/date_utils.py",
+    "utils/formatting.py",
     "utils/ui_theme.py",
     "utils/period_selection.py",
+    "config/settings.py",
+)
+
+DOC_FILES: tuple[str, ...] = (
+    "README.md",
+    "docs/PRODUCT_REQUIREMENTS.md",
+    "docs/ARCHITECTURE.md",
+    "docs/BUDGET_RULES.md",
+    "docs/DATA_MODEL.md",
+    "docs/DECISIONS.md",
+    "docs/TEST_PLAN.md",
 )
 
 
@@ -60,7 +75,7 @@ def test_app_entry_point_renders_without_exception(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """app.py terbuka tanpa exception dan otomatis memilih periode open terbaru."""
+    """app.py terbuka tanpa exception, memilih periode aktif terbaru, dan memakai bahasa ramah."""
     db_file = tmp_path / "app_entry_dummy.db"
     ref_date = date(2026, 11, 29)
     load_dummy_data(db_file, reference_date=ref_date, replace_existing=True)
@@ -72,6 +87,12 @@ def test_app_entry_point_renders_without_exception(
     assert not at.exception, f"app.py memicu exception: {at.exception}"
     assert at.session_state["active_year"] == 2026
     assert at.session_state["active_month"] == 11
+
+    sidebar_md = " ".join(m.value for m in at.sidebar.markdown)
+    sidebar_cap = " ".join(c.value for c in at.sidebar.caption)
+    assert "Atur budget harian &amp; catatan rekening" in sidebar_md
+    assert "Mode Simulasi" in sidebar_md
+    assert "Ini masih pakai data contoh, jangan isi data rekening asli dulu." in sidebar_cap
 
 
 def test_sidebar_period_switch_updates_active_month(
@@ -151,6 +172,8 @@ def test_clean_zero_mode_persists_and_shows_three_step_onboarding(
     assert count_core_rows(db_file) == (0, 0)
 
     rendered_md = " ".join(m.value for m in at.markdown)
+    sidebar_md = " ".join(m.value for m in at.sidebar.markdown)
+    assert "Mode Pribadi" in sidebar_md
     assert "Tambah Akun &amp; Saldo Awal" in rendered_md
     assert "Atur Target Budget Bulanan" in rendered_md
     assert "Sesuaikan Kategori" in rendered_md
@@ -189,7 +212,7 @@ def test_analytics_reward_shows_phase2_disbursement_on_closed_unlocked_period(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Halaman Analitik & Reward pada periode tertutup & terbuka reward menampilkan panel penyaluran."""
+    """Halaman Analitik & Reward pada periode tertutup & terbuka reward menampilkan panel pindah dana."""
     db_file = tmp_path / "reward_disburse_ui_dummy.db"
     ref_date = date(2026, 11, 29)
     load_dummy_data(db_file, reference_date=ref_date, replace_existing=True)
@@ -203,7 +226,7 @@ def test_analytics_reward_shows_phase2_disbursement_on_closed_unlocked_period(
 
     assert not at.exception, f"analytics_reward.py (M-1) memicu exception: {at.exception}"
     subheaders = " ".join(s.value for s in at.subheader)
-    assert "Penyaluran Alokasi ke Akun Tabungan & Dompet Reward" in subheaders
+    assert "Pindahkan ke Tabungan & Dompet Reward" in subheaders
 
 
 def test_transactions_hub_quick_input_renders_preview_without_exception(
@@ -226,18 +249,75 @@ def test_transactions_hub_quick_input_renders_preview_without_exception(
     assert not at.exception, f"transactions_hub.py memicu exception: {at.exception}"
 
 
-def test_ui_files_have_natural_copy_and_no_em_or_en_dashes() -> None:
-    """Memastikan seluruh file UI bebas em-dash/en-dash serta istilah Inggris kaku."""
-    forbidden_jargon = (
+def test_budget_calendar_imports_cleanly_without_circular_or_stale_module_crash(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Impor components.budget_calendar bebas circular import dan pulih dari cache modul lama."""
+    import subprocess
+    import sys
+
+    # 1. Fresh process import (memastikan components/__init__.py lazy & bebas circular import)
+    probe = (
+        "import sys; "
+        "from components.budget_calendar import "
+        "render_budget_calendar_panel, render_date_detail_panel, render_interactive_budget_calendar; "
+        "assert callable(render_budget_calendar_panel); "
+        "assert callable(render_date_detail_panel); "
+        "assert callable(render_interactive_budget_calendar); "
+        "assert 'components.sidebar' not in sys.modules, 'Eager import sidebar terdeteksi!'; "
+        "import components; "
+        "assert components.render_budget_calendar_panel is render_budget_calendar_panel"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", probe],
+        cwd=str(PROJECT_ROOT),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"Gagal impor bersih budget_calendar: {proc.stderr}"
+
+    # 2. Simulasi stale sys.modules seperti saat hot-reload Streamlit Cloud
+    import components.budget_calendar as bc_mod
+
+    monkeypatch.delattr(bc_mod, "render_budget_calendar_panel")
+    assert not hasattr(bc_mod, "render_budget_calendar_panel")
+
+    db_file = tmp_path / "stale_reload_dummy.db"
+    ref_date = date(2026, 11, 29)
+    load_dummy_data(db_file, reference_date=ref_date, replace_existing=True)
+    monkeypatch.setenv("PFA_DB_PATH", str(db_file))
+
+    at = AppTest.from_file(PROJECT_ROOT / "pages/command_center.py", default_timeout=20)
+    at.session_state["active_year"] = 2026
+    at.session_state["active_month"] = 11
+    at.session_state["reference_date"] = ref_date
+    at.run()
+
+    assert not at.exception, f"command_center.py gagal pulih dari stale module: {at.exception}"
+    assert hasattr(bc_mod, "render_budget_calendar_panel")
+
+
+def test_ui_and_docs_have_natural_copy_and_zero_em_or_en_dashes() -> None:
+    """Memastikan seluruh file UI, utilitas, config, README, dan docs bebas strip panjang & kata kaku."""
+    forbidden_ui_jargon = (
         "Core Budget Expense",
         "Total Cash Outflow",
         "Pacing Index",
         "Daily Adherence",
         "SQLite Sandbox",
+        "sintetis",
+        "secara menyeluruh",
+        "deterministik",
+        "invarian",
+        "secara eksplisit",
     )
-    for rel_path in UI_SOURCE_FILES:
+    for rel_path in (*UI_SOURCE_FILES, *DOC_FILES):
         content = (PROJECT_ROOT / rel_path).read_text(encoding="utf-8")
         assert "\u2014" not in content, f"Em-dash ditemukan di {rel_path}"
         assert "\u2013" not in content, f"En-dash ditemukan di {rel_path}"
-        for phrase in forbidden_jargon:
-            assert phrase not in content, f"Istilah kaku '{phrase}' masih ditemukan di {rel_path}"
+        if rel_path != "config/settings.py":
+            for phrase in forbidden_ui_jargon:
+                assert phrase not in content, f"Istilah kaku '{phrase}' masih ditemukan di {rel_path}"
+

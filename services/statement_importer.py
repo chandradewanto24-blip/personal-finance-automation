@@ -485,13 +485,13 @@ def preview_csv_import(
 
         if is_duplicate:
             status = "duplicate"
-            msg = "Duplikat — transaksi identik sudah tersimpan di database (akan dilewati)."
+            msg = "Data ganda, transaksi yang sama sudah tersimpan (otomatis dilewati)."
         elif _is_period_closed(parsed_date.year, parsed_date.month):
             status = "closed_period"
-            msg = "Periode sudah ditutup & dikonfirmasi — baris ditolak sampai periode dibuka kembali."
+            msg = "Bulan sudah ditutup, baris ini dilewati sampai periodenya dibuka lagi."
         else:
             status = "ready"
-            msg = "Siap diimpor."
+            msg = "Siap disimpan."
 
         preview_rows.append(
             CsvImportPreviewRow(

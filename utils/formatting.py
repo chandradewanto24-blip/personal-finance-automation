@@ -49,7 +49,7 @@ def format_rupiah(amount: int) -> str:
 
 
 def format_signed_rupiah(amount: int) -> str:
-    """Memformat integer rupiah dengan tanda eksplisit (+Rp30.000 / -Rp30.000 / Rp0)."""
+    """Memformat integer rupiah dengan tanda + atau - (+Rp30.000 / -Rp30.000 / Rp0)."""
     if isinstance(amount, bool) or not isinstance(amount, int):
         raise TypeError(
             f"format_signed_rupiah hanya menerima integer, bukan {type(amount).__name__}."
@@ -71,7 +71,7 @@ def format_percentage(value: float | Decimal | None, decimals: int = 1, empty_la
 
 
 def format_pacing_index(value: float | Decimal | None, empty_label: str = "Belum Tersedia") -> str:
-    """Memformat Pacing Index dengan 2 angka desimal (format koma Indonesia, misal 0,95x)."""
+    """Memformat angka laju belanja dengan 2 angka desimal (format koma Indonesia, misal 0,95x)."""
     if value is None:
         return empty_label
     numeric = float(value)

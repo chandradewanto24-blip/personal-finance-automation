@@ -39,9 +39,13 @@ def get_service() -> BudgetControlService:
     return BudgetControlService.from_env()
 
 
-def get_backend_label() -> str:
-    """Label ramah untuk status penyimpanan aktif."""
-    return "Penyimpanan Cloud" if get_database_backend() == "postgres" else "Penyimpanan Lokal"
+def get_backend_label(sandbox_mode: str | None = None) -> str:
+    """Label ramah untuk mode penyimpanan yang sedang dipakai."""
+    if get_database_backend() == "postgres":
+        return "Mode Cloud"
+    if sandbox_mode == "clean":
+        return "Mode Pribadi"
+    return "Mode Simulasi"
 
 
 def render_shared_sidebar() -> tuple[int, int, date]:
@@ -73,7 +77,7 @@ def render_shared_sidebar() -> tuple[int, int, date]:
     with st.sidebar:
         st.markdown(
             '<div class="pfa-brand">💠 Catatan Keuangan</div>'
-            '<div class="pfa-brand-sub">Atur budget harian dan saldo akun dengan rapi</div>',
+            '<div class="pfa-brand-sub">Atur budget harian &amp; catatan rekening</div>',
             unsafe_allow_html=True,
         )
         selected = st.selectbox(
@@ -94,7 +98,7 @@ def render_shared_sidebar() -> tuple[int, int, date]:
                 "Tanggal Acuan",
                 value=st.session_state["reference_date"],
                 key=REF_DATE_KEY,
-                help="Dipakai sebagai tanggal hari ini untuk melihat kalender dan perkiraan akhir bulan.",
+                help="Ubah tanggal acuan untuk lihat posisi budget di hari lain.",
             )
             if isinstance(ref_date, date):
                 st.session_state["reference_date"] = ref_date
@@ -102,12 +106,18 @@ def render_shared_sidebar() -> tuple[int, int, date]:
                 f"Acuan: {format_indonesian_date(st.session_state['reference_date'], include_weekday=True)}"
             )
 
-        mode_label = "Mode Mulai dari 0" if service.get_sandbox_mode() == "clean" else "Data Contoh Aktif"
+        sandbox_mode = service.get_sandbox_mode()
+        pill_label = get_backend_label(sandbox_mode)
         st.markdown(
-            f'<div class="pfa-env-pill">● {get_backend_label()}</div>',
+            f'<div class="pfa-env-pill">● {pill_label}</div>',
             unsafe_allow_html=True,
         )
-        st.caption(f"{mode_label}. Bisa diatur ulang kapan saja di Pengaturan.")
+        if get_database_backend() == "postgres":
+            st.caption("Data tersimpan aman di database cloud.")
+        elif sandbox_mode == "clean":
+            st.caption("Data pribadi tersimpan lokal. Bisa diatur ulang kapan saja di Pengaturan.")
+        else:
+            st.caption("Ini masih pakai data contoh, jangan isi data rekening asli dulu.")
 
     return (
         int(st.session_state["active_year"]),

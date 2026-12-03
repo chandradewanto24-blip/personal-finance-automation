@@ -1,4 +1,4 @@
-"""Utilitas kalender deterministik untuk agregasi harian, mingguan, dan bulanan."""
+"""Utilitas kalender untuk hitungan harian, mingguan, dan bulanan."""
 
 from __future__ import annotations
 
@@ -52,7 +52,7 @@ def get_month_dates(year: int, month: int) -> list[date]:
 
 
 def get_calendar_weeks_in_month(year: int, month: int) -> list[tuple[date, date]]:
-    """Membagi satu bulan kalender menjadi rentang minggu Senin–Minggu.
+    """Membagi satu bulan kalender menjadi rentang minggu Senin sampai Minggu.
 
     Minggu parsial di awal dan akhir bulan dipotong agar hanya mencakup tanggal
     di dalam bulan aktif (tidak pernah menarik hari dari bulan lain).

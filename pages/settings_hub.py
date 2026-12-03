@@ -43,7 +43,11 @@ st.markdown(
         f"Pengaturan ({format_month_year(year, month)})",
         "Atur target budget bulanan, kelola kategori, atau mulai ulang data dari 0.",
         pills=[
-            badge_html(get_backend_label(), "teal" if db_backend == "postgres" else "neutral", icon=False),
+            badge_html(
+                get_backend_label(sandbox_mode),
+                "teal" if db_backend == "postgres" else "neutral",
+                icon=False,
+            ),
             badge_html(
                 "Periode Tertutup" if period.period_closed else "Tersimpan" if is_saved else "Belum Diatur",
                 "neutral" if period.period_closed else "green" if is_saved else "yellow",
@@ -69,7 +73,7 @@ with tab_budget:
         st.markdown(
             note_html(
                 f"Bulan {format_month_year(year, month)} sudah ditutup. "
-                "Buka lagi periodenya di Analitik & Reward jika ingin mengubah atau menghapus target.",
+                "Buka lagi di Analitik & Reward kalau mau ubah atau hapus target.",
                 "lock",
             ),
             unsafe_allow_html=True,
@@ -85,7 +89,7 @@ with tab_budget:
                 value=int(period.monthly_budget),
                 step=100_000,
                 format="%d",
-                help="Total batas pengeluaran bulanan dalam rupiah bulat.",
+                help="Total batas belanja bulanan pakai angka rupiah bulat.",
             )
         with c2:
             default_daily_budget = st.number_input(
@@ -99,7 +103,7 @@ with tab_budget:
 
         implied_monthly = int(default_daily_budget) * days_in_month
         cap_note = (
-            f" | Batas bulanan otomatis menjaga jatah harian agar total tidak melewati {format_rupiah(int(monthly_budget))}."
+            f" | Batas bulanan otomatis menahan jatah harian biar totalnya tidak lewat {format_rupiah(int(monthly_budget))}."
             if implied_monthly > int(monthly_budget) > 0
             else ""
         )
@@ -120,7 +124,7 @@ with tab_budget:
                 value=int(period.maximum_reward),
                 step=10_000,
                 format="%d",
-                help="Batas atas reward per bulan; kelebihannya otomatis masuk Tabungan.",
+                help="Batas atas reward per bulan. Kalau lebih, sisanya otomatis masuk Tabungan.",
             )
 
         st.markdown("**Batas Tambahan Harian (Kontrol Sisa Kemarin)**")
@@ -133,7 +137,7 @@ with tab_budget:
                 value=int(period.rollover_release_percentage),
                 step=10,
                 format="%d",
-                help="Membatasi berapa persen sisa hemat kemarin yang boleh dipakai hari ini. Minus tetap penuh 100%.",
+                help="Atur berapa persen sisa hemat kemarin yang boleh dipakai hari ini. Kalau minus, tetap dihitung penuh 100%.",
             )
         with g2:
             max_rollover_cap = st.number_input(
@@ -142,7 +146,7 @@ with tab_budget:
                 value=int(period.max_daily_rollover_cap or 0),
                 step=25_000,
                 format="%d",
-                help="Batas nominal tambahan dari sisa kemarin dalam satu hari.",
+                help="Batas maksimal tambahan dari sisa kemarin dalam sehari.",
             )
         with g3:
             protected_savings_buf = st.number_input(
@@ -151,7 +155,7 @@ with tab_budget:
                 value=int(period.protected_savings_buffer),
                 step=50_000,
                 format="%d",
-                help="Nominal tabungan yang disimpan aman dan tidak ikut masuk jatah belanja harian.",
+                help="Uang tabungan yang langsung disisihkan biar tidak ikut kepakai di jatah harian.",
             )
 
         if st.form_submit_button("Simpan Target Budget", type="primary"):
@@ -374,18 +378,21 @@ with tab_data:
     st.markdown('<div class="pfa-section-title">Status Penyimpanan</div>', unsafe_allow_html=True)
     if db_backend == "postgres":
         st.markdown(
-            note_html("Terhubung ke Penyimpanan Cloud (PostgreSQL / Supabase).", "ok"),
+            note_html("Terhubung ke Mode Cloud (PostgreSQL / Supabase).", "ok"),
             unsafe_allow_html=True,
         )
     else:
-        mode_desc = "Mode Mulai dari 0 (tidak otomatis mengisi data contoh)" if sandbox_mode == "clean" else "Mode Data Contoh aktif"
+        if sandbox_mode == "clean":
+            mode_desc = "Mode Pribadi aktif (data kosong bersih, tidak otomatis diisi data contoh)."
+        else:
+            mode_desc = "Mode Simulasi aktif. Ini masih pakai data contoh, jangan isi data rekening asli dulu."
         st.markdown(
-            note_html(f"Menggunakan Penyimpanan Lokal ({db_path.name}). {mode_desc}.", "info"),
+            note_html(f"{mode_desc} File lokal: {db_path.name}.", "info"),
             unsafe_allow_html=True,
         )
         if get_database_url() is not None:
             st.markdown(
-                note_html("Format DATABASE_URL belum sesuai (harus diawali postgresql://), jadi tetap memakai Penyimpanan Lokal.", "warn"),
+                note_html("Format DATABASE_URL belum cocok (harus diawali postgresql://), jadi masih pakai data lokal.", "warn"),
                 unsafe_allow_html=True,
             )
 
@@ -396,11 +403,11 @@ with tab_data:
         with st.container(border=True):
             st.markdown("**Mulai dari 0 (Kosong Bersih)**")
             st.caption(
-                "Hapus semua data contoh (periode, transaksi, pemasukan, transfer, dan akun) agar kamu bisa mengisi keuanganmu sendiri dari awal. "
-                "Data contoh tidak akan terisi ulang saat halaman di-refresh."
+                "Hapus semua data contoh (periode, transaksi, pemasukan, transfer, dan akun) biar kamu bisa catat keuangan sendiri dari nol. "
+                "Data contoh tidak bakal balik lagi saat halaman di-refresh."
             )
             confirm_clean = st.checkbox(
-                "Saya yakin ingin mengosongkan semua data menjadi 0",
+                "Saya yakin mau kosongkan semua data jadi 0",
                 value=False,
                 key="confirm_clean_zero",
                 disabled=(db_backend != "sqlite" or not is_safe_dummy),
@@ -423,10 +430,10 @@ with tab_data:
 
     with col_demo:
         with st.container(border=True):
-            st.markdown("**Isi Data Contoh (Simulasi)**")
+            st.markdown("**Isi Data Contoh (Mode Simulasi)**")
             st.caption(
-                "Muat ulang data simulasi (4 bulan, 6 akun, transaksi harian, pemasukan, dan transfer) "
-                "jika ingin mencoba fitur aplikasi dengan contoh data lengkap."
+                "Muat ulang data contoh (4 bulan, 6 akun, transaksi harian, pemasukan, dan transfer) "
+                "buat coba-coba semua fitur aplikasi."
             )
             if st.button(
                 "Isi Data Contoh",

@@ -29,17 +29,82 @@ from utils.formatting import (
 )
 from utils.ui_theme import appbar_html, badge_html, note_html, stat_strip_html
 
-# Mapping nama indikator teknis ke istilah sehari-hari yang mudah dipahami
+# Mapping seluruh 8 indikator ke istilah sehari-hari yang mudah dipahami
 FRIENDLY_KPI_LABELS: dict[str, str] = {
     "budget_utilization": "Serapan Budget",
+    "time_elapsed": "Hari Berjalan",
     "pacing_index": "Laju Belanja",
     "daily_adherence": "Konsistensi Harian",
     "weekly_adherence": "Konsistensi Mingguan",
-    "average_daily_spending": "Rata-Rata Harian",
-    "required_daily_spending_limit": "Batas Aman Harian",
-    "projected_end_of_month_spending": "Perkiraan Akhir Bulan",
-    "monthly_savings_rate": "Tingkat Penghematan",
+    "forecast_variance": "Perkiraan Sisa Akhir Bulan",
+    "remaining_monthly_budget": "Sisa Budget Bulanan",
+    "closing_rollover": "Sisa Bawaan Terakhir",
 }
+
+
+def _friendly_kpi_explanation(kpi_key: str, fallback: str, monthly_summary, forecast) -> str:
+    if kpi_key == "budget_utilization":
+        return (
+            f"Terpakai {format_rupiah(monthly_summary.expenses_to_date)} dari target "
+            f"{format_rupiah(monthly_summary.monthly_budget)}."
+        )
+    if kpi_key == "time_elapsed":
+        return (
+            f"Sudah jalan {monthly_summary.elapsed_days} dari {monthly_summary.total_days_in_month} hari "
+            f"(sisa {monthly_summary.remaining_days} hari)."
+        )
+    if kpi_key == "pacing_index":
+        return (
+            "Kecepatan belanja dibanding jumlah hari yang sudah lewat."
+            if monthly_summary.pacing_index is not None
+            else "Belum dihitung karena bulan ini belum mulai."
+        )
+    if kpi_key == "daily_adherence":
+        return (
+            f"{monthly_summary.adherent_days_count} dari {monthly_summary.elapsed_days} hari masih sesuai jatah harian."
+            if monthly_summary.elapsed_days > 0
+            else "Belum ada hari yang jalan di bulan ini."
+        )
+    if kpi_key == "weekly_adherence":
+        return (
+            "Persentase hari yang sesuai budget di minggu ini (Senin sampai Minggu)."
+            if monthly_summary.weekly_adherence_pct is not None
+            else "Belum ada minggu yang jalan di bulan ini."
+        )
+    if kpi_key == "forecast_variance":
+        if monthly_summary.elapsed_days == 0:
+            return "Belum bisa diperkirakan karena bulan ini belum mulai."
+        side = "kurang" if forecast.is_projected_deficit else "sisa"
+        return (
+            f"Kalau rata-rata harian sama, akhir bulan diperkirakan {side} "
+            f"{format_rupiah(abs(forecast.projected_surplus_or_deficit))}."
+        )
+    if kpi_key == "remaining_monthly_budget":
+        return (
+            f"Sisa target bulan ini setelah dikurangi belanja "
+            f"{format_rupiah(monthly_summary.expenses_to_date)}."
+        )
+    if kpi_key == "closing_rollover":
+        return "Sisa lebih (+) atau minus (-) dari hari terakhir yang dibawa ke besok."
+    return fallback.replace("\u2014", " - ").replace("\u2013", " sampai ")
+
+
+def _friendly_forecast_summary(forecast) -> str:
+    if forecast.elapsed_days == 0:
+        return "Bulan ini belum mulai, jadi perkiraan akhir bulan belum dihitung."
+    if forecast.actual_to_date == 0:
+        return (
+            f"Sampai hari ke-{forecast.elapsed_days} belum ada pengeluaran budget. "
+            f"Sisa target masih penuh {format_rupiah(forecast.projected_surplus_or_deficit)}."
+        )
+    side = "kurang" if forecast.is_projected_deficit else "sisa"
+    return (
+        f"Dengan rata-rata belanja {format_rupiah(forecast.average_daily_spending)}/hari selama "
+        f"{forecast.elapsed_days} hari, total akhir bulan diperkirakan "
+        f"{format_rupiah(forecast.projected_end_of_month_spending)} "
+        f"({side} {format_rupiah(abs(forecast.projected_surplus_or_deficit))})."
+    )
+
 
 flush_toast()
 service, year, month, ref_date = get_active_context()
@@ -94,7 +159,7 @@ with tab_analytics:
         stat_strip_html(
             [
                 ("Terpakai dari Budget", format_rupiah(ms.core_budget_expense), f"Target {format_rupiah(ms.monthly_budget)}", "teal"),
-                ("Pengeluaran Reward ★", format_rupiah(ms.reward_expense), "Terpisah dari target harian", "amber"),
+                ("Pengeluaran Reward ★", format_rupiah(ms.reward_expense), "Di luar target harian", "amber"),
                 ("Total Pengeluaran", format_rupiah(ms.total_cash_outflow), "Budget + Reward", ""),
             ],
             columns=3,
@@ -120,7 +185,7 @@ with tab_analytics:
         ),
         unsafe_allow_html=True,
     )
-    st.caption(f"Ringkasan perkiraan: {fc.explanation}")
+    st.caption(_friendly_forecast_summary(fc))
 
     # Grafik utama
     st.plotly_chart(build_daily_spending_trend_chart(daily), width="stretch")
@@ -145,14 +210,14 @@ with tab_analytics:
                 "Indikator": FRIENDLY_KPI_LABELS.get(k.key, k.label),
                 "Nilai": k.formatted_value,
                 "Status": k.status_label,
-                "Penjelasan": k.explanation,
+                "Penjelasan": _friendly_kpi_explanation(k.key, k.explanation, ms, fc),
             }
             for k in kpi_list
         ]
     )
     st.dataframe(kpi_df, width="stretch", hide_index=True)
 
-    with st.expander("Lihat Rincian Mingguan (Senin s/d Minggu)", expanded=False):
+    with st.expander("Lihat Rincian Mingguan (Senin sampai Minggu)", expanded=False):
         w_rows = [
             {
                 "Minggu": f"Minggu {w.week_number}" + (" (Parsial)" if w.is_partial_week else ""),
@@ -163,7 +228,7 @@ with tab_analytics:
                 "Terpakai": format_rupiah(w.actual_expenses),
                 "Reward ★": format_rupiah(w.reward_expenses),
                 "Total Keluar": format_rupiah(w.total_cash_outflow),
-                "Saldo Rollover Akhir Minggu": format_signed_rupiah(w.closing_rollover),
+                "Sisa Akhir Minggu": format_signed_rupiah(w.closing_rollover),
                 "Selisih": format_signed_rupiah(w.variance),
                 "Konsistensi": format_percentage(w.adherence_percentage, empty_label="-"),
                 "Status": w.status_label,
@@ -172,7 +237,7 @@ with tab_analytics:
         ]
         st.dataframe(pd.DataFrame(w_rows), width="stretch", hide_index=True)
         st.caption(
-            "Saldo Rollover Akhir Minggu menunjukkan sisa bawaan pada hari berjalan terakhir minggu tersebut."
+            "Sisa Akhir Minggu adalah sisa bawaan di hari terakhir minggu itu (bukan penjumlahan harian)."
         )
 
     with st.expander("Lihat Rincian Harian Lengkap", expanded=False):
@@ -235,14 +300,14 @@ with tab_reward:
         st.markdown(
             note_html(
                 f"Bulan {format_month_year(year, month)} sudah ditutup dan dikonfirmasi ({closed_at_str}). "
-                "Catatan bulan ini dikunci agar hitungan reward tetap akurat.",
+                "Catatan bulan ini dikunci biar hitungan reward tidak berubah.",
                 "ok",
             ),
             unsafe_allow_html=True,
         )
         with st.expander("Perlu ubah transaksi bulan ini? Buka lagi periodenya", expanded=False):
             st.caption(
-                "Jika dibuka lagi, status reward otomatis terkunci ulang sampai periode dikonfirmasi kembali."
+                "Kalau dibuka lagi, status reward otomatis terkunci ulang sampai periode dikonfirmasi lagi."
             )
             if st.button("Buka Lagi Periode Ini", type="secondary"):
                 try:
@@ -255,8 +320,8 @@ with tab_reward:
         if ms.period_status == "past":
             st.markdown(
                 note_html(
-                    f"Bulan {format_month_year(year, month)} sudah selesai, tetapi belum ditutup. "
-                    "Konfirmasi di bawah untuk membuka jatah reward.",
+                    f"Bulan {format_month_year(year, month)} sudah selesai, tapi belum ditutup. "
+                    "Konfirmasi di bawah kalau catatan sudah lengkap biar jatah reward bisa dibuka.",
                     "info",
                 ),
                 unsafe_allow_html=True,
@@ -265,7 +330,7 @@ with tab_reward:
                 confirm_all_recorded = st.checkbox(
                     "Saya mengonfirmasi bahwa seluruh transaksi untuk periode ini sudah dicatat.",
                     value=False,
-                    help="Centang konfirmasi ini sebelum menutup bulan dan mengevaluasi reward.",
+                    help="Centang konfirmasi ini sebelum menutup bulan dan cek jatah reward.",
                 )
                 if st.form_submit_button("Tutup & Konfirmasi Periode", type="primary"):
                     try:
@@ -282,8 +347,8 @@ with tab_reward:
         elif ms.period_status == "current":
             st.markdown(
                 note_html(
-                    f"Bulan {format_month_year(year, month)} masih berjalan. "
-                    "Penutupan bisa dilakukan setelah bulan ini selesai sepenuhnya.",
+                    f"Bulan {format_month_year(year, month)} masih jalan. "
+                    "Penutupan baru bisa dilakukan setelah bulan ini selesai.",
                     "warn",
                 ),
                 unsafe_allow_html=True,
@@ -291,7 +356,7 @@ with tab_reward:
         else:
             st.markdown(
                 note_html(
-                    f"Bulan {format_month_year(year, month)} belum dimulai sehingga belum bisa ditutup.",
+                    f"Bulan {format_month_year(year, month)} belum mulai, jadi belum bisa ditutup.",
                     "info",
                 ),
                 unsafe_allow_html=True,
@@ -352,7 +417,7 @@ with tab_reward:
         )
 
     if not rw.is_unlocked and rw.verified_monthly_savings > 0:
-        with st.expander("Lihat perkiraan pembagian jika bulan ini ditutup", expanded=False):
+        with st.expander("Lihat perkiraan pembagian kalau bulan ini ditutup", expanded=False):
             st.dataframe(
                 pd.DataFrame(
                     [
@@ -374,15 +439,15 @@ with tab_reward:
                 hide_index=True,
             )
 
-    # Penyaluran ke Tabungan & Dompet Reward
+    # Pindahkan ke Tabungan & Dompet Reward
     if period.period_closed and rw.is_unlocked:
         st.divider()
-        st.subheader("Penyaluran Alokasi ke Akun Tabungan & Dompet Reward")
+        st.subheader("Pindahkan ke Tabungan & Dompet Reward")
         if period.reward_disbursed_at is not None:
             disbursed_str = period.reward_disbursed_at.strftime("%Y-%m-%d %H:%M UTC")
             st.markdown(
                 note_html(
-                    f"Dana bulan ini sudah disalurkan ({disbursed_str}): "
+                    f"Dana bulan ini sudah dipindahkan ({disbursed_str}): "
                     f"Tabungan {format_rupiah(rw.savings_allocation)} dan Reward {format_rupiah(rw.reward_allowance)}.",
                     "ok",
                 ),
@@ -423,7 +488,7 @@ with tab_reward:
                         sel_sav = st.selectbox("Ke Akun Tabungan", options=list(sav_map.keys())) if sav_map else None
                     with dc3:
                         sel_rew = st.selectbox("Ke Dompet Reward", options=list(rew_map.keys())) if rew_map else None
-                    if st.form_submit_button("Salurkan ke Tabungan & Dompet Reward", type="primary"):
+                    if st.form_submit_button("Pindahkan ke Tabungan & Dompet Reward", type="primary"):
                         try:
                             res = service.disburse_period_reward_and_savings(
                                 year,
@@ -435,12 +500,12 @@ with tab_reward:
                                 as_of_date=ref_date,
                             )
                             queue_toast(
-                                f"Dana berhasil disalurkan: Tabungan {format_rupiah(res.savings_amount)} dan "
+                                f"Dana berhasil dipindahkan: Tabungan {format_rupiah(res.savings_amount)} dan "
                                 f"Reward {format_rupiah(res.reward_amount)}."
                             )
                             st.rerun()
                         except ValidationError as exc:
-                            st.error(f"Gagal menyalurkan: {exc}")
+                            st.error(f"Gagal memindahkan: {exc}")
 
     st.divider()
     ck_left, ck_right = st.columns(2)
@@ -467,6 +532,6 @@ with tab_reward:
 - **Jatah Reward**: `min((sisa x {rw.reward_percentage}) // 100, {format_rupiah(rw.maximum_reward)})`
 - **Cadangan Bulan Depan**: `(sisa x {rw.next_month_buffer_percentage}) // 100`
 - **Porsi Tabungan**: sisa setelah reward dan cadangan (termasuk sisa pembulatan atau kelebihan batas reward).
-- **Syarat Konsistensi Harian**: minimal `{format_percentage(rw.min_adherence_required_pct, decimals=0)}` (saat ini `{format_percentage(rw.actual_daily_adherence_pct, empty_label='Belum berjalan')}`).
+- **Syarat Konsistensi Harian**: minimal `{format_percentage(rw.min_adherence_required_pct, decimals=0)}` (saat ini `{format_percentage(rw.actual_daily_adherence_pct, empty_label='Belum mulai')}`).
 """
         )
