@@ -10,5 +10,6 @@ __all__ = ["GLOBAL_CSS", "inject_global_styles"]
 
 
 def inject_global_styles() -> None:
-    """Menyuntikkan stylesheet global ke halaman Streamlit."""
-    st.markdown(GLOBAL_CSS, unsafe_allow_html=True)
+    """Memasang CSS global lewat sidebar agar kontainer utama tiap halaman tetap bersih."""
+    with st.sidebar:
+        st.markdown(GLOBAL_CSS, unsafe_allow_html=True)

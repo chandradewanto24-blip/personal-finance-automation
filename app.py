@@ -20,6 +20,7 @@ def _refresh_stale_modules() -> None:
         ("utils.ui_theme", ("onboarding_step_html", "tx_list_item_html")),
         ("database.bootstrap", ("reset_to_clean_zero", "load_demo_sandbox")),
         ("components.sidebar", ("request_period_switch", "ensure_app_bootstrapped")),
+        ("components.section_nav", ("render_section_nav", "set_section_nav")),
         (
             "components.budget_calendar",
             (
@@ -39,7 +40,15 @@ def _refresh_stale_modules() -> None:
     svc_mod = sys.modules.get("services.budget_service")
     if svc_mod is not None:
         svc_cls = getattr(svc_mod, "BudgetControlService", None)
-        if svc_cls is not None and not hasattr(svc_cls, "get_sandbox_mode"):
+        required_methods = (
+            "get_sandbox_mode",
+            "update_account",
+            "delete_account",
+            "update_category",
+            "delete_category",
+            "delete_budget_period",
+        )
+        if svc_cls is not None and any(not hasattr(svc_cls, m) for m in required_methods):
             stale = True
 
     if not stale:
@@ -58,6 +67,7 @@ def _refresh_stale_modules() -> None:
         "database.bootstrap",
         "components.styles",
         "components.metrics",
+        "components.section_nav",
         "components.sidebar",
         "components.quick_input",
         "components.budget_calendar",
@@ -82,7 +92,6 @@ st.set_page_config(
 )
 
 ensure_app_bootstrapped()
-inject_global_styles()
 
 navigation = st.navigation(
     [
@@ -90,30 +99,36 @@ navigation = st.navigation(
             "pages/command_center.py",
             title="Ringkasan & Kalender",
             icon=":material/calendar_month:",
+            url_path="ringkasan",
             default=True,
         ),
         st.Page(
             "pages/transactions_hub.py",
             title="Transaksi",
             icon=":material/receipt_long:",
+            url_path="transaksi",
         ),
         st.Page(
             "pages/wallets_ledger.py",
             title="Dompet & Saldo",
             icon=":material/account_balance_wallet:",
+            url_path="dompet",
         ),
         st.Page(
             "pages/analytics_reward.py",
             title="Analitik & Reward",
             icon=":material/monitoring:",
+            url_path="analitik",
         ),
         st.Page(
             "pages/settings_hub.py",
             title="Pengaturan",
             icon=":material/settings:",
+            url_path="pengaturan",
         ),
     ]
 )
 
+inject_global_styles()
 render_shared_sidebar()
 navigation.run()

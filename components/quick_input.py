@@ -33,10 +33,13 @@ def queue_toast(message: str) -> None:
 
 
 def flush_toast() -> None:
-    """Menampilkan toast tertunda jika ada."""
+    """Menampilkan toast dan pesan sukses ringkas setelah aksi simpan, ubah, atau hapus."""
     message = st.session_state.pop(TOAST_KEY, None)
     if message:
+        from utils.ui_theme import note_html
+
         st.toast(message, icon="✅")
+        st.markdown(note_html(str(message), "ok"), unsafe_allow_html=True)
 
 
 def default_entry_date(ref_date: date, month_start: date, month_end: date) -> date:

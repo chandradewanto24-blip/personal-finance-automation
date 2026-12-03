@@ -80,10 +80,15 @@ GLOBAL_CSS = """
 --pfa-neg-soft: #FFF1F2;
 --pfa-reward: #D97706;
 }
+[data-testid="stMainBlockContainer"],
 .block-container {
-padding-top: 1.25rem;
-padding-bottom: 3rem;
-max-width: 1400px;
+padding-top: 3.75rem !important;
+padding-bottom: 3.5rem !important;
+max-width: 1440px;
+}
+[data-testid="stAppViewContainer"],
+[data-testid="stMain"] {
+background-color: var(--pfa-bg);
 }
 /* Angka rupiah selalu rata kolom */
 .pfa-num, [data-testid="stMetricValue"], [data-testid="stDataFrame"], .pfa-card-value,
@@ -93,28 +98,34 @@ font-feature-settings: "tnum" 1;
 }
 /* Sidebar rapi dan tidak memotong teks */
 [data-testid="stSidebar"] {
-min-width: 268px;
+min-width: 274px;
 }
 [data-testid="stSidebarNavLink"] span {
 white-space: normal;
 line-height: 1.3;
 }
-/* Tabs gaya modern */
-.stTabs [data-baseweb="tab-list"] {
-gap: 0.3rem;
-border-bottom: 1px solid var(--pfa-border);
-margin-bottom: 0.65rem;
+/* Pemisah bawah navigasi bagian */
+.pfa-nav-divider {
+height: 1px;
+background: var(--pfa-border);
+margin: 0.35rem 0 0.85rem 0;
 }
-.stTabs [data-baseweb="tab"] {
-padding: 0.55rem 0.95rem;
-font-weight: 600;
-color: var(--pfa-muted);
-border-radius: 0.5rem 0.5rem 0 0;
+/* Garis aksen atas kartu akun native */
+.pfa-acc-accent {
+height: 3px;
+border-radius: 999px;
+margin-bottom: 0.55rem;
 }
-.stTabs [aria-selected="true"] {
-color: var(--pfa-primary) !important;
-background: rgba(15, 118, 110, 0.06);
-}
+.pfa-acc-accent-bank { background: #0284C7; }
+.pfa-acc-accent-ewallet { background: #7C3AED; }
+.pfa-acc-accent-cash { background: #64748B; }
+.pfa-acc-accent-savings { background: #0F766E; }
+.pfa-acc-accent-reward_wallet { background: #D97706; }
+/* Baris ringkas riwayat & pengaturan */
+.pfa-row-title { font-size: 0.9rem; font-weight: 700; color: var(--pfa-text); line-height: 1.3; }
+.pfa-row-sub { font-size: 0.78rem; color: var(--pfa-muted); margin-top: 0.12rem; line-height: 1.35; }
+.pfa-row-amt { font-size: 0.94rem; font-weight: 800; color: var(--pfa-text); font-variant-numeric: tabular-nums; }
+.pfa-row-amt-reward { color: var(--pfa-reward); }
 /* App bar ringkas */
 .pfa-appbar {
 display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;

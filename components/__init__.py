@@ -36,6 +36,8 @@ _EXPORT_MAP: dict[str, tuple[str, str]] = {
     "status_badge_html": ("components.metrics", "status_badge_html"),
     "flush_toast": ("components.quick_input", "flush_toast"),
     "queue_toast": ("components.quick_input", "queue_toast"),
+    "render_section_nav": ("components.section_nav", "render_section_nav"),
+    "set_section_nav": ("components.section_nav", "set_section_nav"),
     "ensure_app_bootstrapped": ("components.sidebar", "ensure_app_bootstrapped"),
     "get_active_context": ("components.sidebar", "get_active_context"),
     "get_backend_label": ("components.sidebar", "get_backend_label"),
