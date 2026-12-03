@@ -1,35 +1,34 @@
-# Dokumen Kebutuhan Produk — Phase 2 Personal Auto-Finance
+# Dokumen Kebutuhan Produk - Catatan Keuangan & Budget Harian
 
 ## 1. Tujuan Produk
 
-**Personal Auto-Finance (Phase 2)** memperluas MVP Kontrol Budget Phase 1 menjadi sistem manajemen keuangan pribadi end-to-end yang memadukan:
-1. Disiplin kontrol belanja harian berbasis **Rollover Guardrails**
-2. Pencatatan kekayaan & arus kas nyata melalui **Multi-Account Personal Ledger**
-3. Otomatisasi pencatatan cepat via **Smart Quick-Input** & **Batch Auto-Import CSV**
-4. Kesiapan migrasi cloud melalui **PostgreSQL / Supabase + Row Level Security (RLS)**
+Aplikasi **Catatan Keuangan** membantu pengguna mengatur belanja harian dan memantau saldo rekening dalam satu tempat:
+1. Jaga disiplin belanja harian dengan rollover dan **Batas Tambahan Harian**.
+2. Pantau semua rekening dan arus kas lewat **Dompet & Saldo**.
+3. Percepat pencatatan lewat **Catat Cepat 1 baris** dan **Impor Mutasi CSV**.
+4. Siap dipakai di cloud lewat **PostgreSQL / Supabase + Row Level Security (RLS)**.
 
-Seluruh aturan inti Phase 1 tetap berlaku tanpa pengecualian: integer rupiah murni tanpa `float`, pemisahan `core_budget_expense` vs `reward_expense` vs `total_cash_outflow`, penutupan & konfirmasi periode akhir bulan, dan kunci mutasi periode tertutup.
+Semua aturan dasar tetap berlaku tanpa pengecualian:
+- Semua angka rupiah memakai bilangan bulat (`int`, tanpa `float`).
+- `core_budget_expense`, `reward_expense`, dan `total_cash_outflow` selalu dipisah jelas.
+- Penutupan akhir bulan butuh konfirmasi manual, dan bulan yang sudah ditutup terkunci sampai dibuka lagi.
 
 ---
 
-## 2. Ruang Lingkup Fungsional (Phase 1 + Phase 2)
+## 2. Daftar Fitur di 5 Menu Utama
 
-| No | Modul | Ringkasan Kemampuan |
+| No | Menu / Modul | Ringkasan Kemampuan |
 |---|---|---|
-| 1 | Dashboard | 6 komponen Rollover UX harian + peringatan Rollover Guardrails + 6 kartu Arus Kas (Core, Reward, Total Outflow, Cash Inflow, Net Cash Flow, Net Worth Ledger) + KPI + Forecast + Status Reward + 3 grafik Plotly. |
-| 2 | Pengaturan Budget & Rollover Guardrails | Target `monthly_budget`, `default_daily_budget`, split 80/10/10, `maximum_reward`, serta 3 kontrol rollover Phase 2 (`rollover_release_percentage`, `max_daily_rollover_cap`, `protected_savings_buffer`). |
-| 3 | Pencatatan Pengeluaran | Input integer rupiah dengan kategori wajib, opsional tautan **Akun Sumber Dana**, `is_reward`, `is_complete`, dan kunci periode tertutup. |
-| 4 | Auto-Input & Batch Import | **Smart Quick-Input** bahasa alami Indonesia (pengeluaran, reward, pemasukan, transfer + biaya admin) dengan pratinjau 1-klik editable; **Batch Auto-Import CSV** dengan pemetaan kolom fleksibel, auto-kategorisasi, deduplikasi `idempotency_hash`, dan dry-run preview wajib. |
-| 5 | Riwayat Transaksi | Filter kategori/jenis/terhapus, kolom Akun, edit (termasuk ganti akun dengan recalculation saldo otomatis), soft delete, dan restore. |
-| 6 | Akun & Saldo (Personal Ledger) | Net worth & saldo likuid/tabungan/reward wallet, CRUD akun (`bank`, `ewallet`, `cash`, `savings`, `reward_wallet`), pencatatan pemasukan, transfer antar-akun + biaya admin, dan rekonsiliasi saldo aktual. |
-| 7 | Ringkasan Harian, Mingguan & Bulanan/KPI | Audit rollover & guardrail harian, agregasi Senin–Minggu (*Saldo Rollover Akhir Minggu*), 8 KPI, batas harian sisa bulan, dan forecast akhir bulan. |
-| 8 | Evaluasi Reward & Penyaluran | Penutupan & konfirmasi akhir bulan, reopen periode, pembulatan reward integer langsung, serta tombol **Salurkan Alokasi ke Tabungan & Dompet Reward** (sekali per periode tertutup & *unlocked*). |
-| 9 | Pengaturan, Cloud Readiness & Dummy Data | Default `application_settings` (termasuk default rollover guardrails), status backend `SQLite` vs `DATABASE_URL` PostgreSQL/Supabase, dan manajemen *init*/*seed*/*reset* dummy DB. |
+| 1 | **Ringkasan & Kalender** (`pages/command_center.py`) | Tampilan 2 kolom (65% kiri, 35% kanan). Kolom kiri memuat Catat Cepat 1 baris, kartu utama Sisa Jatah Hari Ini, Kalender Budget Bulanan (Senin sampai Minggu), dan 6 kartu ringkasan arus kas. Kolom kanan memuat Panel Detail Tanggal yang langsung terbuka di hari ini. Saat data kosong (Mulai dari 0), muncul panduan 3 langkah. |
+| 2 | **Transaksi** (`pages/transactions_hub.py`) | Tab Catat Cepat & Manual (pengeluaran, reward, pemasukan, transfer + biaya admin), Tab Impor Mutasi CSV (pemetaan kolom fleksibel, tebak kategori otomatis, cegah data ganda `idempotency_hash`, pratinjau wajib), dan Tab Riwayat Transaksi (filter, ubah, hapus, dan pulihkan). |
+| 3 | **Dompet & Saldo** (`pages/wallets_ledger.py`) | Total saldo semua akun, saldo siap pakai, tabungan, dompet reward, kartu per akun, catat pemasukan, transfer antar akun + biaya admin, cocokkan saldo aktual, serta tambah/ubah/hapus akun (`bank`, `ewallet`, `cash`, `savings`, `reward_wallet`). |
+| 4 | **Analitik & Reward** (`pages/analytics_reward.py`) | Tab Tren & Ringkasan Bulanan (3 grafik Plotly, 8 indikator kesehatan budget, rincian mingguan Senin sampai Minggu, dan rincian harian). Tab Evaluasi Reward & Tutup Periode (konfirmasi akhir bulan, buka lagi periode, pembagian Tabungan/Reward/Cadangan, dan tombol pindah dana ke Tabungan & Dompet Reward). |
+| 5 | **Pengaturan** (`pages/settings_hub.py`) | Tab Target Budget (atur, ubah, hapus target bulanan, jatah harian, pembagian 80/10/10, batas maks reward, dan 3 kontrol sisa kemarin), Tab Kategori (tambah, ubah, hapus), dan Tab Data & Reset (tombol permanen **Mulai dari 0** dan tombol **Isi Data Contoh**). |
 
 ---
 
-## 3. Batasan & Roadmap Selanjutnya (Phase 3+)
+## 3. Rencana Tahap Berikutnya
 
-Fitur di luar Phase 2 (kandidat Phase 3+):
-- OCR struk berbasis vision API, sinkronisasi langsung API bank/open banking, bot WhatsApp/Telegram, dan aplikasi mobile native.
-- Autentikasi UI login Supabase end-to-end & multi-currency.
+Fitur yang belum masuk tahap ini dan bisa dikerjakan selanjutnya:
+- Scan struk otomatis (OCR), sinkronisasi langsung dengan API bank, bot WhatsApp/Telegram, dan aplikasi mobile.
+- Login akun pengguna langsung di antarmuka Supabase dan dukungan multi-mata uang.

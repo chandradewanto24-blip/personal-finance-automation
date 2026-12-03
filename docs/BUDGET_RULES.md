@@ -1,59 +1,59 @@
-# Aturan Bisnis & Formula Budgeting & Personal Ledger — Phase 2
+# Aturan & Rumus Budget dan Saldo Rekening
 
-Dokumen ini merupakan sumber rujukan formula bisnis Phase 1 (dipertahankan 100%) dan seluruh perluasan Phase 2 (Rollover Guardrails, Multi-Account Personal Ledger, dan Automation).
-
----
-
-## 1. Standar Nominal Uang (Integer Rupiah)
-
-- Seluruh nominal uang disimpan dan dihitung sebagai **bilangan bulat rupiah (`int` / `BIGINT`)**.
-- Input bertipe `float` atau teks desimal non-nol ditolak pada lapisan validasi (`models/validators.py`) maupun CSV importer (`services/statement_importer.py`).
-- Rasio KPI, forecast, dan konversi shorthand (`8.5jt`, `35.5rb`) menggunakan `Decimal` lalu dikonversi eksak ke `int`.
+Dokumen ini merangkum semua rumus hitung yang dipakai aplikasi, mulai dari kontrol budget harian sampai pencatatan saldo banyak akun.
 
 ---
 
-## 2. Arus Kas Bulanan: Core Expense, Reward Expense, Cash Outflow, Inflow & Net Cash Flow
+## 1. Standar Nominal Uang (Rupiah Bulat)
 
-1. **`core_budget_expense`**: transaksi aktif `expense` dengan `is_reward = False` (dasar penilaian budget, rollover, adherence, pacing index, forecast, dan penghematan).
-2. **`reward_expense`**: transaksi aktif `expense` dengan `is_reward = True` (tidak menurunkan adherence budget utama, tetapi tercatat sebagai uang keluar nyata).
-3. **`total_cash_outflow = core_budget_expense + reward_expense`** (tanpa *double counting*).
-4. **`total_cash_inflow`** (Phase 2): total `income_entries` aktif (`is_deleted = 0`) hingga tanggal referensi pada bulan aktif.
-   - **Aturan Kritis**: Pencatatan pemasukan **tidak pernah mengubah `monthly_budget` atau `default_daily_budget` secara otomatis**.
+- Semua nominal uang disimpan dan dihitung memakai **bilangan bulat rupiah (`int` / `BIGINT`)**.
+- Angka `float` atau teks desimal non-nol ditolak di validator (`models/validators.py`) dan impor CSV (`services/statement_importer.py`).
+- Rasio indikator, perkiraan akhir bulan, dan singkatan nominal (`8.5jt`, `35.5rb`) dihitung memakai `Decimal`, lalu dikonversi tepat ke `int`.
+
+---
+
+## 2. Arus Kas Bulanan
+
+1. **`core_budget_expense`**: pengeluaran aktif (`is_reward = False`). Dipakai untuk menghitung sisa budget, rollover, konsistensi harian, laju belanja, perkiraan akhir bulan, dan sisa penghematan.
+2. **`reward_expense`**: pengeluaran aktif (`is_reward = True`). Tidak mengurangi jatah belanja harian, tapi tetap dihitung sebagai uang keluar nyata.
+3. **`total_cash_outflow = core_budget_expense + reward_expense`** (tidak ada hitung ganda).
+4. **`total_cash_inflow`**: total pemasukan aktif (`income_entries`, `is_deleted = 0`) sampai tanggal acuan di bulan aktif.
+   - **Aturan penting**: mencatat pemasukan **tidak mengubah `monthly_budget` atau `default_daily_budget`**.
 5. **`net_cash_flow = total_cash_inflow - total_cash_outflow`**.
 
 ---
 
-## 3. Daily Rollover & Rollover Guardrails (Phase 2 — Modul A)
+## 3. Sisa Kemarin (Rollover) & Batas Tambahan Harian
 
 Untuk setiap hari kalender $d$ dalam bulan aktif:
-- `opening_rollover` = `0` pada hari ke-1, atau `closing_rollover` hari sebelumnya.
+- `opening_rollover` = `0` di tanggal 1, atau `closing_rollover` hari sebelumnya.
 - `available_before_monthly_cap = daily_base_budget + opening_rollover`.
-- **Penerapan 3 Guardrail Rollover Phase 2** (hanya membatasi `opening_rollover > 0`; defisit `< 0` selalu diterapkan 100% penuh):
+- **3 Pengaman Tambahan Harian** (hanya membatasi sisa lebih `opening_rollover > 0`; kalau minus `< 0` tetap berlaku penuh 100%):
   1. Jika `opening_rollover > 0`:
      - `after_protected = max(0, opening_rollover - protected_savings_buffer)`
      - `released_rollover = (after_protected * rollover_release_percentage) // 100`
-     - `usable_opening_rollover = min(released_rollover, max_daily_rollover_cap)` (jika cap diisi dan `> 0`), selain itu `released_rollover`
+     - `usable_opening_rollover = min(released_rollover, max_daily_rollover_cap)` (jika cap diisi dan `> 0`), kalau tidak pakai `released_rollover`.
   2. Jika `opening_rollover <= 0`:
-     - `usable_opening_rollover = opening_rollover` (defisit tidak dikurangi)
-- **Guardrail Batas Bulanan + Protected Savings Buffer**:
+     - `usable_opening_rollover = opening_rollover` (minus tidak dipotong).
+- **Batas Aman Bulanan + Tabungan yang Dikunci**:
   - `spendable_monthly_remaining = monthly_remaining_before_today - protected_savings_buffer`
   - `effective_available_today = min(daily_base_budget + usable_opening_rollover, max(0, spendable_monthly_remaining))`
-  - Menjamin invarian keras: `effective_available_today <= max(0, monthly_remaining_before_today)`.
+  - Aturan keras: `effective_available_today <= max(0, monthly_remaining_before_today)`.
 - `closing_rollover = available_before_monthly_cap - actual_today`.
-- **Backward Compatibility Phase 1**: dengan default (`rollover_release_percentage = 100`, `max_daily_rollover_cap = None`, `protected_savings_buffer = 0`), formula identik 100% dengan Phase 1.
+- **Nilai bawaan**: dengan `rollover_release_percentage = 100`, `max_daily_rollover_cap = None`, dan `protected_savings_buffer = 0`, hasilnya sama persis dengan rumus dasar.
 
-### Contoh Angka Rollover Guardrails
-Misalkan `daily_base_budget = Rp100.000`, `opening_rollover = +Rp300.000`, `protected_savings_buffer = Rp50.000`, `rollover_release_percentage = 50%`, `max_daily_rollover_cap = Rp150.000`:
+### Contoh Hitungan
+Misalnya `daily_base_budget = Rp100.000`, `opening_rollover = +Rp300.000`, `protected_savings_buffer = Rp50.000`, `rollover_release_percentage = 50%`, `max_daily_rollover_cap = Rp150.000`:
 - `after_protected = Rp300.000 - Rp50.000 = Rp250.000`
-- `released_rollover = (250.000 × 50) // 100 = Rp125.000`
+- `released_rollover = (250.000 x 50) // 100 = Rp125.000`
 - `usable_opening_rollover = min(Rp125.000, Rp150.000) = Rp125.000`
 - `effective_available_today = min(Rp100.000 + Rp125.000, max(0, monthly_remaining - Rp50.000)) = Rp225.000`.
 
 ---
 
-## 4. Integritas Saldo Multi-Account Personal Ledger (Phase 2 — Modul B)
+## 4. Aturan Saldo Rekening (Multi-Akun)
 
-### Formula Saldo Deterministik per Akun $A$
+### Rumus Saldo per Akun $A$
 ```text
 current_balance(A) =
     initial_balance(A)
@@ -64,26 +64,26 @@ current_balance(A) =
   + SUM(balance_reconciliations.discrepancy_amount pada A)
 ```
 
-### Aturan Transfer Antar-Akun & Biaya Admin (`fee_amount`)
-- Pokok transfer (`amount`) hanya memindahkan saldo dari `from_account_id` ke `to_account_id` dan **tidak pernah dihitung sebagai `core_budget_expense`** (tidak ada *double counting*).
+### Transfer Antar Akun & Biaya Admin (`fee_amount`)
+- Pokok transfer (`amount`) hanya memindahkan saldo dari `from_account_id` ke `to_account_id` dan **tidak masuk ke `core_budget_expense`**.
 - Jika `fee_amount > 0`:
-  - Sistem otomatis membuat satu transaksi pengeluaran nyata pada `transactions` (`amount = fee_amount`, `account_id = from_account_id`, tertaut via `fee_transaction_id`).
-  - Saldo akun asal berkurang tepat sebesar `amount + fee_amount`, akun tujuan bertambah `amount`, dan hanya `fee_amount` yang masuk ke `core_budget_expense`.
-  - Biaya admin tetap tunduk pada kunci periode tertutup.
+  - Aplikasi otomatis membuat satu baris pengeluaran di `transactions` (`amount = fee_amount`, `account_id = from_account_id`, tertaut di `fee_transaction_id`).
+  - Saldo akun asal berkurang sebesar `amount + fee_amount`, akun tujuan bertambah `amount`, dan hanya `fee_amount` yang masuk ke `core_budget_expense`.
+  - Biaya admin tetap mengikuti kunci periode tertutup.
 
-### Aturan Rekonsiliasi Saldo (`balance_reconciliations`)
+### Cocokkan Saldo (`balance_reconciliations`)
 - `discrepancy_amount = actual_balance - system_balance`.
-- Setelah tersimpan, `current_balance` akun otomatis sama persis dengan `actual_balance`, dan seluruh transaksi/rekonsiliasi berikutnya tetap konsisten secara matematis.
+- Setelah disimpan, `current_balance` langsung sama dengan `actual_balance`, dan semua transaksi sesudahnya tetap nyambung rapi.
 
-### Penyaluran Tabungan & Dompet Reward Periode Tertutup
-- Hanya diizinkan jika `period_closed = True`, `reward_evaluation.is_unlocked = True`, dan `reward_disbursed_at IS NULL`.
-- Memindahkan `savings_allocation` ke akun `savings` dan `reward_allowance` ke akun `reward_wallet` melalui transfer internal bebas biaya (`fee_amount = 0`), sehingga tidak mengubah pengeluaran periode tertutup dan mempertahankan total *net worth*.
-- Penyaluran ulang pada periode yang sama ditolak (*idempotent payout guard*).
+### Pindahkan ke Tabungan & Dompet Reward
+- Hanya bisa dijalankan jika `period_closed = True`, `reward_evaluation.is_unlocked = True`, dan `reward_disbursed_at IS NULL`.
+- Memindahkan `savings_allocation` ke akun `savings` dan `reward_allowance` ke akun `reward_wallet` lewat transfer internal tanpa biaya (`fee_amount = 0`). Pengeluaran bulan tertutup tidak berubah dan total saldo semua akun tetap utuh.
+- Pemindahan ulang di bulan yang sama ditolak supaya tidak dobel.
 
 ---
 
-## 5. Weekly Closing Rollover, KPI, Period Closing & Reward Rounding (Phase 1 Tetap Berlaku)
+## 5. Mingguan, Tutup Bulan & Pembulatan Reward
 
-- **Saldo Rollover Akhir Minggu**: `closing_rollover` hari berjalan terakhir yang relevan dalam minggu Senin–Minggu (bukan penjumlahan harian).
-- **Period Closing**: hanya bulan selesai (`period_status == "past"`) dengan konfirmasi eksplisit *"Saya mengonfirmasi bahwa seluruh transaksi untuk periode ini sudah dicatat."* Label surplus: **"Surplus berdasarkan transaksi tercatat"** (terbuka) → **"Penghematan periode terkonfirmasi"** (tertutup).
-- **Pembulatan Reward Integer**: `amount * percentage // 100` (residual pembulatan dan kelebihan cap `maximum_reward` masuk ke `savings_allocation`).
+- **Sisa Akhir Minggu**: mengambil `closing_rollover` di hari terakhir yang sudah berjalan dalam minggu Senin sampai Minggu (bukan jumlah semua hari).
+- **Tutup Periode**: hanya untuk bulan yang sudah lewat (`period_status == "past"`) dengan centang konfirmasi *"Saya mengonfirmasi bahwa seluruh transaksi untuk periode ini sudah dicatat."* Label sisa berubah dari **"Surplus berdasarkan transaksi tercatat"** (terbuka) menjadi **"Penghematan periode terkonfirmasi"** (tertutup).
+- **Pembulatan Reward**: memakai pembagian bulat `amount * percentage // 100`. Sisa pembulatan dan kelebihan batas `maximum_reward` otomatis masuk ke `savings_allocation`.

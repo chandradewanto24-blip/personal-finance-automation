@@ -1,6 +1,6 @@
-# Dokumen Data Model, Migrasi & Schema Cloud — Phase 2
+# Dokumen Data Model, Migrasi & Skema Cloud
 
-## 1. Diagram Entitas Relasional (ERD Phase 2)
+## 1. Diagram Relasi Tabel (ERD)
 
 ```mermaid
 erDiagram
@@ -96,31 +96,32 @@ erDiagram
 
 ---
 
-## 2. Daftar Migrasi SQLite Berversi & Idempotent
+## 2. Daftar Migrasi SQLite Berversi
 
-| Versi | Nama Migrasi | Perubahan | Jaminan Idempotency |
+| Versi | Nama Migrasi | Perubahan | Aman Dijalankan Berulang |
 |---|---|---|---|
-| `001` | `create_phase1_core_tables` | Membuat `budget_periods`, `categories`, `transactions`, `application_settings`, dan 4 indeks awal. | `CREATE TABLE IF NOT EXISTS`, `CREATE INDEX IF NOT EXISTS`, dicatat di `schema_migrations`. |
-| `002` | `add_period_closing_fields` | Menambahkan `period_closed` (`DEFAULT 0`) dan `closed_at` (`NULL`) pada `budget_periods`. | Memeriksa `PRAGMA table_info(budget_periods)` sebelum `ALTER TABLE`. |
-| `003` | `add_phase2_ledger_and_automation` | Membuat tabel `accounts`, `income_entries`, `account_transfers`, `balance_reconciliations`; menambahkan `rollover_release_percentage`, `max_daily_rollover_cap`, `protected_savings_buffer`, `reward_disbursed_at` pada `budget_periods`; menambahkan `account_id` dan `idempotency_hash` (+ partial unique index) pada `transactions` & `income_entries`. | `CREATE TABLE IF NOT EXISTS`, pemeriksaan `PRAGMA table_info(...)` sebelum setiap `ALTER TABLE`, `CREATE [UNIQUE] INDEX IF NOT EXISTS`. |
+| `001` | `create_phase1_core_tables` | Membuat `budget_periods`, `categories`, `transactions`, `application_settings`, dan 4 indeks awal. | Memakai `CREATE TABLE IF NOT EXISTS`, `CREATE INDEX IF NOT EXISTS`, dan dicatat di `schema_migrations`. |
+| `002` | `add_period_closing_fields` | Menambahkan `period_closed` (`DEFAULT 0`) dan `closed_at` (`NULL`) pada `budget_periods`. | Mengecek `PRAGMA table_info(budget_periods)` sebelum `ALTER TABLE`. |
+| `003` | `add_phase2_ledger_and_automation` | Membuat tabel `accounts`, `income_entries`, `account_transfers`, `balance_reconciliations`; menambah `rollover_release_percentage`, `max_daily_rollover_cap`, `protected_savings_buffer`, `reward_disbursed_at` di `budget_periods`; menambah `account_id` dan `idempotency_hash` (+ partial unique index) di `transactions` dan `income_entries`. | Memakai `CREATE TABLE IF NOT EXISTS`, cek kolom via `PRAGMA table_info(...)` sebelum `ALTER TABLE`, dan `CREATE [UNIQUE] INDEX IF NOT EXISTS`. |
 
 ---
 
 ## 3. Skema PostgreSQL / Supabase (`database/postgres_schema.sql`)
 
-- Seluruh 8 tabel tersedia pada namespace `public.*` dengan:
-  - `BIGINT` untuk seluruh nominal integer rupiah (tanpa `FLOAT` / `DOUBLE PRECISION` / `REAL`).
+- Semua 8 tabel tersedia di namespace `public.*` dengan:
+  - `BIGINT` untuk semua nominal rupiah bulat (tanpa `FLOAT`, `DOUBLE PRECISION`, atau `REAL`).
   - `user_id UUID NOT NULL DEFAULT auth.uid() REFERENCES auth.users(id) ON DELETE CASCADE`.
   - Partial unique index `(user_id, idempotency_hash)` pada `transactions` (`WHERE deleted_at IS NULL`) dan `income_entries` (`WHERE is_deleted = FALSE`).
-  - **Row Level Security (RLS)** aktif (`ENABLE ROW LEVEL SECURITY`) + policy `USING (auth.uid() = user_id) WITH CHECK (auth.uid() = user_id)` pada seluruh 8 tabel.
+  - **Row Level Security (RLS)** aktif (`ENABLE ROW LEVEL SECURITY`) dengan aturan `USING (auth.uid() = user_id) WITH CHECK (auth.uid() = user_id)` pada semua 8 tabel.
 
 ---
 
-## 4. Dummy Seed Data Sintetis Phase 2 (`database/seed.py`)
+## 4. Data Contoh untuk Mode Simulasi (`database/seed.py`)
 
-`python3 -m database.cli reset` memuat secara deterministik:
-- **4 Periode Budget UAT**: `M-3` (sehat terbuka), `M-2` (berisiko/over-budget), `M-1` (sehat tertutup & *unlocked* + reward expense Rp55.000, siap disalurkan ke Tabungan & Dompet Reward), `M` (bulan berjalan).
-- **6 Akun Sintetis**: `Bank BCA`, `Bank Mandiri`, `GoPay`, `Dompet Tunai`, `Tabungan Utama`, `Dompet Reward`.
-- **Pemasukan Sintetis**: gaji bulanan + honor proyek/tunjangan di setiap periode.
-- **Transfer Antar-Akun**: transfer bebas admin + 1 contoh top-up GoPay dengan biaya admin Rp2.500 di bulan berjalan `M`.
-- **1 Rekonsiliasi Saldo**: contoh audit fisik uang tunai pada `Dompet Tunai`.
+Perintah `python3 -m database.cli reset` memuat data contoh yang konsisten:
+- **4 Bulan Contoh**: `M-3` (hemat, masih terbuka), `M-2` (lewat batas), `M-1` (hemat, sudah ditutup dan reward terbuka + pengeluaran reward Rp55.000, siap dipindah ke Tabungan & Dompet Reward), dan `M` (bulan berjalan).
+- **6 Akun Contoh**: `Bank BCA`, `Bank Mandiri`, `GoPay`, `Dompet Tunai`, `Tabungan Utama`, dan `Dompet Reward`.
+- **Pemasukan Contoh**: gaji bulanan dan honor proyek/tunjangan di setiap bulan.
+- **Transfer Antar Akun**: transfer gratis dan 1 contoh isi saldo GoPay dengan biaya admin Rp2.500 di bulan berjalan `M`.
+- **1 Pencocokan Saldo**: contoh cek uang fisik di `Dompet Tunai`.
+- **Mode Mulai dari 0 (`sandbox_mode = "clean"`)**: di menu Pengaturan -> Data & Reset, pengguna bisa mengosongkan semua data contoh di atas secara permanen tanpa terisi ulang saat refresh.

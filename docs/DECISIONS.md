@@ -1,34 +1,38 @@
-# Catatan Keputusan Arsitektur & Desain (ADR) — Phase 1 & Phase 2
+# Catatan Keputusan Desain (ADR)
 
-Dokumen ini merekam keputusan desain inti Phase 1 dan seluruh keputusan arsitektur baru pada Phase 2 (*Personal Auto-Finance*).
-
----
-
-## ADR-001 s.d. ADR-009 (Baseline Phase 1 — Tetap Berlaku)
-- **ADR-001**: SQLite lokal di balik Repository Interfaces (`repositories/interfaces.py`).
-- **ADR-002**: Perhitungan *on-the-fly* deterministik tanpa tabel `daily_budget_snapshots`.
-- **ADR-003**: Integer rupiah (`int` / `BIGINT`) dan `Decimal` untuk rasio/konversi; `float` ditolak.
-- **ADR-004**: Pembulatan reward integer langsung `amount * percentage // 100` (residual & kelebihan cap → `savings_allocation`).
-- **ADR-005**: Pemisahan `core_budget_expense`, `reward_expense`, dan `total_cash_outflow = core + reward`.
-- **ADR-006**: Konfirmasi & penutupan periode akhir bulan (`period_closed`, `closed_at`) dengan kunci mutasi periode tertutup.
-- **ADR-007**: Weekly closing rollover = `closing_rollover` hari berjalan terakhir dalam minggu (bukan penjumlahan).
-- **ADR-008**: Guardrail `effective_available_today <= max(0, monthly_remaining_before_today)` & 6 komponen Rollover UX.
-- **ADR-009**: Pengaman `is_safe_dummy_db_path()` agar `reset_dummy_database()` menolak database produksi.
+Dokumen ini mencatat keputusan penting dalam perancangan aplikasi, mulai dari fondasi awal sampai fitur ledger, impor otomatis, dan tampilan terbaru.
 
 ---
 
-## ADR-010: Rollover Guardrails Phase 2 Hanya Membatasi Rollover Positif (Defisit Tetap 100%)
-- **Keputusan**: `rollover_release_percentage`, `max_daily_rollover_cap`, dan `protected_savings_buffer` hanya membatasi `opening_rollover > 0` serta mengurangi kapasitas sisa bulanan yang boleh dibelanjakan (`monthly_remaining - protected_savings_buffer`). Defisit (`opening_rollover < 0`) tidak pernah diperkecil.
-- **Alasan**: Mencegah surplus harian memicu *lifestyle creep*, sekaligus menjaga disiplin pemulihan defisit tetap jujur dan 100% backward-compatible saat default (`100%`, `None`, `0`) digunakan.
+## ADR-001 s.d. ADR-009 (Aturan Dasar yang Tetap Berlaku)
+- **ADR-001**: SQLite lokal dipasang di balik Repository Interfaces (`repositories/interfaces.py`).
+- **ADR-002**: Perhitungan budget dihitung langsung dari data transaksi tanpa tabel snapshot harian terpisah.
+- **ADR-003**: Semua uang memakai bilangan bulat rupiah (`int` / `BIGINT`) dan `Decimal` untuk rasio; `float` ditolak.
+- **ADR-004**: Pembulatan reward memakai pembagian bulat `amount * percentage // 100` (sisa pembulatan dan kelebihan batas masuk ke `savings_allocation`).
+- **ADR-005**: Pemisahan jelas antara `core_budget_expense`, `reward_expense`, dan `total_cash_outflow = core + reward`.
+- **ADR-006**: Penutupan akhir bulan (`period_closed`, `closed_at`) butuh konfirmasi manual dan mengunci perubahan transaksi sampai dibuka lagi.
+- **ADR-007**: Sisa akhir minggu mengambil `closing_rollover` hari terakhir yang sudah berjalan dalam minggu itu (bukan penjumlahan tiap hari).
+- **ADR-008**: Batas bulanan selalu menahan jatah harian (`effective_available_today <= max(0, monthly_remaining_before_today)`).
+- **ADR-009**: Pengaman `is_safe_dummy_db_path()` memastikan `reset_dummy_database()` menolak database produksi.
 
-## ADR-011: Perhitungan Saldo Akun Deterministik & Penautan Biaya Admin Transfer
-- **Keputusan**: `accounts.current_balance` selalu dihitung ulang dari rumus sumber tunggal (`initial_balance + incomes - expenses - transfers_out + transfers_in + reconciliations`). Untuk transfer berbiaya admin (`fee_amount > 0`), pokok transfer disimpan pada `account_transfers`, sementara biaya admin otomatis dicatat sebagai satu baris `transactions` tertaut (`fee_transaction_id`).
-- **Alasan**: Menghilangkan *balance drift* saat transaksi diedit/dihapus/dipulihkan, mencegah pengurangan ganda pada akun asal, dan memastikan hanya biaya admin nyata (bukan pokok transfer) yang dihitung dalam `core_budget_expense`.
+---
 
-## ADR-012: Deduplikasi Impor CSV via `idempotency_hash` dengan Indeks Kemunculan Intra-File
-- **Keputusan**: Hash SHA-256 dibentuk dari `kind | account_id | date | amount | normalized_description | occurrence_index` dengan `occurrence_index` menghitung kemunculan identik dalam file CSV yang sama, ditambah partial unique index di SQLite dan PostgreSQL.
-- **Alasan**: Dua pembelian identik yang sah di hari yang sama dalam satu mutasi bank tetap dapat diimpor keduanya, namun mengunggah ulang file CSV yang sama akan otomatis melewatkan 100% baris duplikat.
+## ADR-010: Batas Tambahan Harian Hanya Menahan Sisa Lebih (Minus Tetap 100%)
+- **Keputusan**: `rollover_release_percentage`, `max_daily_rollover_cap`, dan `protected_savings_buffer` hanya membatasi sisa lebih (`opening_rollover > 0`) dan mengurangi sisa bulanan yang boleh dibelanjakan (`monthly_remaining - protected_savings_buffer`). Kalau hari sebelumnya minus (`opening_rollover < 0`), minusnya tidak pernah dikurangi.
+- **Alasan**: Mencegah sisa hemat memicu belanja berlebihan, sambil tetap jujur kalau ada minus yang harus ditutup. Dengan nilai bawaan (`100%`, `None`, `0`), perilakunya sama persis dengan aturan awal.
 
-## ADR-013: Lazy PostgreSQL Driver Adapter untuk Kesiapan Cloud / Supabase
-- **Keputusan**: `repositories/postgres_repositories.py` memuat `psycopg` (v3) atau `psycopg2` (v2) secara lazy hanya ketika koneksi Postgres dibuka melalui `DATABASE_URL`, disertai skema `database/postgres_schema.sql` lengkap dengan Row Level Security (RLS).
-- **Alasan**: Pengembangan lokal dengan SQLite tetap ringan tanpa ketergantungan driver Postgres, sementara transisi ke Supabase / PostgreSQL cukup mengatur `DATABASE_URL` dan menginstal `psycopg[binary]`.
+## ADR-011: Hitung Ulang Saldo Otomatis & Tautan Biaya Admin Transfer
+- **Keputusan**: `accounts.current_balance` selalu dihitung ulang dari rumus tunggal (`initial_balance + incomes - expenses - transfers_out + transfers_in + reconciliations`). Saat ada transfer dengan biaya admin (`fee_amount > 0`), pokok transfer disimpan di `account_transfers`, sedangkan biaya admin otomatis dicatat sebagai satu baris `transactions` yang tertaut lewat `fee_transaction_id`.
+- **Alasan**: Mencegah selisih saldo saat transaksi diubah, dihapus, atau dipulihkan; menghindari pemotongan saldo ganda; dan memastikan hanya biaya admin nyata (bukan uang yang dipindah) yang masuk `core_budget_expense`.
+
+## ADR-012: Cegah Data Ganda CSV Lewat `idempotency_hash` dengan Indeks Kemunculan
+- **Keputusan**: Hash SHA-256 dibentuk dari `kind | account_id | date | amount | normalized_description | occurrence_index`, ditambah partial unique index di SQLite dan PostgreSQL.
+- **Alasan**: Dua pembelian yang sama persis di hari yang sama dalam satu file mutasi tetap bisa masuk keduanya, tapi unggah ulang file CSV yang sama otomatis melewati semua baris ganda.
+
+## ADR-013: Lazy Adapter PostgreSQL untuk Kesiapan Cloud / Supabase
+- **Keputusan**: `repositories/postgres_repositories.py` memuat `psycopg` (v3) atau `psycopg2` (v2) hanya ketika koneksi Postgres benar-benar dibuka lewat `DATABASE_URL`, disertai skema `database/postgres_schema.sql` dengan Row Level Security (RLS).
+- **Alasan**: Pemakaian lokal dengan SQLite tetap ringan tanpa butuh driver Postgres, sementara pindah ke Supabase / PostgreSQL cukup mengatur `DATABASE_URL` dan memasang `psycopg[binary]`.
+
+## ADR-014: Ekspor Komponen Lazy & Mode Mulai dari 0 Permanen
+- **Keputusan**: `components/__init__.py` memakai lazy `__getattr__` (bukan eager import) dan `app.py` mengecek modul lama di `sys.modules` saat hot-reload cloud. Mode `sandbox_mode = "clean"` disimpan di `application_settings` supaya tombol **Mulai dari 0** tetap kosong setelah refresh.
+- **Alasan**: Menghilangkan risiko circular import atau `ImportError` saat deploy ulang di Streamlit Cloud, serta memberi pengalaman mulai dari nol yang benar-benar bersih untuk pengguna.
