@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="id" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>Catatan Keuangan - Budget Harian & Rekening</title>
+  <meta name="description" content="Aplikasi pencatatan keuangan pribadi untuk mengatur budget harian, kalender pengeluaran, dompet rekening, dan ekspor laporan Excel." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/css/tokens.css" />
+  <link rel="stylesheet" href="/static/css/base.css" />
+  <link rel="stylesheet" href="/static/css/layout.css" />
+  <link rel="stylesheet" href="/static/css/components.css" />
+</head>
+<body>
+  <div id="app-shell" class="app-shell">
+    <!-- Sidebar Desktop -->
+    <aside class="sidebar" aria-label="Navigasi utama">
+      <div class="sidebar-brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg width="28" height="28" viewBox="0 0 28 28" fill="none">
+            <rect width="28" height="28" rx="8" fill="currentColor" fill-opacity="0.12" />
+            <path d="M6 19.5L11 14L15 16.5L22 9" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />
+            <circle cx="22" cy="9" r="2.2" fill="currentColor" />
+          </svg>
+        </div>
+        <div class="brand-text">
+          <div class="brand-title">Catatan Keuangan</div>
+          <div class="brand-sub">Budget Harian & Rekening</div>
+        </div>
+      </div>
+
+      <nav class="sidebar-nav" id="desktop-nav">
+        <button type="button" class="nav-item is-active" data-menu="dashboard" id="nav-dashboard">
+          <span class="nav-icon" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>
+          </span>
+          <span class="nav-label">Dashboard</span>
+          <kbd class="nav-kbd">1</kbd>
+        </button>
+
+        <button type="button" class="nav-item" data-menu="calendar" id="nav-calendar">
+          <span class="nav-icon" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+          </span>
+          <span class="nav-label">Kalender</span>
+          <kbd class="nav-kbd">2</kbd>
+        </button>
+
+        <button type="button" class="nav-item" data-menu="transactions" id="nav-transactions">
+          <span class="nav-icon" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>
+          </span>
+          <span class="nav-label">Transaksi</span>
+          <kbd class="nav-kbd">3</kbd>
+        </button>
+
+        <button type="button" class="nav-item" data-menu="wallets" id="nav-wallets">
+          <span class="nav-icon" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12V7a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-3"/><path d="M16 12h5v4h-5a2 2 0 0 1 0-4z"/></svg>
+          </span>
+          <span class="nav-label">Dompet</span>
+          <kbd class="nav-kbd">4</kbd>
+        </button>
+
+        <button type="button" class="nav-item" data-menu="settings" id="nav-settings">
+          <span class="nav-icon" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          </span>
+          <span class="nav-label">Pengaturan</span>
+          <kbd class="nav-kbd">5</kbd>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="storage-card" id="sidebar-storage-card">
+          <div class="storage-card-row">
+            <span class="storage-dot" id="sidebar-storage-dot"></span>
+            <span class="storage-title" id="sidebar-storage-label">SQLite Lokal</span>
+          </div>
+          <p class="storage-desc" id="sidebar-storage-mode">Mode Bersih (Mulai dari 0)</p>
+        </div>
+
+        <div class="sidebar-quick-actions" id="sidebar-sandbox-actions">
+          <button type="button" class="btn btn-subtle btn-sm btn-block" id="btn-sidebar-reset-zero">
+            Reset ke 0
+          </button>
+          <button type="button" class="btn btn-ghost btn-sm btn-block" id="btn-sidebar-load-demo">
+            Isi Data Contoh
+          </button>
+        </div>
+
+        <div class="shortcut-hint">
+          <span>Tekan <kbd>/</kbd> untuk Catat Cepat</span>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Kolom Utama -->
+    <div class="main-column">
+      <!-- Bar Atas Ringkas -->
+      <header class="topbar">
+        <div class="topbar-left">
+          <div class="mobile-brand" aria-label="Catatan Keuangan">
+            <span class="mobile-brand-mark" aria-hidden="true">CK</span>
+            <span class="mobile-brand-title" id="topbar-page-title">Dashboard</span>
+          </div>
+          <div class="topbar-controls">
+            <label class="sr-only" for="period-select">Pilih Periode Bulan</label>
+            <select id="period-select" class="control-select" aria-label="Pilih Periode Bulan"></select>
+
+            <div class="date-sim-wrap" title="Simulasi tanggal acuan untuk uji coba harian">
+              <label class="date-sim-label" for="as-of-date-input">Tanggal</label>
+              <input type="date" id="as-of-date-input" class="control-date" aria-label="Simulasi Tanggal Acuan" />
+              <button type="button" id="btn-reset-today" class="icon-btn icon-btn-xs" title="Kembali ke hari ini" hidden>
+                ↺
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div class="topbar-right">
+          <span class="badge badge-neutral topbar-storage-badge" id="topbar-storage-badge">SQLite Lokal</span>
+          <button type="button" class="btn btn-primary btn-sm topbar-quick-btn" id="btn-topbar-quick" title="Fokus ke Catat Cepat (/)">
+            <span>+ Catat Cepat</span>
+            <kbd class="btn-kbd">/</kbd>
+          </button>
+          <button type="button" class="icon-btn" id="btn-theme-toggle" aria-label="Ganti tema Terang atau Gelap" title="Ganti tema Terang / Gelap">
+            <span id="theme-icon" aria-hidden="true">🌙</span>
+            <span class="theme-label" id="theme-label">Gelap</span>
+          </button>
+        </div>
+      </header>
+
+      <!-- Area Konten Dinamis -->
+      <main id="main-content" class="main-content" tabindex="-1">
+        <div class="loading-shell" id="initial-loader">
+          <div class="skeleton-hero"></div>
+          <div class="skeleton-grid">
+            <div class="skeleton-card"></div>
+            <div class="skeleton-card"></div>
+            <div class="skeleton-card"></div>
+          </div>
+        </div>
+      </main>
+    </div>
+
+    <!-- Navigasi Bawah Mobile (5 Menu) -->
+    <nav class="mobile-nav" id="mobile-nav" aria-label="Navigasi mobile">
+      <button type="button" class="mobile-nav-item is-active" data-menu="dashboard" id="mnav-dashboard">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>
+        <span>Dashboard</span>
+      </button>
+      <button type="button" class="mobile-nav-item" data-menu="calendar" id="mnav-calendar">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+        <span>Kalender</span>
+      </button>
+      <button type="button" class="mobile-nav-item" data-menu="transactions" id="mnav-transactions">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>
+        <span>Transaksi</span>
+      </button>
+      <button type="button" class="mobile-nav-item" data-menu="wallets" id="mnav-wallets">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12V7a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-3"/><path d="M16 12h5v4h-5a2 2 0 0 1 0-4z"/></svg>
+        <span>Dompet</span>
+      </button>
+      <button type="button" class="mobile-nav-item" data-menu="settings" id="mnav-settings">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        <span>Pengaturan</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- Slide-Over Side Panel (Desktop) / Bottom Sheet (Mobile) -->
+  <div id="drawer-backdrop" class="drawer-backdrop" hidden></div>
+  <aside id="drawer-panel" class="drawer-panel" role="dialog" aria-modal="true" aria-labelledby="drawer-title" hidden>
+    <div class="drawer-handle" aria-hidden="true"></div>
+    <div class="drawer-header">
+      <div>
+        <h2 id="drawer-title" class="drawer-title">Detail</h2>
+        <p id="drawer-subtitle" class="drawer-subtitle"></p>
+      </div>
+      <button type="button" id="drawer-close" class="icon-btn" aria-label="Tutup panel">✕</button>
+    </div>
+    <div id="drawer-body" class="drawer-body"></div>
+  </aside>
+
+  <!-- Dialog Konfirmasi Ringan -->
+  <div id="confirm-backdrop" class="modal-backdrop" hidden>
+    <div class="modal-card" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title">
+      <h3 id="confirm-title" class="modal-title">Konfirmasi</h3>
+      <p id="confirm-message" class="modal-message"></p>
+      <div class="modal-actions">
+        <button type="button" id="confirm-cancel" class="btn btn-subtle">Batal</button>
+        <button type="button" id="confirm-ok" class="btn btn-danger">Lanjutkan</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Stack -->
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+  <script type="module" src="/static/js/app.js"></script>
+</body>
+</html>

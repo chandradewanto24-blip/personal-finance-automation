@@ -1,0 +1,164 @@
+/* Sistem Token Desain: Bank Indonesia Light (Default) & TradingView Dark */
+
+:root,
+[data-theme="light"] {
+  color-scheme: light;
+
+  /* Permukaan & Kedalaman */
+  --bg-canvas: #F3F6FA;
+  --bg-surface: #FFFFFF;
+  --bg-surface-soft: #F8FAFC;
+  --bg-surface-hover: #F1F5F9;
+  --bg-sidebar: #FFFFFF;
+  --bg-topbar: rgba(255, 255, 255, 0.92);
+  --bg-input: #FFFFFF;
+  --bg-hero: linear-gradient(135deg, #0B2A4A 0%, #103A64 62%, #0E5663 100%);
+
+  /* Teks */
+  --text-primary: #0F172A;
+  --text-secondary: #475569;
+  --text-muted: #64748B;
+  --text-on-brand: #FFFFFF;
+
+  /* Brand (BI Navy + BI Teal) */
+  --brand-navy: #0B2A4A;
+  --brand-accent: #0F766E;
+  --brand-accent-hover: #0C605A;
+  --brand-accent-soft: #E6F4F2;
+  --brand-focus-ring: rgba(15, 118, 110, 0.24);
+
+  /* Garis & Bayangan */
+  --border-subtle: #E2E8F0;
+  --border-strong: #CBD5E1;
+  --shadow-xs: 0 1px 2px rgba(11, 42, 74, 0.04);
+  --shadow-sm: 0 2px 6px rgba(11, 42, 74, 0.05), 0 1px 2px rgba(11, 42, 74, 0.04);
+  --shadow-md: 0 8px 24px rgba(11, 42, 74, 0.08), 0 2px 6px rgba(11, 42, 74, 0.04);
+  --shadow-drawer: -12px 0 36px rgba(11, 42, 74, 0.14);
+
+  /* Semantik Status */
+  --tone-green-text: #0F7B4B;
+  --tone-green-bg: #EBF7F1;
+  --tone-green-bar: #10B981;
+
+  --tone-teal-text: #0E6F73;
+  --tone-teal-bg: #E8F6F6;
+  --tone-teal-bar: #0F766E;
+
+  --tone-yellow-text: #A16207;
+  --tone-yellow-bg: #FEF6E4;
+  --tone-yellow-bar: #D97706;
+
+  --tone-red-text: #C81E2B;
+  --tone-red-bg: #FDECEC;
+  --tone-red-bar: #DC2626;
+
+  --tone-amber-text: #B45309;
+  --tone-amber-bg: #FFF4E5;
+  --tone-amber-bar: #F59E0B;
+
+  --tone-neutral-text: #475569;
+  --tone-neutral-bg: #F1F5F9;
+
+  /* Grafik */
+  --chart-grid: #E2E8F0;
+  --chart-axis: #64748B;
+  --chart-line: #0B2A4A;
+  --chart-bar-primary: #0F766E;
+  --chart-bar-secondary: #94A3B8;
+  --chart-crosshair: #0B2A4A;
+  --chart-tooltip-bg: #0F172A;
+  --chart-tooltip-text: #F8FAFC;
+
+  /* Kartu Tipe Dompet */
+  --wallet-bank: #0B2A4A;
+  --wallet-ewallet: #0F766E;
+  --wallet-cash: #15803D;
+  --wallet-savings: #1D4ED8;
+  --wallet-reward: #B45309;
+
+  /* Radius & Tipografi */
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-pill: 999px;
+  --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --sidebar-width: 248px;
+  --topbar-height: 60px;
+  --mobile-nav-height: 64px;
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  /* Permukaan ala TradingView Slate (tanpa warna ungu/violet) */
+  --bg-canvas: #131722;
+  --bg-surface: #1E222D;
+  --bg-surface-soft: #181C27;
+  --bg-surface-hover: #262B38;
+  --bg-sidebar: #171B26;
+  --bg-topbar: rgba(23, 27, 38, 0.94);
+  --bg-input: #141824;
+  --bg-hero: linear-gradient(135deg, #162438 0%, #1B2D45 60%, #14363A 100%);
+
+  /* Teks */
+  --text-primary: #E6EDF3;
+  --text-secondary: #A6B0C3;
+  --text-muted: #788296;
+  --text-on-brand: #FFFFFF;
+
+  /* Brand (TradingView Cobalt & Crisp Teal) */
+  --brand-navy: #E6EDF3;
+  --brand-accent: #26A69A;
+  --brand-accent-hover: #2DBD9D;
+  --brand-accent-soft: rgba(38, 166, 154, 0.16);
+  --brand-focus-ring: rgba(38, 166, 154, 0.3);
+
+  /* Garis & Bayangan */
+  --border-subtle: #2A2E39;
+  --border-strong: #3B4150;
+  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.28);
+  --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.32);
+  --shadow-md: 0 12px 28px rgba(0, 0, 0, 0.45);
+  --shadow-drawer: -12px 0 36px rgba(0, 0, 0, 0.55);
+
+  /* Semantik Status */
+  --tone-green-text: #4ADE80;
+  --tone-green-bg: rgba(38, 166, 154, 0.16);
+  --tone-green-bar: #26A69A;
+
+  --tone-teal-text: #5EEAD4;
+  --tone-teal-bg: rgba(45, 212, 191, 0.14);
+  --tone-teal-bar: #2DD4BF;
+
+  --tone-yellow-text: #FBBF24;
+  --tone-yellow-bg: rgba(245, 158, 11, 0.16);
+  --tone-yellow-bar: #F59E0B;
+
+  --tone-red-text: #F87171;
+  --tone-red-bg: rgba(239, 83, 80, 0.18);
+  --tone-red-bar: #EF5350;
+
+  --tone-amber-text: #FCD34D;
+  --tone-amber-bg: rgba(245, 158, 11, 0.16);
+  --tone-amber-bar: #F59E0B;
+
+  --tone-neutral-text: #A6B0C3;
+  --tone-neutral-bg: #262B38;
+
+  /* Grafik */
+  --chart-grid: #2A2E39;
+  --chart-axis: #8B94A7;
+  --chart-line: #38BDF8;
+  --chart-bar-primary: #26A69A;
+  --chart-bar-secondary: #4B5563;
+  --chart-crosshair: #94A3B8;
+  --chart-tooltip-bg: #0D1117;
+  --chart-tooltip-text: #F1F5F9;
+
+  /* Kartu Tipe Dompet */
+  --wallet-bank: #38BDF8;
+  --wallet-ewallet: #26A69A;
+  --wallet-cash: #4ADE80;
+  --wallet-savings: #60A5FA;
+  --wallet-reward: #FBBF24;
+}

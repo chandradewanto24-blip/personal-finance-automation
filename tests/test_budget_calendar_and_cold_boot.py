@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from components.budget_calendar import (
+from utils.budget_calendar import (
     WEEKDAY_SHORT_LABELS,
     build_calendar_weeks_grid,
     classify_calendar_day_status,

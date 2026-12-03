@@ -3,10 +3,11 @@
 ## 1. Cara Pengujian Dijalankan
 
 Semua automated tests berjalan di folder sementara (`tmp_path` milik Pytest), jadi database lokal tidak pernah ikut berubah:
-1. **Unit Tests (Rumus & Parser)**: `services/budget_engine.py`, `services/reward_engine.py`, `services/smart_parser.py`, `models/validators.py`, `utils/formatting.py`.
+1. **Unit Tests (Rumus & Parser)**: `services/budget_engine.py`, `services/reward_engine.py`, `services/smart_parser.py`, `models/validators.py`, `utils/formatting.py`, `utils/budget_calendar.py`.
 2. **Integration Tests (SQLite + Service)**: migrasi `001` sampai `003` (aman diulang dan upgrade dari v001/v002), arus kas, tutup/buka periode, banyak akun, pemasukan, transfer + biaya admin, cocokkan saldo, pindah dana reward & tabungan, CRUD ubah/hapus penuh, dan impor CSV (pratinjau, simpan, cegah data ganda, kunci bulan tertutup).
 3. **Cloud & Privasi Tests**: deteksi `DATABASE_URL`, lazy wiring adapter Postgres, cek 8 tabel + `BIGINT` + RLS di `database/postgres_schema.sql`, serta aturan `.gitignore`.
-4. **UI Tests (AppTest & Copy Hygiene)**: `streamlit.testing.v1.AppTest` untuk semua 5 halaman di `pages/` dan `app.py`, auto-seed saat DB baru, mode **Mulai dari 0** permanen + panduan 3 langkah, kalender budget + panel detail tanggal, pindah dana reward M-1, pratinjau Catat Cepat, cek bebas circular import, serta cek bebas tanda strip panjang dan istilah kaku.
+4. **FastAPI Web, Excel & Hygiene Tests (`tests/test_ui_pages.py`)**: `TestClient` untuk `/healthz`, `/`, cold-boot bersih `0`, persistensi **Reset ke 0**, **Isi Data Contoh**, seluruh endpoint 5 menu (Dashboard, Analitik/Reward, Kalender, Transaksi + Catat Cepat + CSV, Dompet, Pengaturan), validasi workbook Excel 6 sheet (`.xlsx`) untuk Bulan Aktif dan Semua Bulan, cek 0 sisa file/import Streamlit, dan cek 0 tanda strip panjang.
+5. **Verifikasi Browser Langsung (Playwright)**: uji interaktif pada Desktop (`1440x900`) dan Mobile (`390x844`) mencakup 0 console error, 0 overflow horizontal, semua 5 menu, klik tanggal kalender (panel samping / bottom sheet), edit/hapus instan, mode Gelap/Terang, Reset ke 0 + refresh tetap kosong, dan unduh Excel.
 
 ---
 
@@ -24,21 +25,19 @@ Semua automated tests berjalan di folder sementara (`tmp_path` milik Pytest), ja
 | Catat Cepat & Impor CSV | Singkatan nominal (rb/k/jt), 4 contoh kalimat, tebak kategori, CSV Debit/Kredit & Nominal+Tipe (`;` dan `,`), pratinjau, simpan, cegah data ganda `idempotency_hash`, tolak bulan tertutup | `tests/test_smart_parser_and_importer.py` |
 | Cloud & Privasi | `DATABASE_URL` vs SQLite lokal, lazy Postgres repositories, 8 tabel + RLS di `postgres_schema.sql`, `.gitignore` | `tests/test_cloud_readiness.py` |
 | Kalender Budget & Bootstrap | 5 status harian, ringkasan bulanan, grid Senin sampai Minggu 28/29/30/31 hari, HTML aman, auto-seed, mode `clean` Mulai dari 0, pilih bulan aktif terbaru | `tests/test_budget_calendar_and_cold_boot.py` |
-| Database, Seed & UI Pages | Idempotency DB, data contoh 4 bulan + 6 akun, pengaman reset, AppTest 5 halaman + `app.py` + sidebar + kalender + bebas circular import & strip panjang | `tests/test_database_and_service.py`, `tests/test_ui_pages.py` |
+| FastAPI Web, Excel & Hygiene | Cold-boot bersih 0, REST CRUD 5 menu, Excel 6 sheet, Reset ke 0 & Isi Data Contoh, 0 sisa Streamlit, 0 em/en-dash | `tests/test_database_and_service.py`, `tests/test_ui_pages.py` |
 
 ---
 
 ## 3. Perintah Cek Cepat
 
 ```bash
-# 1. Cek migrasi 001-003 aman dijalankan berulang
-python3 -m database.cli init
-python3 -m database.cli init
+# 1. Jalankan seluruh automated tests
+pytest -q
 
-# 2. Reset & lihat status data contoh lokal
-python3 -m database.cli reset
-python3 -m database.cli status
+# 2. Jalankan server FastAPI lokal
+uvicorn web.main:app --host 0.0.0.0 --port 8000
 
-# 3. Jalankan seluruh automated tests
-pytest -v
+# 3. Cek health endpoint
+curl http://127.0.0.1:8000/healthz
 ```

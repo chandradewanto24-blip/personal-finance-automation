@@ -121,6 +121,36 @@ def ensure_database_ready(
     }
 
 
+def ensure_clean_database_ready(
+    db_path: str | Path | None = None,
+) -> dict[str, int | bool | str]:
+    """Menyiapkan skema SQLite untuk aplikasi web FastAPI dalam kondisi awal bersih 0 ('clean').
+
+    Database baru langsung memakai `sandbox_mode = 'clean'` (semua angka mulai dari Rp0
+    dan tetap kosong saat refresh atau restart), tanpa menimpa data yang sudah ada.
+    """
+    resolved = initialize_database(db_path, seed_defaults=True)
+    mode = get_sandbox_mode(resolved)
+    counts = count_all_operational_rows(resolved)
+
+    if (
+        mode is None
+        and counts["periods"] == 0
+        and counts["transactions"] == 0
+        and counts["accounts"] == 0
+    ):
+        set_sandbox_mode(resolved, SANDBOX_MODE_CLEAN)
+        mode = SANDBOX_MODE_CLEAN
+
+    return {
+        "seeded": False,
+        "sandbox_mode": mode or SANDBOX_MODE_CLEAN,
+        "periods": counts["periods"],
+        "transactions": counts["transactions"],
+        "accounts": counts["accounts"],
+    }
+
+
 def reset_to_clean_zero(db_path: str | Path | None = None) -> dict[str, int | str]:
     """Menghapus semua data demo/operasional menjadi 0 bersih dan mengunci `sandbox_mode = 'clean'`."""
     resolved = get_database_path(db_path)

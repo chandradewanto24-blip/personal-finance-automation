@@ -2,33 +2,34 @@
 
 ## 1. Tujuan Produk
 
-Aplikasi **Catatan Keuangan** membantu pengguna mengatur belanja harian dan memantau saldo rekening dalam satu tempat:
+Aplikasi web **Catatan Keuangan** membantu pengguna mengatur belanja harian dan memantau saldo rekening dengan cepat di HP maupun desktop:
 1. Jaga disiplin belanja harian dengan rollover dan **Batas Tambahan Harian**.
-2. Pantau semua rekening dan arus kas lewat **Dompet & Saldo**.
+2. Pantau semua rekening dan arus kas lewat menu **Dompet**.
 3. Percepat pencatatan lewat **Catat Cepat 1 baris** dan **Impor Mutasi CSV**.
-4. Siap dipakai di cloud lewat **PostgreSQL / Supabase + Row Level Security (RLS)**.
+4. Ekspor laporan lengkap ke **Excel 6 sheet (`.xlsx`)** dan siap deploy gratis di **Render.com** (serta opsional **PostgreSQL / Supabase + RLS**).
 
 Semua aturan dasar tetap berlaku tanpa pengecualian:
 - Semua angka rupiah memakai bilangan bulat (`int`, tanpa `float`).
 - `core_budget_expense`, `reward_expense`, dan `total_cash_outflow` selalu dipisah jelas.
 - Penutupan akhir bulan butuh konfirmasi manual, dan bulan yang sudah ditutup terkunci sampai dibuka lagi.
+- Aplikasi mulai dalam kondisi awal bersih `Rp0` dan tetap kosong setelah refresh sampai pengguna mengisi data sendiri atau menekan **Isi Data Contoh**.
 
 ---
 
 ## 2. Daftar Fitur di 5 Menu Utama
 
-| No | Menu / Modul | Ringkasan Kemampuan |
+| No | Menu | Ringkasan Kemampuan |
 |---|---|---|
-| 1 | **Ringkasan & Kalender** (`pages/command_center.py`) | Tampilan 2 kolom (65% kiri, 35% kanan). Kolom kiri memuat Catat Cepat 1 baris, kartu utama Sisa Jatah Hari Ini, Kalender Budget Bulanan (Senin sampai Minggu), dan 6 kartu ringkasan arus kas. Kolom kanan memuat Panel Detail Tanggal yang langsung terbuka di hari ini. Saat data kosong (Mulai dari 0), muncul panduan 3 langkah. |
-| 2 | **Transaksi** (`pages/transactions_hub.py`) | Tab Catat Cepat & Manual (pengeluaran, reward, pemasukan, transfer + biaya admin), Tab Impor Mutasi CSV (pemetaan kolom fleksibel, tebak kategori otomatis, cegah data ganda `idempotency_hash`, pratinjau wajib), dan Tab Riwayat Transaksi (filter, ubah, hapus, dan pulihkan). |
-| 3 | **Dompet & Saldo** (`pages/wallets_ledger.py`) | Total saldo semua akun, saldo siap pakai, tabungan, dompet reward, kartu per akun, catat pemasukan, transfer antar akun + biaya admin, cocokkan saldo aktual, serta tambah/ubah/hapus akun (`bank`, `ewallet`, `cash`, `savings`, `reward_wallet`). |
-| 4 | **Analitik & Reward** (`pages/analytics_reward.py`) | Tab Tren & Ringkasan Bulanan (3 grafik Plotly, 8 indikator kesehatan budget, rincian mingguan Senin sampai Minggu, dan rincian harian). Tab Evaluasi Reward & Tutup Periode (konfirmasi akhir bulan, buka lagi periode, pembagian Tabungan/Reward/Cadangan, dan tombol pindah dana ke Tabungan & Dompet Reward). |
-| 5 | **Pengaturan** (`pages/settings_hub.py`) | Tab Target Budget (atur, ubah, hapus target bulanan, jatah harian, pembagian 80/10/10, batas maks reward, dan 3 kontrol sisa kemarin), Tab Kategori (tambah, ubah, hapus), dan Tab Data & Reset (tombol permanen **Mulai dari 0** dan tombol **Isi Data Contoh**). |
+| 1 | **Dashboard** | Tab **Ringkasan & Grafik** (Hero Sisa Jatah Hari Ini, panduan 3 langkah saat Rp0, Catat Cepat 1 baris, 6 kartu ringkasan budget, ringkasan saldo dompet, dan 3 grafik SVG interaktif crosshair) serta Tab **Analitik & Reward** (8 indikator kesehatan budget, perkiraan akhir bulan, rincian mingguan & harian, tutup/buka periode, evaluasi reward, dan pindah dana ke Tabungan & Dompet Reward). |
+| 2 | **Kalender** | Grid bulanan interaktif (Senin sampai Minggu) dengan 5 status warna (`Hemat`, `Rp0`, `Mepet`, `Lewat`, `Nanti`) dan tanda `★` untuk hari reward. Klik tanggal mana saja membuka panel samping geser (desktop) atau bottom sheet (HP) berisi detail hari, daftar transaksi dengan Edit/Hapus langsung, dan form tambah pengeluaran cepat. |
+| 3 | **Transaksi** | Catat Cepat 1 baris, Catat Manual, Impor Mutasi CSV 3 langkah (pratinjau wajib, pemetaan kolom fleksibel, cegah ganda SHA-256), serta Riwayat Transaksi dengan pencarian, filter, tombol Edit langsung (slide-over / bottom sheet), Hapus (+ toast Urungkan), dan Pulihkan. |
+| 4 | **Dompet** | 4 kartu ringkasan saldo, kartu akun berwarna per tipe dengan tombol Edit & Hapus langsung di kartu, plus tab Pemasukan (catat & hapus), Transfer Antar Akun (+ biaya admin), Cocokkan Saldo, dan Tambah Akun Baru. |
+| 5 | **Pengaturan** | Ekspor Excel 6 sheet (`.xlsx`) untuk Bulan Aktif atau Semua Bulan, tombol **Reset ke 0** (permanen saat refresh), **Isi Data Contoh**, info status penyimpanan (SQLite Lokal vs Mode Cloud), kelola Target Budget (+ rollover guardrails & edit/hapus periode), Kategori Pengeluaran (tambah/edit/hapus), dan Pengaturan Bawaan Bulan Baru. |
 
 ---
 
 ## 3. Rencana Tahap Berikutnya
 
 Fitur yang belum masuk tahap ini dan bisa dikerjakan selanjutnya:
-- Scan struk otomatis (OCR), sinkronisasi langsung dengan API bank, bot WhatsApp/Telegram, dan aplikasi mobile.
+- Scan struk otomatis (OCR), sinkronisasi langsung dengan API bank, bot WhatsApp/Telegram.
 - Login akun pengguna langsung di antarmuka Supabase dan dukungan multi-mata uang.

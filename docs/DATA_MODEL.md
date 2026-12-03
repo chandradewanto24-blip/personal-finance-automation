@@ -124,4 +124,4 @@ Perintah `python3 -m database.cli reset` memuat data contoh yang konsisten:
 - **Pemasukan Contoh**: gaji bulanan dan honor proyek/tunjangan di setiap bulan.
 - **Transfer Antar Akun**: transfer gratis dan 1 contoh isi saldo GoPay dengan biaya admin Rp2.500 di bulan berjalan `M`.
 - **1 Pencocokan Saldo**: contoh cek uang fisik di `Dompet Tunai`.
-- **Mode Mulai dari 0 (`sandbox_mode = "clean"`)**: di menu Pengaturan -> Data & Reset, pengguna bisa mengosongkan semua data contoh di atas secara permanen tanpa terisi ulang saat refresh.
+- **Mode Mulai dari 0 (`sandbox_mode = "clean"`)**: aplikasi web FastAPI langsung memulai kondisi awal bersih `Rp0` (`ensure_clean_database_ready()`). Pengguna dapat mengosongkan data lagi kapan saja lewat tombol **Reset ke 0** (tetap kosong saat refresh) atau memuat data contoh lewat **Isi Data Contoh** di menu Pengaturan.

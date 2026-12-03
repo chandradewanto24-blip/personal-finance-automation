@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: catatan-keuangan
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /healthz
+    autoDeploy: true
+    envVars:
+      - key: PORT
+        value: "8000"
+      # Opsional: isi DATABASE_URL (PostgreSQL / Supabase) di dashboard Render
+      # supaya data tetap tersimpan permanen saat instance paket gratis tidur atau redeploy.
+      - key: DATABASE_URL
+        sync: false
