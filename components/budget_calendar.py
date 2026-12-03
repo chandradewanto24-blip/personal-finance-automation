@@ -33,11 +33,11 @@ STATUS_OVER = ("Lewat", "over")
 STATUS_FUTURE = ("Nanti", "future")
 
 STATUS_TOOLTIPS: dict[str, str] = {
-    "hemat": "Pengeluaran masih aman di bawah jatah hari ini.",
-    "nospend": "Tidak ada pengeluaran budget harian pada hari ini.",
-    "tight": "Pengeluaran mendekati batas harian (>= 85%) atau masih menutup minus.",
-    "over": "Pengeluaran melebihi jatah harian yang tersedia.",
-    "future": "Tanggal belum berjalan.",
+    "hemat": "Belanja masih aman di bawah jatah hari ini.",
+    "nospend": "Tidak ada pengeluaran budget hari ini.",
+    "tight": "Belanja hampir kena batas harian (>= 85%) atau masih menutup minus.",
+    "over": "Belanja hari ini lewat dari jatah harian.",
+    "future": "Tanggal belum mulai.",
 }
 
 
@@ -437,8 +437,8 @@ def render_date_detail_panel(
         ]
     else:
         tiles = [
-            ("Budget Dasar", format_rupiah(day.daily_base_budget), "Alokasi standar harian", "teal"),
-            ("Status", "Belum berjalan", "Belum ada pencatatan", ""),
+            ("Budget Dasar", format_rupiah(day.daily_base_budget), "Jatah standar harian", "teal"),
+            ("Status", "Belum mulai", "Belum ada transaksi", ""),
         ]
     st.markdown(stat_strip_html(tiles, columns=2), unsafe_allow_html=True)
 
@@ -459,7 +459,7 @@ def render_date_detail_panel(
         )
         st.markdown(items_html, unsafe_allow_html=True)
     else:
-        st.caption("Belum ada pengeluaran pada tanggal ini.")
+        st.caption("Belum ada pengeluaran di tanggal ini.")
 
     if day_incomes:
         for inc in day_incomes:
@@ -472,7 +472,7 @@ def render_date_detail_panel(
         st.markdown(f"**Tambah di {selected_date.day} {format_month_year(year, month)}**")
         if period_closed:
             st.markdown(
-                note_html("Periode sudah ditutup. Buka lagi di menu Analitik & Reward untuk menambah.", "lock"),
+                note_html("Bulan ini sudah ditutup. Buka lagi di Analitik & Reward kalau mau tambah transaksi.", "lock"),
                 unsafe_allow_html=True,
             )
         amount_text = st.text_input("Nominal (Rp)", placeholder="Contoh: 35000", disabled=period_closed)
@@ -484,7 +484,7 @@ def render_date_detail_panel(
         is_reward = st.checkbox(
             "★ Pakai dana Reward",
             disabled=period_closed,
-            help="Dicatat terpisah dari budget harian agar target harian tetap adil.",
+            help="Dicatat terpisah dari budget harian biar target harian tetap terjaga.",
         )
         submitted = st.form_submit_button(
             "Simpan Pengeluaran", type="primary", disabled=period_closed, width="stretch"
@@ -492,9 +492,9 @@ def render_date_detail_panel(
         if submitted:
             try:
                 if cat_name not in cat_map:
-                    raise ValidationError("Pilih kategori pengeluaran terlebih dahulu.")
+                    raise ValidationError("Pilih kategori dulu.")
                 if not str(amount_text).strip():
-                    raise ValidationError("Isi nominal dalam bilangan bulat rupiah.")
+                    raise ValidationError("Isi nominal pakai angka rupiah bulat.")
                 saved = service.record_expense(
                     transaction_date=selected_date,
                     amount=amount_text,
@@ -513,3 +513,39 @@ def render_date_detail_panel(
                 st.error(f"Belum bisa disimpan: {exc}")
 
     return selected_date
+
+
+def render_interactive_budget_calendar(
+    snapshot,
+    service,
+    *,
+    year: int,
+    month: int,
+    reference_date: date,
+    categories: Sequence,
+    accounts: Sequence,
+) -> date:
+    """Wrapper gabungan kalender dan panel detail tanggal (kompatibel dengan versi sebelumnya)."""
+    import streamlit as st
+
+    cal_col, detail_col = st.columns([2.05, 1.0], gap="medium")
+    with detail_col:
+        selected = render_date_detail_panel(
+            snapshot,
+            service,
+            year=year,
+            month=month,
+            reference_date=reference_date,
+            categories=categories,
+            accounts=accounts,
+        )
+    with cal_col:
+        render_budget_calendar_panel(
+            snapshot,
+            year=year,
+            month=month,
+            reference_date=reference_date,
+            selected_date=selected,
+        )
+    return selected
+

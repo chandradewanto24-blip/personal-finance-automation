@@ -10,12 +10,20 @@ Tata letak 2 kolom bergaya aplikasi bank digital modern:
 
 from __future__ import annotations
 
+import importlib
+
 import streamlit as st
 
-from components.budget_calendar import (
-    render_budget_calendar_panel,
-    render_date_detail_panel,
-)
+import components.budget_calendar as _budget_calendar
+
+if not hasattr(_budget_calendar, "render_budget_calendar_panel") or not hasattr(
+    _budget_calendar, "render_date_detail_panel"
+):
+    _budget_calendar = importlib.reload(_budget_calendar)
+
+render_budget_calendar_panel = _budget_calendar.render_budget_calendar_panel
+render_date_detail_panel = _budget_calendar.render_date_detail_panel
+
 from components.quick_input import (
     KIND_LABELS,
     QUICK_INPUT_SAMPLES,
@@ -68,9 +76,9 @@ header_pills = [
         "Periode Tertutup" if snapshot.budget_period.period_closed else "Periode Terbuka",
         "neutral" if snapshot.budget_period.period_closed else "green",
         title=(
-            "Periode sudah dikonfirmasi sehingga catatan bulan ini dikunci."
+            "Bulan ini sudah ditutup, jadi catatannya dikunci dulu."
             if snapshot.budget_period.period_closed
-            else "Bulan ini terbuka untuk mencatat transaksi."
+            else "Bulan ini masih aktif dan bisa diisi transaksi."
         ),
     ),
     badge_html(f"{ms.active_transaction_count} transaksi", "neutral", icon=False),
@@ -96,7 +104,7 @@ if is_clean_onboarding and ms.active_transaction_count == 0:
     st.markdown(
         '<div class="pfa-onboard">'
         '<div class="pfa-onboard-title">Selamat datang! Yuk mulai atur keuangan dari 0</div>'
-        '<p class="pfa-onboard-sub">Ikuti 3 langkah singkat berikut supaya saldo akun dan target budget bulanan langsung siap dipakai.</p>'
+        '<p class="pfa-onboard-sub">Ikuti 3 langkah singkat ini biar saldo akun dan target budget langsung siap dipakai.</p>'
         "</div>",
         unsafe_allow_html=True,
     )
@@ -130,7 +138,7 @@ if is_clean_onboarding and ms.active_transaction_count == 0:
             onboarding_step_html(
                 3,
                 "Sesuaikan Kategori",
-                f"Saat ini tersedia {len(categories)} kategori bawaan. Kamu bisa ubah, tambah, atau hapus kapan saja.",
+                f"Sudah ada {len(categories)} kategori bawaan. Kamu bisa ubah, tambah, atau hapus kapan saja.",
                 done=has_accounts and has_periods and has_categories,
             ),
             unsafe_allow_html=True,
@@ -231,12 +239,17 @@ with left_col:
             else f"Sisa Jatah ({format_indonesian_date(focus.target_date)})"
         )
         guardrail_active = focus.is_monthly_cap_applied or focus.rollover_guardrail_applied
+        guardrail_text = (
+            focus.guardrail_message.replace("Guardrail", "Batas aman").replace("kapasitas", "jatah")
+            if focus.guardrail_message
+            else "Jatah hari ini dibatasi biar sisa budget bulan ini tetap aman."
+        )
         badges = badge_html(focus.status_label, focus.status_tone)
         if guardrail_active:
             badges += " " + badge_html(
                 "Batas Aman Aktif",
                 "yellow",
-                title=focus.guardrail_message or "Jatah harian dibatasi agar sisa bulan tetap aman.",
+                title=guardrail_text,
             )
         st.markdown(
             hero_card_html(
@@ -262,10 +275,10 @@ with left_col:
             unsafe_allow_html=True,
         )
         if guardrail_active and focus.guardrail_message:
-            st.caption(f"▲ {focus.guardrail_message}")
+            st.caption(f"▲ {guardrail_text}")
     else:
         st.markdown(
-            note_html("Belum ada hari berjalan pada bulan yang dipilih.", "info"),
+            note_html("Bulan yang dipilih belum mulai.", "info"),
             unsafe_allow_html=True,
         )
 
@@ -284,7 +297,7 @@ with left_col:
         stat_strip_html(
             [
                 ("Terpakai dari Budget", format_rupiah(ms.core_budget_expense), f"Dari target {format_rupiah(ms.monthly_budget)}", "teal"),
-                ("Pengeluaran Reward ★", format_rupiah(ms.reward_expense), "Terpisah dari jatah harian", "amber"),
+                ("Pengeluaran Reward ★", format_rupiah(ms.reward_expense), "Di luar jatah harian", "amber"),
                 ("Total Pengeluaran", format_rupiah(ms.total_cash_outflow), "Budget + Reward", ""),
                 ("Total Pemasukan", format_rupiah(ms.total_cash_inflow), f"{len(snapshot.incomes)} catatan masuk", "green"),
                 (

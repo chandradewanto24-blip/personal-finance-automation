@@ -1,14 +1,75 @@
-"""Entry point aplikasi Streamlit untuk Catatan Keuangan & Kontrol Budget Harian.
+"""Entry point aplikasi Streamlit untuk Catatan Keuangan & Budget Harian.
 
-Arsitektur:
-- `app.py` menyiapkan database (menghormati mode `clean` atau auto-seed data contoh saat awal),
-  menyuntikkan tema modern, menampilkan sidebar ringkas, dan menjalankan 5 menu utama di `pages/`.
-- Seluruh rumus akuntansi tetap berada di `services/`, `models/`, dan `repositories/`.
+Alur utama:
+- `app.py` menyiapkan database lokal (ikut mode pribadi kosong atau isi data contoh),
+  memasang tampilan modern, menampilkan sidebar ringkas, lalu menjalankan 5 menu di `pages/`.
+- Semua rumus hitung tetap berada di `services/`, `models/`, dan `repositories/`.
 """
 
 from __future__ import annotations
 
+import importlib
+import sys
+
 import streamlit as st
+
+
+def _refresh_stale_modules() -> None:
+    """Menyegarkan modul lokal jika server cloud masih menyimpan versi lama di memori."""
+    checks: tuple[tuple[str, tuple[str, ...]], ...] = (
+        ("utils.ui_theme", ("onboarding_step_html", "tx_list_item_html")),
+        ("database.bootstrap", ("reset_to_clean_zero", "load_demo_sandbox")),
+        ("components.sidebar", ("request_period_switch", "ensure_app_bootstrapped")),
+        (
+            "components.budget_calendar",
+            (
+                "render_budget_calendar_panel",
+                "render_date_detail_panel",
+                "render_interactive_budget_calendar",
+            ),
+        ),
+    )
+    stale = False
+    for mod_name, attrs in checks:
+        mod = sys.modules.get(mod_name)
+        if mod is not None and any(not hasattr(mod, attr) for attr in attrs):
+            stale = True
+            break
+
+    svc_mod = sys.modules.get("services.budget_service")
+    if svc_mod is not None:
+        svc_cls = getattr(svc_mod, "BudgetControlService", None)
+        if svc_cls is not None and not hasattr(svc_cls, "get_sandbox_mode"):
+            stale = True
+
+    if not stale:
+        return
+
+    reload_order = (
+        "config.settings",
+        "utils.date_utils",
+        "utils.formatting",
+        "utils.period_selection",
+        "utils.ui_theme",
+        "repositories.interfaces",
+        "repositories.sqlite_repositories",
+        "repositories.postgres_repositories",
+        "services.budget_service",
+        "database.bootstrap",
+        "components.styles",
+        "components.metrics",
+        "components.sidebar",
+        "components.quick_input",
+        "components.budget_calendar",
+        "components",
+    )
+    for mod_name in reload_order:
+        mod = sys.modules.get(mod_name)
+        if mod is not None:
+            importlib.reload(mod)
+
+
+_refresh_stale_modules()
 
 from components.sidebar import ensure_app_bootstrapped, render_shared_sidebar
 from components.styles import inject_global_styles
