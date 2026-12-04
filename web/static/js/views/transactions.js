@@ -1,22 +1,31 @@
-/* Menu 3: Transaksi (Catat Cepat, Manual, Impor CSV 3 Langkah, & Riwayat Edit/Hapus Langsung) */
+/* Menu 3: Transaksi (Riwayat & Cepat, Talangan & Split Bill, Catat Manual, Impor CSV 3 Langkah) */
 
 import { api } from "../api.js";
 import { openTransactionEditor } from "../components/editors.js";
 import { renderQuickInputWidget } from "../components/quickInput.js";
-import { badgeClass, debounce, escapeHtml, showToast } from "../utils.js";
+import { confirmDialog, debounce, escapeHtml, formatRupiah, openDrawer, closeDrawer, showToast } from "../utils.js";
+
+function parseRpDigits(raw) {
+  const cleaned = String(raw || "").replace(/[^0-9]/g, "");
+  return cleaned ? Number(cleaned) : 0;
+}
 
 export async function renderTransactionsView(container, app) {
   const { state } = app;
   const subTab = state.txSubTab || "history";
+  const openReimbCount = Number(state.meta?.open_reimbursements_count || 0);
 
   container.innerHTML = `
     <div class="page-header">
       <div>
         <h1>Transaksi</h1>
-        <p class="page-header-sub">Catat cepat 1 baris, isi manual, impor mutasi CSV, atau edit dan hapus langsung di daftar.</p>
+        <p class="page-header-sub">Catat cepat 1 baris, kelola talangan & split bill, isi manual, atau impor CSV.</p>
       </div>
       <div class="tabs-bar" role="tablist" aria-label="Submenu Transaksi">
         <button type="button" class="tab-btn ${subTab === "history" ? "is-active" : ""}" data-sub="history" id="tab-tx-history">Riwayat & Cepat</button>
+        <button type="button" class="tab-btn ${subTab === "talangan" ? "is-active" : ""}" data-sub="talangan" id="tab-tx-talangan">
+          Talangan & Split${openReimbCount > 0 ? ` (${openReimbCount})` : ""}
+        </button>
         <button type="button" class="tab-btn ${subTab === "manual" ? "is-active" : ""}" data-sub="manual" id="tab-tx-manual">Catat Manual</button>
         <button type="button" class="tab-btn ${subTab === "csv" ? "is-active" : ""}" data-sub="csv" id="tab-tx-csv">Impor CSV</button>
       </div>
@@ -33,7 +42,9 @@ export async function renderTransactionsView(container, app) {
   });
 
   const subBody = container.querySelector("#tx-sub-body");
-  if (subTab === "manual") {
+  if (subTab === "talangan") {
+    await renderTalanganTab(subBody, app);
+  } else if (subTab === "manual") {
     renderManualTab(subBody, app);
   } else if (subTab === "csv") {
     renderCsvTab(subBody, app);
@@ -242,6 +253,359 @@ async function renderHistoryTab(subBody, app) {
   await loadList();
 }
 
+async function renderTalanganTab(subBody, app) {
+  const { state } = app;
+  const statusFilter = state.talanganFilter || "open";
+  state.talanganFilter = statusFilter;
+
+  const data = await api.listReimbursements({
+    status: statusFilter === "all" ? undefined : statusFilter,
+  });
+
+  const sum = data.summary;
+  const accounts = data.accounts || state.meta?.accounts || [];
+  const categories = state.meta?.categories || [];
+
+  const cardsHtml = data.items.length
+    ? data.items
+        .map((r) => {
+          const isRec = r.direction === "receivable";
+          const isOpen = r.status === "open";
+          return `
+            <article class="talangan-row" data-reimb-card="${r.id}">
+              <div class="talangan-row-top">
+                <div style="min-width:0;flex:1;">
+                  <div class="list-row-title">
+                    <span>${escapeHtml(r.counterparty)}</span>
+                    <span class="badge ${isRec ? "badge-teal" : "badge-amber"}">${isRec ? "Piutang (Saya Talangin)" : "Utang (Ditalangin)"}</span>
+                    <span class="badge ${isOpen ? "badge-yellow" : "badge-green"}">${escapeHtml(r.status_label)}</span>
+                  </div>
+                  <div class="list-row-sub" style="margin-top:4px;">
+                    ${escapeHtml(r.date_label)} | ${escapeHtml(r.description || r.category_name)}
+                    ${r.split_count > 1 ? ` | Bagi ${r.split_count} orang` : ""}
+                  </div>
+                  <div class="list-row-sub">
+                    Total tagihan <strong class="num">${escapeHtml(r.total_amount_formatted)}</strong> |
+                    Porsi pribadi (budget): <strong class="num">${escapeHtml(r.personal_share_formatted)}</strong>
+                    ${isRec && r.account_name !== "Tanpa Akun" ? ` | Sumber: ${escapeHtml(r.account_name)}` : ""}
+                    ${!isOpen && r.settlement_account_name ? ` | Lunas via ${escapeHtml(r.settlement_account_name)} (${escapeHtml(r.settlement_date_label)})` : ""}
+                  </div>
+                </div>
+                <div style="text-align:right;flex-shrink:0;">
+                  <div class="metric-label">${isRec ? "Belum Diganti" : "Harus Dibayar"}</div>
+                  <div class="tx-amount ${isRec ? "text-pos" : "text-neg"}" style="font-size:1.05rem;">
+                    ${escapeHtml(r.reimbursable_amount_formatted)}
+                  </div>
+                </div>
+              </div>
+
+              <div class="talangan-row-bottom">
+                ${
+                  isOpen
+                    ? accounts.length > 0
+                      ? `<div class="settle-inline">
+                          <select class="select settle-select" data-settle-acc="${r.id}" aria-label="Pilih akun pelunasan">
+                            ${accounts
+                              .map(
+                                (a) =>
+                                  `<option value="${a.id}" ${a.id === r.account_id ? "selected" : ""}>${escapeHtml(a.name)}</option>`
+                              )
+                              .join("")}
+                          </select>
+                          <button type="button" class="btn btn-primary btn-xs" data-settle-btn="${r.id}">
+                            ✓ Tandai Lunas
+                          </button>
+                        </div>`
+                      : `<span class="text-muted" style="font-size:0.76rem;">Tambah akun di Dompet untuk melunasi.</span>`
+                    : `<button type="button" class="btn btn-subtle btn-xs" data-unsettle-btn="${r.id}">Batalkan Lunas</button>`
+                }
+                <div class="row-actions">
+                  <button type="button" class="btn btn-danger-soft btn-xs" data-del-reimb="${r.id}">Hapus</button>
+                </div>
+              </div>
+            </article>
+          `;
+        })
+        .join("")
+    : `
+      <div class="empty-state">
+        <h3>${statusFilter === "open" ? "Semua talangan sudah beres!" : "Belum ada catatan talangan"}</h3>
+        <p>${statusFilter === "open" ? "Tidak ada piutang maupun utang split bill yang belum lunas saat ini." : "Klik '+ Catat Talangan / Split' untuk mencatat reimburse kantor atau patungan bareng teman."}</p>
+      </div>
+    `;
+
+  subBody.innerHTML = `
+    <section class="grid-3">
+      <div class="metric-card">
+        <div class="metric-label">Piutang Talangan Aktif</div>
+        <div class="kpi-value text-pos">${escapeHtml(sum.receivable_open_formatted)}</div>
+        <div class="metric-sub">${sum.receivable_open_count} item belum diganti ke kamu</div>
+      </div>
+      <div class="metric-card">
+        <div class="metric-label">Utang Ditalangin Aktif</div>
+        <div class="kpi-value text-neg">${escapeHtml(sum.payable_open_formatted)}</div>
+        <div class="metric-sub">${sum.payable_open_count} item belum kamu bayar ke teman</div>
+      </div>
+      <div class="metric-card">
+        <div class="metric-label">Posisi Bersih Talangan</div>
+        <div class="kpi-value ${sum.net_open_total < 0 ? "text-neg" : "text-pos"}">${escapeHtml(sum.net_open_formatted)}</div>
+        <div class="metric-sub">${sum.settled_count} catatan sudah lunas</div>
+      </div>
+    </section>
+
+    <section class="section-block card">
+      <div class="card-title-row">
+        <div class="tabs-bar" role="tablist" aria-label="Filter status talangan">
+          <button type="button" class="tab-btn ${statusFilter === "open" ? "is-active" : ""}" data-rfilter="open" id="filter-reimb-open">Belum Lunas (${sum.open_count})</button>
+          <button type="button" class="tab-btn ${statusFilter === "settled" ? "is-active" : ""}" data-rfilter="settled" id="filter-reimb-settled">Lunas (${sum.settled_count})</button>
+          <button type="button" class="tab-btn ${statusFilter === "all" ? "is-active" : ""}" data-rfilter="all" id="filter-reimb-all">Semua (${sum.total_count})</button>
+        </div>
+        <button type="button" class="btn btn-primary btn-sm" id="btn-open-new-talangan">+ Catat Talangan / Split</button>
+      </div>
+
+      <div class="list-stack" id="talangan-list-slot">${cardsHtml}</div>
+    </section>
+  `;
+
+  subBody.querySelectorAll("[data-rfilter]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.talanganFilter = btn.dataset.rfilter;
+      renderTalanganTab(subBody, app);
+    });
+  });
+
+  // Buka Drawer Catat Talangan / Split Bill Baru
+  subBody.querySelector("#btn-open-new-talangan")?.addEventListener("click", () => {
+    openNewReimbursementDrawer({
+      state,
+      accounts,
+      categories,
+      onSaved: async () => {
+        await app.refreshAll();
+      },
+    });
+  });
+
+  // Pelunasan 1 Klik
+  subBody.querySelectorAll("[data-settle-btn]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const id = Number(btn.dataset.settleBtn);
+      const sel = subBody.querySelector(`[data-settle-acc="${id}"]`);
+      const accId = Number(sel?.value || 0);
+      if (!accId) {
+        showToast("Pilih akun penerima/pembayar dulu ya.", { type: "error" });
+        return;
+      }
+      btn.disabled = true;
+      try {
+        const res = await api.settleReimbursement(id, {
+          settlement_account_id: accId,
+          settlement_date: state.asOfDate,
+        });
+        showToast(res.message, { type: "success" });
+        await app.refreshAll();
+      } catch (err) {
+        showToast(err.message, { type: "error" });
+        btn.disabled = false;
+      }
+    });
+  });
+
+  // Batalkan Lunas
+  subBody.querySelectorAll("[data-unsettle-btn]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const id = Number(btn.dataset.unsettleBtn);
+      btn.disabled = true;
+      try {
+        const res = await api.unsettleReimbursement(id);
+        showToast(res.message, { type: "success" });
+        await app.refreshAll();
+      } catch (err) {
+        showToast(err.message, { type: "error" });
+        btn.disabled = false;
+      }
+    });
+  });
+
+  // Hapus
+  subBody.querySelectorAll("[data-del-reimb]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const id = Number(btn.dataset.delReimb);
+      const ok = await confirmDialog({
+        title: "Hapus catatan talangan ini?",
+        message: "Saldo akun dan porsi pribadi di budget harian akan otomatis disesuaikan kembali.",
+        okLabel: "Hapus",
+        danger: true,
+      });
+      if (!ok) return;
+      try {
+        const res = await api.deleteReimbursement(id);
+        showToast(res.message, { type: "success" });
+        await app.refreshAll();
+      } catch (err) {
+        showToast(err.message, { type: "error" });
+      }
+    });
+  });
+}
+
+function openNewReimbursementDrawer({ state, accounts, categories, onSaved }) {
+  openDrawer({
+    title: "Catat Talangan / Split Bill",
+    subtitle: "Budget harian hanya terpotong porsi pribadimu, saldo dompet tetap akurat.",
+    html: `
+      <form id="drawer-reimb-form">
+        <div class="form-grid">
+          <div class="field field-full">
+            <label for="reimb-dir">Arah Talangan</label>
+            <select id="reimb-dir" name="direction" class="select">
+              <option value="receivable">Saya Talangin (Piutang - teman/kantor ganti ke saya)</option>
+              <option value="payable">Ditalangin Teman (Utang - saya bayar ke teman nanti)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="reimb-date">Tanggal</label>
+            <input id="reimb-date" name="transaction_date" type="date" class="input" value="${escapeHtml(state.asOfDate)}" required />
+          </div>
+          <div class="field">
+            <label for="reimb-cp">Nama Teman / Kantor</label>
+            <input id="reimb-cp" name="counterparty" type="text" class="input" placeholder="Misal: Andi atau Kantor" required />
+          </div>
+          <div class="field">
+            <label for="reimb-total">Total Tagihan (Rp)</label>
+            <input id="reimb-total" name="total_amount" type="text" class="input num" inputmode="numeric" placeholder="Contoh: 200000" required />
+          </div>
+          <div class="field">
+            <label for="reimb-split-n">Bagi Rata (Jumlah Orang)</label>
+            <input id="reimb-split-n" name="split_count" type="number" class="input num" min="1" max="50" value="1" />
+          </div>
+          <div class="field">
+            <label for="reimb-personal">Porsi Pribadi (Rp, 0 = murni talangan)</label>
+            <input id="reimb-personal" name="personal_share" type="text" class="input num" inputmode="numeric" value="0" />
+          </div>
+          <div class="field" id="reimb-acc-wrap">
+            <label for="reimb-acc">Bayar Pakai Akun</label>
+            <select id="reimb-acc" name="account_id" class="select">
+              ${
+                accounts.length
+                  ? accounts.map((a) => `<option value="${a.id}">${escapeHtml(a.name)} (${escapeHtml(a.current_balance_formatted)})</option>`).join("")
+                  : '<option value="">Belum ada akun (buat dulu di Dompet)</option>'
+              }
+            </select>
+          </div>
+          <div class="field">
+            <label for="reimb-cat">Kategori (untuk porsi pribadi)</label>
+            <select id="reimb-cat" name="category_id" class="select">
+              ${categories.map((c) => `<option value="${c.id}">${escapeHtml(c.name)}</option>`).join("")}
+            </select>
+          </div>
+          <div class="field">
+            <label for="reimb-desc">Catatan</label>
+            <input id="reimb-desc" name="description" type="text" class="input" placeholder="Misal: Makan bareng tim" />
+          </div>
+        </div>
+
+        <div class="split-preview-box" id="reimb-live-preview" style="margin-top:12px;">
+          Masukkan total tagihan untuk melihat dampak saldo & budget harian secara otomatis.
+        </div>
+
+        <div class="form-actions">
+          <button type="submit" class="btn btn-primary btn-block" id="btn-save-reimb">Simpan Catatan Talangan</button>
+        </div>
+      </form>
+    `,
+    onMount(bodyEl) {
+      const dirEl = bodyEl.querySelector("#reimb-dir");
+      const totalEl = bodyEl.querySelector("#reimb-total");
+      const splitNEl = bodyEl.querySelector("#reimb-split-n");
+      const personalEl = bodyEl.querySelector("#reimb-personal");
+      const accWrap = bodyEl.querySelector("#reimb-acc-wrap");
+      const previewEl = bodyEl.querySelector("#reimb-live-preview");
+
+      const updatePreview = () => {
+        const dir = dirEl.value;
+        const total = parseRpDigits(totalEl.value);
+        const personal = parseRpDigits(personalEl.value);
+        const reimb = Math.max(0, total - personal);
+        accWrap.hidden = dir === "payable";
+
+        if (total <= 0) {
+          previewEl.textContent = "Masukkan total tagihan untuk melihat dampak saldo & budget harian secara otomatis.";
+          return;
+        }
+        if (dir === "receivable") {
+          previewEl.innerHTML = `
+            <strong>Akuntansi Bersih (Saya Talangin):</strong><br/>
+            • Saldo akun berkurang riil <strong class="num">${formatRupiah(total)}</strong><br/>
+            • Budget harian hanya terpotong <strong class="num">${formatRupiah(personal)}</strong><br/>
+            • Masuk daftar Piutang Belum Lunas: <strong class="num text-pos">${formatRupiah(reimb)}</strong>
+          `;
+        } else {
+          const debtAmt = reimb > 0 ? reimb : total;
+          previewEl.innerHTML = `
+            <strong>Akuntansi Bersih (Ditalangin Teman):</strong><br/>
+            • Saldo akun belum berubah sampai kamu klik <b>Tandai Lunas</b><br/>
+            • Budget harian terpotong porsi pribadi <strong class="num">${formatRupiah(personal)}</strong><br/>
+            • Masuk daftar Utang Belum Lunas: <strong class="num text-neg">${formatRupiah(debtAmt)}</strong>
+          `;
+        }
+      };
+
+      const recalcEqualSplit = () => {
+        const n = Math.max(1, Number(splitNEl.value || 1));
+        const total = parseRpDigits(totalEl.value);
+        if (n >= 2 && total > 0) {
+          personalEl.value = String(Math.floor(total / n));
+        } else if (n === 1) {
+          personalEl.value = "0";
+        }
+        updatePreview();
+      };
+
+      dirEl.addEventListener("change", updatePreview);
+      totalEl.addEventListener("input", () => {
+        if (Number(splitNEl.value || 1) >= 2) recalcEqualSplit();
+        else updatePreview();
+      });
+      splitNEl.addEventListener("input", recalcEqualSplit);
+      personalEl.addEventListener("input", updatePreview);
+      updatePreview();
+
+      bodyEl.querySelector("#drawer-reimb-form").addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        const fd = new FormData(ev.currentTarget);
+        const btn = bodyEl.querySelector("#btn-save-reimb");
+        btn.disabled = true;
+        try {
+          const dir = String(fd.get("direction") || "receivable");
+          const total = parseRpDigits(fd.get("total_amount"));
+          const personal = parseRpDigits(fd.get("personal_share"));
+          const reimbAmt = dir === "payable" && personal >= total ? total : Math.max(0, total - personal);
+          const res = await api.createReimbursement({
+            direction: dir,
+            transaction_date: String(fd.get("transaction_date") || ""),
+            counterparty: String(fd.get("counterparty") || "").trim(),
+            description: String(fd.get("description") || ""),
+            category_id: fd.get("category_id") ? Number(fd.get("category_id")) : null,
+            total_amount: total,
+            personal_share: personal,
+            reimbursable_amount: reimbAmt,
+            split_count: Math.max(1, Number(fd.get("split_count") || 1)),
+            account_id: dir === "receivable" && fd.get("account_id") ? Number(fd.get("account_id")) : null,
+          });
+          showToast(res.message, { type: "success" });
+          closeDrawer();
+          if (typeof onSaved === "function") await onSaved();
+        } catch (err) {
+          showToast(err.message, { type: "error" });
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    },
+  });
+}
+
 function renderManualTab(subBody, app) {
   const { state } = app;
   const categories = state.meta?.categories || [];
@@ -250,7 +614,7 @@ function renderManualTab(subBody, app) {
   subBody.innerHTML = `
     <section class="card" style="max-width:680px;">
       <h2 style="margin-bottom:4px;">Catat Pengeluaran Manual</h2>
-      <p class="text-muted" style="font-size:0.82rem;margin-bottom:14px;">Isi tanggal, nominal rupiah bulat, kategori, dan akun sumber dana.</p>
+      <p class="text-muted" style="font-size:0.82rem;margin-bottom:14px;">Isi tanggal, nominal rupiah bulat, kategori, akun, atau aktifkan opsi Talangan / Split Bill.</p>
       <form id="manual-expense-form">
         <div class="form-grid">
           <div class="field">
@@ -258,7 +622,7 @@ function renderManualTab(subBody, app) {
             <input id="man-date" name="transaction_date" type="date" class="input" value="${escapeHtml(state.asOfDate)}" required />
           </div>
           <div class="field">
-            <label for="man-amount">Nominal (Rp)</label>
+            <label for="man-amount">Nominal Total (Rp)</label>
             <input id="man-amount" name="amount" type="text" class="input num" placeholder="Contoh: 45000" inputmode="numeric" required />
           </div>
           <div class="field">
@@ -268,7 +632,7 @@ function renderManualTab(subBody, app) {
             </select>
           </div>
           <div class="field">
-            <label for="man-acc">Akun Sumber Dana (Opsional)</label>
+            <label for="man-acc">Akun Sumber Dana</label>
             <select id="man-acc" name="account_id" class="select">
               <option value="">(Tanpa Akun)</option>
               ${accounts.map((a) => `<option value="${a.id}">${escapeHtml(a.name)}</option>`).join("")}
@@ -280,36 +644,125 @@ function renderManualTab(subBody, app) {
           </div>
           <div class="field field-full">
             <label class="checkbox-row">
-              <input type="checkbox" name="is_reward" />
+              <input type="checkbox" name="is_reward" id="man-reward-chk" />
               <span>★ Pakai dana Reward (dicatat terpisah dari jatah budget harian)</span>
             </label>
           </div>
+          <div class="field field-full">
+            <label class="checkbox-row">
+              <input type="checkbox" name="is_split" id="man-split-chk" />
+              <span>Ini transaksi Talangan / Reimburse / Split Bill</span>
+            </label>
+          </div>
         </div>
+
+        <div id="man-split-panel" style="margin-top:12px;padding:12px;border-radius:10px;border:1px solid var(--border-subtle);background:var(--bg-surface-soft);" hidden>
+          <div class="form-grid">
+            <div class="field">
+              <label for="man-split-dir">Arah Talangan</label>
+              <select id="man-split-dir" name="split_direction" class="select">
+                <option value="receivable">Saya Talangin (Piutang)</option>
+                <option value="payable">Ditalangin Teman (Utang)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="man-split-cp">Nama Teman / Kantor</label>
+              <input id="man-split-cp" name="split_counterparty" type="text" class="input" placeholder="Misal: Rina atau Kantor" />
+            </div>
+            <div class="field">
+              <label for="man-split-n">Bagi Rata (Jumlah Orang)</label>
+              <input id="man-split-n" name="split_count" type="number" class="input num" min="1" max="50" value="1" />
+            </div>
+            <div class="field">
+              <label for="man-split-personal">Porsi Pribadi (Rp, 0 = murni talangan)</label>
+              <input id="man-split-personal" name="personal_share" type="text" class="input num" inputmode="numeric" value="0" />
+            </div>
+          </div>
+          <div class="split-preview-box" id="man-split-preview" style="margin-top:10px;">
+            Budget harian hanya terpotong sebesar porsi pribadi.
+          </div>
+        </div>
+
         <div class="form-actions">
-          <button type="submit" class="btn btn-primary">Simpan Pengeluaran</button>
+          <button type="submit" class="btn btn-primary" id="btn-man-submit">Simpan Pengeluaran</button>
         </div>
       </form>
     </section>
   `;
 
-  subBody.querySelector("#manual-expense-form").addEventListener("submit", async (ev) => {
+  const form = subBody.querySelector("#manual-expense-form");
+  const splitChk = subBody.querySelector("#man-split-chk");
+  const splitPanel = subBody.querySelector("#man-split-panel");
+  const splitN = subBody.querySelector("#man-split-n");
+  const amtInp = subBody.querySelector("#man-amount");
+  const personalInp = subBody.querySelector("#man-split-personal");
+  const splitPrev = subBody.querySelector("#man-split-preview");
+
+  const refreshSplitPreview = () => {
+    const total = parseRpDigits(amtInp.value);
+    const personal = parseRpDigits(personalInp.value);
+    const reimb = Math.max(0, total - personal);
+    splitPrev.innerHTML = `Total <strong class="num">${formatRupiah(total)}</strong> | Porsi pribadi masuk budget: <strong class="num">${formatRupiah(personal)}</strong> | Dicatat sebagai talangan: <strong class="num text-pos">${formatRupiah(reimb)}</strong>.`;
+  };
+
+  splitChk.addEventListener("change", () => {
+    splitPanel.hidden = !splitChk.checked;
+    refreshSplitPreview();
+  });
+  splitN.addEventListener("input", () => {
+    const n = Math.max(1, Number(splitN.value || 1));
+    const total = parseRpDigits(amtInp.value);
+    if (n >= 2 && total > 0) personalInp.value = String(Math.floor(total / n));
+    else if (n === 1) personalInp.value = "0";
+    refreshSplitPreview();
+  });
+  amtInp.addEventListener("input", () => {
+    if (splitChk.checked) {
+      const n = Math.max(1, Number(splitN.value || 1));
+      const total = parseRpDigits(amtInp.value);
+      if (n >= 2 && total > 0) personalInp.value = String(Math.floor(total / n));
+      refreshSplitPreview();
+    }
+  });
+  personalInp.addEventListener("input", refreshSplitPreview);
+
+  form.addEventListener("submit", async (ev) => {
     ev.preventDefault();
-    const form = ev.currentTarget;
     const fd = new FormData(form);
-    const btn = form.querySelector('button[type="submit"]');
+    const btn = form.querySelector("#btn-man-submit");
     btn.disabled = true;
     try {
-      const res = await api.createTransaction({
-        transaction_date: String(fd.get("transaction_date") || ""),
-        amount: String(fd.get("amount") || ""),
-        category_id: fd.get("category_id") ? Number(fd.get("category_id")) : null,
-        account_id: fd.get("account_id") ? Number(fd.get("account_id")) : null,
-        description: String(fd.get("description") || ""),
-        is_reward: fd.get("is_reward") === "on",
-        is_complete: true,
-      });
-      showToast(res.message, { type: "success" });
+      if (fd.get("is_split") === "on") {
+        const dir = String(fd.get("split_direction") || "receivable");
+        const total = parseRpDigits(fd.get("amount"));
+        const personal = parseRpDigits(fd.get("personal_share"));
+        const res = await api.createReimbursement({
+          direction: dir,
+          transaction_date: String(fd.get("transaction_date") || ""),
+          counterparty: String(fd.get("split_counterparty") || "").trim() || "Teman",
+          description: String(fd.get("description") || ""),
+          category_id: fd.get("category_id") ? Number(fd.get("category_id")) : null,
+          total_amount: total,
+          personal_share: personal,
+          reimbursable_amount: dir === "payable" && personal >= total ? total : Math.max(0, total - personal),
+          split_count: Math.max(1, Number(fd.get("split_count") || 1)),
+          account_id: dir === "receivable" && fd.get("account_id") ? Number(fd.get("account_id")) : null,
+        });
+        showToast(res.message, { type: "success" });
+      } else {
+        const res = await api.createTransaction({
+          transaction_date: String(fd.get("transaction_date") || ""),
+          amount: String(fd.get("amount") || ""),
+          category_id: fd.get("category_id") ? Number(fd.get("category_id")) : null,
+          account_id: fd.get("account_id") ? Number(fd.get("account_id")) : null,
+          description: String(fd.get("description") || ""),
+          is_reward: fd.get("is_reward") === "on",
+          is_complete: true,
+        });
+        showToast(res.message, { type: "success" });
+      }
       form.reset();
+      splitPanel.hidden = true;
       form.querySelector("#man-date").value = state.asOfDate;
       await app.refreshMeta();
     } catch (err) {
@@ -478,7 +931,6 @@ function renderCsvTab(subBody, app) {
         });
         showToast(res.message, { type: "success" });
         await app.refreshMeta();
-        // Refresh pratinjau agar baris tersimpan langsung terbaca "Ganda"
         const fd = new FormData();
         fd.append("csv_content", currentPreview.csv_content);
         if (currentPreview.account_id) fd.append("account_id", String(currentPreview.account_id));

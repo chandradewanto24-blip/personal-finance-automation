@@ -102,6 +102,35 @@ export function renderQuickInputWidget(container, { state, onSaved, inputId = "q
             <span>Pakai dana Reward (tidak memotong jatah budget harian)</span>
           </label>
         </div>
+        <div class="field field-full">
+          <label class="checkbox-row">
+            <input type="checkbox" name="is_split" data-role="qi-split-toggle" />
+            <span>Ini transaksi Talangan / Reimburse / Split Bill</span>
+          </label>
+        </div>
+        <div class="field field-full" data-role="qi-split-box" hidden>
+          <div class="form-grid" style="padding:10px;border-radius:9px;border:1px solid var(--border-subtle);background:var(--bg-surface);">
+            <div class="field">
+              <label>Arah Talangan</label>
+              <select class="select" name="split_direction">
+                <option value="receivable">Saya Talangin (Piutang)</option>
+                <option value="payable">Ditalangin Teman (Utang)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>Nama Teman / Kantor</label>
+              <input type="text" class="input" name="split_counterparty" placeholder="Misal: Budi atau Kantor" />
+            </div>
+            <div class="field">
+              <label>Bagi Rata (Jumlah Orang)</label>
+              <input type="number" class="input num" name="split_count" min="1" max="50" value="1" />
+            </div>
+            <div class="field">
+              <label>Porsi Pribadi (Rp, 0 = murni talangan)</label>
+              <input type="text" class="input num" name="personal_share" value="0" inputmode="numeric" />
+            </div>
+          </div>
+        </div>
       `;
     } else if (parsed.kind === "income") {
       extraFields = `
@@ -200,27 +229,62 @@ export function renderQuickInputWidget(container, { state, onSaved, inputId = "q
       lastParsed = null;
     });
 
+    const splitToggle = previewEl.querySelector('[data-role="qi-split-toggle"]');
+    const splitBox = previewEl.querySelector('[data-role="qi-split-box"]');
+    const formRef = previewEl.querySelector('[data-role="commit-form"]');
+    if (splitToggle && splitBox && formRef) {
+      splitToggle.addEventListener("change", () => {
+        splitBox.hidden = !splitToggle.checked;
+      });
+      const splitCountInp = formRef.querySelector('input[name="split_count"]');
+      const amountInp = formRef.querySelector('input[name="amount"]');
+      const shareInp = formRef.querySelector('input[name="personal_share"]');
+      splitCountInp?.addEventListener("input", () => {
+        const n = Math.max(1, Number(splitCountInp.value || 1));
+        const total = Number(String(amountInp?.value || "").replace(/[^0-9]/g, "")) || 0;
+        if (n >= 2 && total > 0 && shareInp) {
+          shareInp.value = String(Math.floor(total / n));
+        }
+      });
+    }
+
     previewEl.querySelector('[data-role="commit-form"]').addEventListener("submit", async (ev) => {
       ev.preventDefault();
       const fd = new FormData(ev.currentTarget);
       const submitBtn = ev.currentTarget.querySelector('button[type="submit"]');
       submitBtn.disabled = true;
       try {
-        const body = {
-          kind: lastParsed.kind,
-          entry_date: String(fd.get("entry_date") || ""),
-          amount: String(fd.get("amount") || ""),
-          description: String(fd.get("description") || ""),
-          category_id: fd.get("category_id") ? Number(fd.get("category_id")) : null,
-          account_id: fd.get("account_id") ? Number(fd.get("account_id")) : null,
-          is_reward: fd.get("is_reward") === "on",
-          income_source: fd.get("income_source") ? String(fd.get("income_source")) : null,
-          from_account_id: fd.get("from_account_id") ? Number(fd.get("from_account_id")) : null,
-          to_account_id: fd.get("to_account_id") ? Number(fd.get("to_account_id")) : null,
-          fee_amount: fd.get("fee_amount") ? String(fd.get("fee_amount")) : 0,
-        };
-        const res = await api.commitQuickInput(body);
-        showToast(res.message || "Berhasil disimpan.", { type: "success" });
+        if (lastParsed.kind === "expense" && fd.get("is_split") === "on") {
+          const counterparty = String(fd.get("split_counterparty") || "").trim() || "Teman";
+          const res = await api.createReimbursement({
+            direction: String(fd.get("split_direction") || "receivable"),
+            transaction_date: String(fd.get("entry_date") || ""),
+            counterparty,
+            description: String(fd.get("description") || ""),
+            category_id: fd.get("category_id") ? Number(fd.get("category_id")) : null,
+            total_amount: String(fd.get("amount") || ""),
+            personal_share: String(fd.get("personal_share") || "0"),
+            split_count: Math.max(1, Number(fd.get("split_count") || 1)),
+            account_id: fd.get("account_id") ? Number(fd.get("account_id")) : null,
+          });
+          showToast(res.message || "Talangan tersimpan.", { type: "success" });
+        } else {
+          const body = {
+            kind: lastParsed.kind,
+            entry_date: String(fd.get("entry_date") || ""),
+            amount: String(fd.get("amount") || ""),
+            description: String(fd.get("description") || ""),
+            category_id: fd.get("category_id") ? Number(fd.get("category_id")) : null,
+            account_id: fd.get("account_id") ? Number(fd.get("account_id")) : null,
+            is_reward: fd.get("is_reward") === "on",
+            income_source: fd.get("income_source") ? String(fd.get("income_source")) : null,
+            from_account_id: fd.get("from_account_id") ? Number(fd.get("from_account_id")) : null,
+            to_account_id: fd.get("to_account_id") ? Number(fd.get("to_account_id")) : null,
+            fee_amount: fd.get("fee_amount") ? String(fd.get("fee_amount")) : 0,
+          };
+          const res = await api.commitQuickInput(body);
+          showToast(res.message || "Berhasil disimpan.", { type: "success" });
+        }
         inputEl.value = "";
         previewEl.hidden = true;
         if (typeof onSaved === "function") await onSaved();

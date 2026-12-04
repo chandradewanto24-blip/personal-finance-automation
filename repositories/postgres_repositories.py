@@ -19,21 +19,31 @@ from models.domain import (
     AccountTransfer,
     ApplicationSetting,
     BalanceReconciliation,
+    BudgetAllocation,
+    BudgetFundingSource,
     BudgetPeriod,
     Category,
     IncomeEntry,
+    NetWorthSnapshot,
+    ReimbursementEntry,
     Transaction,
+    WealthAsset,
+    WealthLiability,
 )
 from repositories.interfaces import (
     AccountRepository,
     BudgetPeriodRepository,
+    BudgetPlannerRepository,
     CategoryRepository,
     IncomeRepository,
     ReconciliationRepository,
+    ReimbursementRepository,
     SettingsRepository,
     TransactionRepository,
     TransferRepository,
+    WealthRepository,
 )
+
 
 
 def _utc_now() -> datetime:
@@ -140,6 +150,11 @@ class PostgresBudgetPeriodRepository(BudgetPeriodRepository):
             max_daily_rollover_cap=int(raw_cap) if raw_cap is not None else None,
             protected_savings_buffer=int(row.get("protected_savings_buffer", 0)),
             reward_disbursed_at=_as_dt(row.get("reward_disbursed_at")),
+            funding_mode=(
+                str(row["funding_mode"])
+                if row.get("funding_mode") in ("manual", "accounts")
+                else "manual"
+            ),
             created_at=_as_dt(row.get("created_at")),
             updated_at=_as_dt(row.get("updated_at")),
         )
@@ -161,6 +176,7 @@ class PostgresBudgetPeriodRepository(BudgetPeriodRepository):
 
     def upsert(self, period: BudgetPeriod) -> BudgetPeriod:
         now = _utc_now()
+        clean_mode = period.funding_mode if period.funding_mode in ("manual", "accounts") else "manual"
         with self._cm.cursor() as cur:
             cur.execute(
                 """
@@ -171,9 +187,10 @@ class PostgresBudgetPeriodRepository(BudgetPeriodRepository):
                     period_closed, closed_at,
                     rollover_release_percentage, max_daily_rollover_cap,
                     protected_savings_buffer, reward_disbursed_at,
+                    funding_mode,
                     created_at, updated_at
                 )
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 ON CONFLICT (user_id, year, month) DO UPDATE SET
                     monthly_budget = EXCLUDED.monthly_budget,
                     default_daily_budget = EXCLUDED.default_daily_budget,
@@ -184,6 +201,7 @@ class PostgresBudgetPeriodRepository(BudgetPeriodRepository):
                     rollover_release_percentage = EXCLUDED.rollover_release_percentage,
                     max_daily_rollover_cap = EXCLUDED.max_daily_rollover_cap,
                     protected_savings_buffer = EXCLUDED.protected_savings_buffer,
+                    funding_mode = EXCLUDED.funding_mode,
                     updated_at = EXCLUDED.updated_at
                 RETURNING *;
                 """,
@@ -202,6 +220,7 @@ class PostgresBudgetPeriodRepository(BudgetPeriodRepository):
                     period.max_daily_rollover_cap,
                     period.protected_savings_buffer,
                     period.reward_disbursed_at,
+                    clean_mode,
                     now,
                     now,
                 ),
@@ -209,6 +228,7 @@ class PostgresBudgetPeriodRepository(BudgetPeriodRepository):
             row = cur.fetchone()
         assert row is not None
         return self._row_to_model(row)
+
 
     def set_period_closed(
         self,
@@ -669,11 +689,17 @@ class PostgresAccountRepository(AccountRepository):
                 (account_id,),
             )
             rec_cnt = int(cur.fetchone()["cnt"])
+            cur.execute(
+                "SELECT COUNT(*) AS cnt FROM public.reimbursements WHERE deleted_at IS NULL AND (account_id = %s OR settlement_account_id = %s);",
+                (account_id, account_id),
+            )
+            reimb_cnt = int(cur.fetchone()["cnt"])
         return {
             "transactions": tx_cnt,
             "incomes": inc_cnt,
             "transfers": tr_cnt,
             "reconciliations": rec_cnt,
+            "reimbursements": reimb_cnt,
         }
 
     def delete(self, account_id: int) -> bool:
@@ -704,6 +730,9 @@ class PostgresAccountRepository(AccountRepository):
                     - COALESCE((SELECT SUM(amount) FROM public.account_transfers WHERE from_account_id = a.id), 0)
                     + COALESCE((SELECT SUM(amount) FROM public.account_transfers WHERE to_account_id = a.id), 0)
                     + COALESCE((SELECT SUM(discrepancy_amount) FROM public.balance_reconciliations WHERE account_id = a.id), 0)
+                    - COALESCE((SELECT SUM(reimbursable_amount) FROM public.reimbursements WHERE account_id = a.id AND direction = 'receivable' AND deleted_at IS NULL), 0)
+                    + COALESCE((SELECT SUM(reimbursable_amount) FROM public.reimbursements WHERE settlement_account_id = a.id AND direction = 'receivable' AND status = 'settled' AND deleted_at IS NULL), 0)
+                    - COALESCE((SELECT SUM(reimbursable_amount) FROM public.reimbursements WHERE settlement_account_id = a.id AND direction = 'payable' AND status = 'settled' AND deleted_at IS NULL), 0)
                 ),
                 updated_at = %s
                 WHERE a.id = %s
@@ -715,6 +744,7 @@ class PostgresAccountRepository(AccountRepository):
         if row is None:
             raise LookupError(f"Akun ID {account_id} tidak ditemukan.")
         return self._row_to_model(row)
+
 
     def recalculate_all_balances(self) -> list[Account]:
         accounts = self.list_all(active_only=False)
@@ -981,3 +1011,498 @@ class PostgresReconciliationRepository(ReconciliationRepository):
             cur.execute(sql, params)
             rows = cur.fetchall()
         return [self._row_to_model(r) for r in rows]
+
+
+class PostgresBudgetPlannerRepository(BudgetPlannerRepository):
+    """Implementasi PostgreSQL untuk `budget_allocations` dan `budget_funding_sources`."""
+
+    def __init__(self, cm: PostgresConnectionManager) -> None:
+        self._cm = cm
+
+    @staticmethod
+    def _row_to_alloc(row: dict[str, Any]) -> BudgetAllocation:
+        return BudgetAllocation(
+            id=int(row["id"]),
+            year=int(row["year"]),
+            month=int(row["month"]),
+            category_id=int(row["category_id"]),
+            percentage=int(row["percentage"]),
+            allocated_amount=int(row["allocated_amount"]),
+            category_name=str(row["category_name"]) if row.get("category_name") is not None else None,
+            updated_at=_as_dt(row.get("updated_at")),
+        )
+
+    @staticmethod
+    def _row_to_source(row: dict[str, Any]) -> BudgetFundingSource:
+        return BudgetFundingSource(
+            id=int(row["id"]),
+            year=int(row["year"]),
+            month=int(row["month"]),
+            account_id=int(row["account_id"]),
+            percentage=int(row["percentage"]),
+            drawn_amount=int(row["drawn_amount"]),
+            account_name=str(row["account_name"]) if row.get("account_name") is not None else None,
+            updated_at=_as_dt(row.get("updated_at")),
+        )
+
+    def list_allocations(self, year: int, month: int) -> list[BudgetAllocation]:
+        with self._cm.cursor() as cur:
+            cur.execute(
+                """
+                SELECT ba.*, c.name AS category_name
+                FROM public.budget_allocations ba
+                LEFT JOIN public.categories c ON c.id = ba.category_id
+                WHERE ba.year = %s AND ba.month = %s
+                ORDER BY ba.percentage DESC, c.name ASC;
+                """,
+                (year, month),
+            )
+            rows = cur.fetchall()
+        return [self._row_to_alloc(r) for r in rows]
+
+    def list_all_allocations(self) -> list[BudgetAllocation]:
+        with self._cm.cursor() as cur:
+            cur.execute(
+                """
+                SELECT ba.*, c.name AS category_name
+                FROM public.budget_allocations ba
+                LEFT JOIN public.categories c ON c.id = ba.category_id
+                ORDER BY ba.year ASC, ba.month ASC, ba.percentage DESC, c.name ASC;
+                """
+            )
+            rows = cur.fetchall()
+        return [self._row_to_alloc(r) for r in rows]
+
+    def replace_allocations(
+        self,
+        year: int,
+        month: int,
+        allocations: list[BudgetAllocation],
+    ) -> list[BudgetAllocation]:
+        now = _utc_now()
+        with self._cm.cursor() as cur:
+            cur.execute("DELETE FROM public.budget_allocations WHERE year = %s AND month = %s;", (year, month))
+            for item in allocations:
+                if item.percentage <= 0 and item.allocated_amount <= 0:
+                    continue
+                cur.execute(
+                    """
+                    INSERT INTO public.budget_allocations (year, month, category_id, percentage, allocated_amount, updated_at)
+                    VALUES (%s, %s, %s, %s, %s, %s)
+                    ON CONFLICT (user_id, year, month, category_id) DO UPDATE SET
+                        percentage = EXCLUDED.percentage,
+                        allocated_amount = EXCLUDED.allocated_amount,
+                        updated_at = EXCLUDED.updated_at;
+                    """,
+                    (year, month, int(item.category_id), int(item.percentage), int(item.allocated_amount), now),
+                )
+        return self.list_allocations(year, month)
+
+    def list_funding_sources(self, year: int, month: int) -> list[BudgetFundingSource]:
+        with self._cm.cursor() as cur:
+            cur.execute(
+                """
+                SELECT bf.*, a.name AS account_name
+                FROM public.budget_funding_sources bf
+                LEFT JOIN public.accounts a ON a.id = bf.account_id
+                WHERE bf.year = %s AND bf.month = %s
+                ORDER BY a.id ASC;
+                """,
+                (year, month),
+            )
+            rows = cur.fetchall()
+        return [self._row_to_source(r) for r in rows]
+
+    def list_all_funding_sources(self) -> list[BudgetFundingSource]:
+        with self._cm.cursor() as cur:
+            cur.execute(
+                """
+                SELECT bf.*, a.name AS account_name
+                FROM public.budget_funding_sources bf
+                LEFT JOIN public.accounts a ON a.id = bf.account_id
+                ORDER BY bf.year ASC, bf.month ASC, a.id ASC;
+                """
+            )
+            rows = cur.fetchall()
+        return [self._row_to_source(r) for r in rows]
+
+    def replace_funding_sources(
+        self,
+        year: int,
+        month: int,
+        sources: list[BudgetFundingSource],
+    ) -> list[BudgetFundingSource]:
+        now = _utc_now()
+        with self._cm.cursor() as cur:
+            cur.execute("DELETE FROM public.budget_funding_sources WHERE year = %s AND month = %s;", (year, month))
+            for item in sources:
+                if item.percentage <= 0 and item.drawn_amount <= 0:
+                    continue
+                cur.execute(
+                    """
+                    INSERT INTO public.budget_funding_sources (year, month, account_id, percentage, drawn_amount, updated_at)
+                    VALUES (%s, %s, %s, %s, %s, %s)
+                    ON CONFLICT (user_id, year, month, account_id) DO UPDATE SET
+                        percentage = EXCLUDED.percentage,
+                        drawn_amount = EXCLUDED.drawn_amount,
+                        updated_at = EXCLUDED.updated_at;
+                    """,
+                    (year, month, int(item.account_id), int(item.percentage), int(item.drawn_amount), now),
+                )
+        return self.list_funding_sources(year, month)
+
+
+class PostgresReimbursementRepository(ReimbursementRepository):
+    """Implementasi PostgreSQL untuk `reimbursements`."""
+
+    _BASE_SELECT = """
+        SELECT r.*, c.name AS category_name, a.name AS account_name, sa.name AS settlement_account_name
+        FROM public.reimbursements r
+        LEFT JOIN public.categories c ON c.id = r.category_id
+        LEFT JOIN public.accounts a ON a.id = r.account_id
+        LEFT JOIN public.accounts sa ON sa.id = r.settlement_account_id
+    """
+
+    def __init__(self, cm: PostgresConnectionManager) -> None:
+        self._cm = cm
+
+    @staticmethod
+    def _row_to_model(row: dict[str, Any]) -> ReimbursementEntry:
+        return ReimbursementEntry(
+            id=int(row["id"]),
+            direction=str(row["direction"]),
+            transaction_date=_as_date(row["transaction_date"]),
+            counterparty=str(row["counterparty"]),
+            description=str(row["description"]),
+            category_id=int(row["category_id"]) if row.get("category_id") is not None else None,
+            total_amount=int(row["total_amount"]),
+            personal_share=int(row["personal_share"]),
+            reimbursable_amount=int(row["reimbursable_amount"]),
+            split_count=int(row["split_count"]),
+            account_id=int(row["account_id"]) if row.get("account_id") is not None else None,
+            linked_transaction_id=int(row["linked_transaction_id"]) if row.get("linked_transaction_id") is not None else None,
+            status=str(row["status"]),
+            settlement_account_id=int(row["settlement_account_id"]) if row.get("settlement_account_id") is not None else None,
+            settlement_date=_as_date(row["settlement_date"]) if row.get("settlement_date") is not None else None,
+            settled_at=_as_dt(row.get("settled_at")),
+            created_at=_as_dt(row.get("created_at")),
+            updated_at=_as_dt(row.get("updated_at")),
+            deleted_at=_as_dt(row.get("deleted_at")),
+            category_name=str(row["category_name"]) if row.get("category_name") is not None else None,
+            account_name=str(row["account_name"]) if row.get("account_name") is not None else None,
+            settlement_account_name=str(row["settlement_account_name"]) if row.get("settlement_account_name") is not None else None,
+        )
+
+    def list_all(self, *, status: str | None = None, direction: str | None = None, include_deleted: bool = False) -> list[ReimbursementEntry]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if not include_deleted:
+            clauses.append("r.deleted_at IS NULL")
+        if status in ("open", "settled"):
+            clauses.append("r.status = %s")
+            params.append(status)
+        if direction in ("receivable", "payable"):
+            clauses.append("r.direction = %s")
+            params.append(direction)
+        sql = self._BASE_SELECT + (" WHERE " + " AND ".join(clauses) if clauses else "")
+        sql += " ORDER BY CASE WHEN r.status = 'open' THEN 0 ELSE 1 END ASC, r.transaction_date DESC, r.id DESC;"
+        with self._cm.cursor() as cur:
+            cur.execute(sql, tuple(params))
+            rows = cur.fetchall()
+        return [self._row_to_model(r) for r in rows]
+
+    def get_by_id(self, reimb_id: int, *, include_deleted: bool = False) -> ReimbursementEntry | None:
+        sql = f"{self._BASE_SELECT} WHERE r.id = %s" + ("" if include_deleted else " AND r.deleted_at IS NULL") + ";"
+        with self._cm.cursor() as cur:
+            cur.execute(sql, (reimb_id,))
+            row = cur.fetchone()
+        return self._row_to_model(row) if row else None
+
+    def create(self, entry: ReimbursementEntry) -> ReimbursementEntry:
+        now = _utc_now()
+        with self._cm.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO public.reimbursements (
+                    direction, transaction_date, counterparty, description, category_id,
+                    total_amount, personal_share, reimbursable_amount, split_count,
+                    account_id, linked_transaction_id, status,
+                    settlement_account_id, settlement_date, settled_at, created_at, updated_at
+                )
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                RETURNING id;
+                """,
+                (
+                    entry.direction, entry.transaction_date, entry.counterparty, entry.description, entry.category_id,
+                    int(entry.total_amount), int(entry.personal_share), int(entry.reimbursable_amount), int(entry.split_count),
+                    entry.account_id, entry.linked_transaction_id, entry.status,
+                    entry.settlement_account_id, entry.settlement_date, entry.settled_at, now, now,
+                ),
+            )
+            new_id = int(cur.fetchone()["id"])
+            cur.execute(f"{self._BASE_SELECT} WHERE r.id = %s;", (new_id,))
+            row = cur.fetchone()
+        assert row is not None
+        return self._row_to_model(row)
+
+    def update(self, entry: ReimbursementEntry) -> ReimbursementEntry:
+        if entry.id is None:
+            raise ValueError("ID talangan wajib tersedia.")
+        with self._cm.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE public.reimbursements
+                SET direction = %s, transaction_date = %s, counterparty = %s, description = %s,
+                    category_id = %s, total_amount = %s, personal_share = %s, reimbursable_amount = %s,
+                    split_count = %s, account_id = %s, linked_transaction_id = %s, updated_at = %s
+                WHERE id = %s AND deleted_at IS NULL
+                RETURNING id;
+                """,
+                (
+                    entry.direction, entry.transaction_date, entry.counterparty, entry.description,
+                    entry.category_id, int(entry.total_amount), int(entry.personal_share), int(entry.reimbursable_amount),
+                    int(entry.split_count), entry.account_id, entry.linked_transaction_id, _utc_now(), entry.id,
+                ),
+            )
+            if cur.fetchone() is None:
+                raise LookupError(f"Catatan talangan ID {entry.id} tidak ditemukan.")
+            cur.execute(f"{self._BASE_SELECT} WHERE r.id = %s;", (entry.id,))
+            row = cur.fetchone()
+        assert row is not None
+        return self._row_to_model(row)
+
+    def mark_settled(self, reimb_id: int, *, settlement_account_id: int, settlement_date: date, settled_at: datetime) -> ReimbursementEntry:
+        with self._cm.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE public.reimbursements
+                SET status = 'settled', settlement_account_id = %s, settlement_date = %s, settled_at = %s, updated_at = %s
+                WHERE id = %s AND deleted_at IS NULL
+                RETURNING id;
+                """,
+                (settlement_account_id, settlement_date, settled_at, _utc_now(), reimb_id),
+            )
+            if cur.fetchone() is None:
+                raise LookupError(f"Catatan talangan ID {reimb_id} tidak ditemukan.")
+            cur.execute(f"{self._BASE_SELECT} WHERE r.id = %s;", (reimb_id,))
+            row = cur.fetchone()
+        assert row is not None
+        return self._row_to_model(row)
+
+    def mark_open(self, reimb_id: int) -> ReimbursementEntry:
+        with self._cm.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE public.reimbursements
+                SET status = 'open', settlement_account_id = NULL, settlement_date = NULL, settled_at = NULL, updated_at = %s
+                WHERE id = %s AND deleted_at IS NULL
+                RETURNING id;
+                """,
+                (_utc_now(), reimb_id),
+            )
+            if cur.fetchone() is None:
+                raise LookupError(f"Catatan talangan ID {reimb_id} tidak ditemukan.")
+            cur.execute(f"{self._BASE_SELECT} WHERE r.id = %s;", (reimb_id,))
+            row = cur.fetchone()
+        assert row is not None
+        return self._row_to_model(row)
+
+    def soft_delete(self, reimb_id: int) -> bool:
+        now = _utc_now()
+        with self._cm.cursor() as cur:
+            cur.execute(
+                "UPDATE public.reimbursements SET deleted_at = %s, updated_at = %s WHERE id = %s AND deleted_at IS NULL;",
+                (now, now, reimb_id),
+            )
+            return bool(cur.rowcount > 0)
+
+
+class PostgresWealthRepository(WealthRepository):
+    """Implementasi PostgreSQL untuk `wealth_assets`, `wealth_liabilities`, dan `net_worth_snapshots`."""
+
+    def __init__(self, cm: PostgresConnectionManager) -> None:
+        self._cm = cm
+
+    @staticmethod
+    def _row_to_asset(row: dict[str, Any]) -> WealthAsset:
+        return WealthAsset(
+            id=int(row["id"]), asset_group=str(row["asset_group"]), category=str(row["category"]),
+            name=str(row["name"]), current_value=int(row["current_value"]), acquisition_value=int(row["acquisition_value"]),
+            updated_date=_as_date(row["updated_date"]), notes=str(row["notes"]),
+            created_at=_as_dt(row.get("created_at")), updated_at=_as_dt(row.get("updated_at")),
+        )
+
+    @staticmethod
+    def _row_to_liability(row: dict[str, Any]) -> WealthLiability:
+        return WealthLiability(
+            id=int(row["id"]), liability_group=str(row["liability_group"]), category=str(row["category"]),
+            name=str(row["name"]), remaining_amount=int(row["remaining_amount"]), monthly_installment=int(row["monthly_installment"]),
+            due_date=_as_date(row["due_date"]) if row.get("due_date") is not None else None, notes=str(row["notes"]),
+            created_at=_as_dt(row.get("created_at")), updated_at=_as_dt(row.get("updated_at")),
+        )
+
+    @staticmethod
+    def _row_to_snapshot(row: dict[str, Any]) -> NetWorthSnapshot:
+        return NetWorthSnapshot(
+            id=int(row["id"]), year=int(row["year"]), month=int(row["month"]), snapshot_date=_as_date(row["snapshot_date"]),
+            cash_assets=int(row["cash_assets"]), investment_assets=int(row["investment_assets"]), fixed_assets=int(row["fixed_assets"]),
+            total_assets=int(row["total_assets"]), short_term_liabilities=int(row["short_term_liabilities"]),
+            long_term_liabilities=int(row["long_term_liabilities"]), total_liabilities=int(row["total_liabilities"]),
+            net_worth=int(row["net_worth"]), notes=str(row["notes"]),
+            created_at=_as_dt(row.get("created_at")), updated_at=_as_dt(row.get("updated_at")),
+        )
+
+    def list_assets(self, *, asset_group: str | None = None) -> list[WealthAsset]:
+        sql = "SELECT * FROM public.wealth_assets"
+        params: tuple[Any, ...] = ()
+        if asset_group in ("investment", "fixed"):
+            sql += " WHERE asset_group = %s"
+            params = (asset_group,)
+        sql += " ORDER BY asset_group ASC, current_value DESC, id ASC;"
+        with self._cm.cursor() as cur:
+            cur.execute(sql, params)
+            rows = cur.fetchall()
+        return [self._row_to_asset(r) for r in rows]
+
+    def get_asset(self, asset_id: int) -> WealthAsset | None:
+        with self._cm.cursor() as cur:
+            cur.execute("SELECT * FROM public.wealth_assets WHERE id = %s;", (asset_id,))
+            row = cur.fetchone()
+        return self._row_to_asset(row) if row else None
+
+    def create_asset(self, asset: WealthAsset) -> WealthAsset:
+        now = _utc_now()
+        with self._cm.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO public.wealth_assets (asset_group, category, name, current_value, acquisition_value, updated_date, notes, created_at, updated_at)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING *;
+                """,
+                (asset.asset_group, asset.category, asset.name, int(asset.current_value), int(asset.acquisition_value), asset.updated_date or date.today(), asset.notes, now, now),
+            )
+            row = cur.fetchone()
+        assert row is not None
+        return self._row_to_asset(row)
+
+    def update_asset(self, asset: WealthAsset) -> WealthAsset:
+        if asset.id is None:
+            raise ValueError("ID aset wajib tersedia.")
+        with self._cm.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE public.wealth_assets
+                SET asset_group = %s, category = %s, name = %s, current_value = %s, acquisition_value = %s, updated_date = %s, notes = %s, updated_at = %s
+                WHERE id = %s RETURNING *;
+                """,
+                (asset.asset_group, asset.category, asset.name, int(asset.current_value), int(asset.acquisition_value), asset.updated_date or date.today(), asset.notes, _utc_now(), asset.id),
+            )
+            row = cur.fetchone()
+        if row is None:
+            raise LookupError(f"Aset ID {asset.id} tidak ditemukan.")
+        return self._row_to_asset(row)
+
+    def delete_asset(self, asset_id: int) -> bool:
+        with self._cm.cursor() as cur:
+            cur.execute("DELETE FROM public.wealth_assets WHERE id = %s;", (asset_id,))
+            return bool(cur.rowcount > 0)
+
+    def list_liabilities(self, *, liability_group: str | None = None) -> list[WealthLiability]:
+        sql = "SELECT * FROM public.wealth_liabilities"
+        params: tuple[Any, ...] = ()
+        if liability_group in ("short_term", "long_term"):
+            sql += " WHERE liability_group = %s"
+            params = (liability_group,)
+        sql += " ORDER BY liability_group ASC, remaining_amount DESC, id ASC;"
+        with self._cm.cursor() as cur:
+            cur.execute(sql, params)
+            rows = cur.fetchall()
+        return [self._row_to_liability(r) for r in rows]
+
+    def get_liability(self, liability_id: int) -> WealthLiability | None:
+        with self._cm.cursor() as cur:
+            cur.execute("SELECT * FROM public.wealth_liabilities WHERE id = %s;", (liability_id,))
+            row = cur.fetchone()
+        return self._row_to_liability(row) if row else None
+
+    def create_liability(self, liability: WealthLiability) -> WealthLiability:
+        now = _utc_now()
+        with self._cm.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO public.wealth_liabilities (liability_group, category, name, remaining_amount, monthly_installment, due_date, notes, created_at, updated_at)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING *;
+                """,
+                (liability.liability_group, liability.category, liability.name, int(liability.remaining_amount), int(liability.monthly_installment), liability.due_date, liability.notes, now, now),
+            )
+            row = cur.fetchone()
+        assert row is not None
+        return self._row_to_liability(row)
+
+    def update_liability(self, liability: WealthLiability) -> WealthLiability:
+        if liability.id is None:
+            raise ValueError("ID utang wajib tersedia.")
+        with self._cm.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE public.wealth_liabilities
+                SET liability_group = %s, category = %s, name = %s, remaining_amount = %s, monthly_installment = %s, due_date = %s, notes = %s, updated_at = %s
+                WHERE id = %s RETURNING *;
+                """,
+                (liability.liability_group, liability.category, liability.name, int(liability.remaining_amount), int(liability.monthly_installment), liability.due_date, liability.notes, _utc_now(), liability.id),
+            )
+            row = cur.fetchone()
+        if row is None:
+            raise LookupError(f"Utang ID {liability.id} tidak ditemukan.")
+        return self._row_to_liability(row)
+
+    def delete_liability(self, liability_id: int) -> bool:
+        with self._cm.cursor() as cur:
+            cur.execute("DELETE FROM public.wealth_liabilities WHERE id = %s;", (liability_id,))
+            return bool(cur.rowcount > 0)
+
+    def list_snapshots(self) -> list[NetWorthSnapshot]:
+        with self._cm.cursor() as cur:
+            cur.execute("SELECT * FROM public.net_worth_snapshots ORDER BY year ASC, month ASC;")
+            rows = cur.fetchall()
+        return [self._row_to_snapshot(r) for r in rows]
+
+    def get_snapshot(self, year: int, month: int) -> NetWorthSnapshot | None:
+        with self._cm.cursor() as cur:
+            cur.execute("SELECT * FROM public.net_worth_snapshots WHERE year = %s AND month = %s;", (year, month))
+            row = cur.fetchone()
+        return self._row_to_snapshot(row) if row else None
+
+    def upsert_snapshot(self, snapshot: NetWorthSnapshot) -> NetWorthSnapshot:
+        now = _utc_now()
+        with self._cm.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO public.net_worth_snapshots (
+                    year, month, snapshot_date, cash_assets, investment_assets, fixed_assets, total_assets,
+                    short_term_liabilities, long_term_liabilities, total_liabilities, net_worth, notes, created_at, updated_at
+                )
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                ON CONFLICT (user_id, year, month) DO UPDATE SET
+                    snapshot_date = EXCLUDED.snapshot_date, cash_assets = EXCLUDED.cash_assets,
+                    investment_assets = EXCLUDED.investment_assets, fixed_assets = EXCLUDED.fixed_assets,
+                    total_assets = EXCLUDED.total_assets, short_term_liabilities = EXCLUDED.short_term_liabilities,
+                    long_term_liabilities = EXCLUDED.long_term_liabilities, total_liabilities = EXCLUDED.total_liabilities,
+                    net_worth = EXCLUDED.net_worth, notes = EXCLUDED.notes, updated_at = EXCLUDED.updated_at
+                RETURNING *;
+                """,
+                (
+                    snapshot.year, snapshot.month, snapshot.snapshot_date, int(snapshot.cash_assets),
+                    int(snapshot.investment_assets), int(snapshot.fixed_assets), int(snapshot.total_assets),
+                    int(snapshot.short_term_liabilities), int(snapshot.long_term_liabilities),
+                    int(snapshot.total_liabilities), int(snapshot.net_worth), snapshot.notes, now, now,
+                ),
+            )
+            row = cur.fetchone()
+        assert row is not None
+        return self._row_to_snapshot(row)
+
+    def delete_snapshot(self, year: int, month: int) -> bool:
+        with self._cm.cursor() as cur:
+            cur.execute("DELETE FROM public.net_worth_snapshots WHERE year = %s AND month = %s;", (year, month))
+            return bool(cur.rowcount > 0)
+

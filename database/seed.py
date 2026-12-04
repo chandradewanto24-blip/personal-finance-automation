@@ -508,12 +508,20 @@ def load_dummy_data(
                 raise PermissionError(
                     f"Penghapusan data ditolak: '{resolved_path}' bukan file database dummy/test yang aman."
                 )
+            conn.execute("DELETE FROM net_worth_snapshots;")
+            conn.execute("DELETE FROM wealth_liabilities;")
+            conn.execute("DELETE FROM wealth_assets;")
+            conn.execute("DELETE FROM reimbursements;")
+            conn.execute("DELETE FROM budget_funding_sources;")
+            conn.execute("DELETE FROM budget_allocations;")
             conn.execute("DELETE FROM balance_reconciliations;")
             conn.execute("DELETE FROM account_transfers;")
             conn.execute("DELETE FROM income_entries;")
             conn.execute("DELETE FROM transactions;")
             conn.execute("DELETE FROM accounts;")
             conn.execute("DELETE FROM budget_periods;")
+            conn.execute("DELETE FROM application_settings WHERE key LIKE 'checkup_%';")
+
 
     # 1. Buat 6 akun sintetis Phase 2 Personal Ledger
     dummy_accounts_spec = (
@@ -788,6 +796,213 @@ def load_dummy_data(
         reconciliations_created = 1
         acc_repo.recalculate_balance(acc_ids["Dompet Tunai"])
 
+    # 6. Tambahkan contoh Alokasi Budget (bulan berjalan), Talangan/Split Bill, Aset, Utang & 4 Snapshot Net Worth
+    from models.domain import (
+        BudgetAllocation,
+        NetWorthSnapshot,
+        ReimbursementEntry,
+        WealthAsset,
+        WealthLiability,
+    )
+    from repositories.sqlite_repositories import (
+        SQLiteBudgetPlannerRepository,
+        SQLiteReimbursementRepository,
+        SQLiteWealthRepository,
+    )
+
+    planner_repo = SQLiteBudgetPlannerRepository(cm)
+    reimb_repo = SQLiteReimbursementRepository(cm)
+    wealth_repo = SQLiteWealthRepository(cm)
+
+    sample_alloc_pcts = [
+        ("Makanan & Minuman", 30),
+        ("Transportasi", 15),
+        ("Kebutuhan Harian", 15),
+        ("Tagihan & Utilitas", 15),
+        ("Kesehatan", 8),
+        ("Hiburan & Gaya Hidup", 10),
+        ("Pendidikan & Pengembangan", 5),
+        ("Lainnya", 2),
+    ]
+    alloc_items: list[BudgetAllocation] = []
+    for cname, pct in sample_alloc_pcts:
+        if cname in cat_ids:
+            alloc_items.append(
+                BudgetAllocation(
+                    id=None,
+                    year=y_curr,
+                    month=m_curr,
+                    category_id=cat_ids[cname],
+                    percentage=pct,
+                    allocated_amount=(3_000_000 * pct) // 100,
+                )
+            )
+    if alloc_items:
+        planner_repo.replace_allocations(y_curr, m_curr, alloc_items)
+
+    # 2 contoh talangan/split bill di bulan berjalan (murni piutang kantor Rp250rb & utang talangan teman Rp45rb)
+    reimb_repo.create(
+        ReimbursementEntry(
+            id=None,
+            direction="receivable",
+            transaction_date=date(y_curr, m_curr, min(4, ref.day)),
+            counterparty="Kantor (Reimburse)",
+            description="Beli perlengkapan rapat tim (contoh)",
+            category_id=cat_ids.get("Lainnya"),
+            total_amount=250_000,
+            personal_share=0,
+            reimbursable_amount=250_000,
+            split_count=1,
+            account_id=acc_ids["Bank BCA"],
+            linked_transaction_id=None,
+            status="open",
+        )
+    )
+    reimb_repo.create(
+        ReimbursementEntry(
+            id=None,
+            direction="payable",
+            transaction_date=date(y_curr, m_curr, min(7, ref.day)),
+            counterparty="Raka",
+            description="Patungan pesan makan siang tim (contoh)",
+            category_id=cat_ids.get("Makanan & Minuman"),
+            total_amount=180_000,
+            personal_share=0,
+            reimbursable_amount=45_000,
+            split_count=4,
+            account_id=None,
+            linked_transaction_id=None,
+            status="open",
+        )
+    )
+    acc_repo.recalculate_all_balances()
+
+    # Contoh Aset Investasi & Aset Tetap
+    dummy_assets = [
+        WealthAsset(
+            id=None,
+            asset_group="investment",
+            category="Reksa Dana",
+            name="Reksa Dana Pasar Uang (contoh)",
+            current_value=14_500_000,
+            acquisition_value=13_800_000,
+            updated_date=ref,
+            notes="Simpanan jangka menengah",
+        ),
+        WealthAsset(
+            id=None,
+            asset_group="investment",
+            category="Emas",
+            name="Emas Antam 10 gram (contoh)",
+            current_value=15_200_000,
+            acquisition_value=13_500_000,
+            updated_date=ref,
+            notes="Tabungan emas fisik",
+        ),
+        WealthAsset(
+            id=None,
+            asset_group="investment",
+            category="Saham",
+            name="Portofolio Saham Bluechip (contoh)",
+            current_value=8_800_000,
+            acquisition_value=8_000_000,
+            updated_date=ref,
+            notes="Investasi jangka panjang",
+        ),
+        WealthAsset(
+            id=None,
+            asset_group="fixed",
+            category="Kendaraan",
+            name="Motor Harian (contoh)",
+            current_value=18_000_000,
+            acquisition_value=22_000_000,
+            updated_date=ref,
+            notes="Estimasi nilai jual saat ini",
+        ),
+        WealthAsset(
+            id=None,
+            asset_group="fixed",
+            category="Elektronik & Gadget",
+            name="Laptop Kerja (contoh)",
+            current_value=11_000_000,
+            acquisition_value=14_500_000,
+            updated_date=ref,
+            notes="Aset produktif kerja",
+        ),
+    ]
+    for asset in dummy_assets:
+        wealth_repo.create_asset(asset)
+
+    # Contoh Utang dengan cicilan bulanan ringan (< 30% pendapatan -> sehat)
+    wealth_repo.create_liability(
+        WealthLiability(
+            id=None,
+            liability_group="short_term",
+            category="Kartu Kredit",
+            name="Tagihan Kartu Kredit Berjalan (contoh)",
+            remaining_amount=1_200_000,
+            monthly_installment=400_000,
+            due_date=date(y_curr, m_curr, min(25, get_days_in_month(y_curr, m_curr))),
+            notes="Bayar penuh sebelum jatuh tempo",
+        )
+    )
+    wealth_repo.create_liability(
+        WealthLiability(
+            id=None,
+            liability_group="long_term",
+            category="Cicilan Kendaraan",
+            name="Sisa Cicilan Motor (contoh)",
+            remaining_amount=4_800_000,
+            monthly_installment=800_000,
+            due_date=None,
+            notes="Sisa 6 bulan lagi",
+        )
+    )
+
+    # Hitung kondisi Net Worth saat ini lalu buat 4 snapshot bulanan progresif (M-3, M-2, M-1, M)
+    all_accs = acc_repo.list_all(active_only=True)
+    curr_cash = sum(a.current_balance for a in all_accs) + 250_000
+    curr_inv = sum(a.current_value for a in dummy_assets if a.asset_group == "investment")
+    curr_fix = sum(a.current_value for a in dummy_assets if a.asset_group == "fixed")
+    curr_st_liab = 1_200_000 + 45_000
+    curr_lt_liab = 4_800_000
+    curr_total_assets = curr_cash + curr_inv + curr_fix
+    curr_total_liab = curr_st_liab + curr_lt_liab
+    curr_nw = curr_total_assets - curr_total_liab
+
+    snap_specs = [
+        (y_prev3, m_prev3, -9_500_000, -3_000_000, 2_400_000, "Snapshot 3 bulan lalu (contoh)"),
+        (y_prev2, m_prev2, -6_200_000, -2_000_000, 1_600_000, "Snapshot 2 bulan lalu (contoh)"),
+        (y_prev1, m_prev1, -3_100_000, -1_000_000, 800_000, "Snapshot bulan lalu (contoh)"),
+        (y_curr, m_curr, 0, 0, 0, "Snapshot bulan ini (contoh)"),
+    ]
+    for sy, sm, cash_d, inv_d, liab_d, note in snap_specs:
+        s_cash = max(0, curr_cash + cash_d)
+        s_inv = max(0, curr_inv + inv_d)
+        s_fix = curr_fix
+        s_st = curr_st_liab
+        s_lt = max(0, curr_lt_liab + liab_d)
+        s_ta = s_cash + s_inv + s_fix
+        s_tl = s_st + s_lt
+        s_day = min(ref.day if (sy, sm) == (y_curr, m_curr) else get_days_in_month(sy, sm), get_days_in_month(sy, sm))
+        wealth_repo.upsert_snapshot(
+            NetWorthSnapshot(
+                id=None,
+                year=sy,
+                month=sm,
+                snapshot_date=date(sy, sm, s_day),
+                cash_assets=s_cash,
+                investment_assets=s_inv,
+                fixed_assets=s_fix,
+                total_assets=s_ta,
+                short_term_liabilities=s_st,
+                long_term_liabilities=s_lt,
+                total_liabilities=s_tl,
+                net_worth=s_ta - s_tl,
+                notes=note,
+            )
+        )
+
     total_txs_created = len(all_txs) + 1  # termasuk 1 fee transaction transfer
 
     return {
@@ -800,6 +1015,7 @@ def load_dummy_data(
         "existing_periods": len(periods),
         "existing_transactions": total_txs_created,
     }
+
 
 
 def reset_dummy_database(

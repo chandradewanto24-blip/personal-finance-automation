@@ -11,21 +11,31 @@ from models.domain import (
     AccountTransfer,
     ApplicationSetting,
     BalanceReconciliation,
+    BudgetAllocation,
+    BudgetFundingSource,
     BudgetPeriod,
     Category,
     IncomeEntry,
+    NetWorthSnapshot,
+    ReimbursementEntry,
     Transaction,
+    WealthAsset,
+    WealthLiability,
 )
 from repositories.interfaces import (
     AccountRepository,
     BudgetPeriodRepository,
+    BudgetPlannerRepository,
     CategoryRepository,
     IncomeRepository,
     ReconciliationRepository,
+    ReimbursementRepository,
     SettingsRepository,
     TransactionRepository,
     TransferRepository,
+    WealthRepository,
 )
+
 
 
 def _utc_now_iso() -> str:
@@ -74,6 +84,11 @@ class SQLiteBudgetPeriodRepository(BudgetPeriodRepository):
             reward_disbursed_at=(
                 _parse_dt(row["reward_disbursed_at"]) if "reward_disbursed_at" in keys else None
             ),
+            funding_mode=(
+                str(row["funding_mode"])
+                if "funding_mode" in keys and row["funding_mode"] in ("manual", "accounts")
+                else "manual"
+            ),
             created_at=_parse_dt(row["created_at"]),
             updated_at=_parse_dt(row["updated_at"]),
         )
@@ -109,6 +124,7 @@ class SQLiteBudgetPeriodRepository(BudgetPeriodRepository):
             if period.reward_disbursed_at is not None
             else None
         )
+        clean_mode = period.funding_mode if period.funding_mode in ("manual", "accounts") else "manual"
         with self._cm.connection() as conn:
             conn.execute(
                 """
@@ -119,9 +135,10 @@ class SQLiteBudgetPeriodRepository(BudgetPeriodRepository):
                     period_closed, closed_at,
                     rollover_release_percentage, max_daily_rollover_cap,
                     protected_savings_buffer, reward_disbursed_at,
+                    funding_mode,
                     created_at, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(year, month) DO UPDATE SET
                     monthly_budget = excluded.monthly_budget,
                     default_daily_budget = excluded.default_daily_budget,
@@ -132,6 +149,7 @@ class SQLiteBudgetPeriodRepository(BudgetPeriodRepository):
                     rollover_release_percentage = excluded.rollover_release_percentage,
                     max_daily_rollover_cap = excluded.max_daily_rollover_cap,
                     protected_savings_buffer = excluded.protected_savings_buffer,
+                    funding_mode = excluded.funding_mode,
                     updated_at = excluded.updated_at;
                 """,
                 (
@@ -149,6 +167,7 @@ class SQLiteBudgetPeriodRepository(BudgetPeriodRepository):
                     period.max_daily_rollover_cap,
                     period.protected_savings_buffer,
                     disbursed_at_iso,
+                    clean_mode,
                     now_iso,
                     now_iso,
                 ),
@@ -159,6 +178,7 @@ class SQLiteBudgetPeriodRepository(BudgetPeriodRepository):
             ).fetchone()
         assert row is not None
         return self._row_to_model(row)
+
 
     def set_period_closed(
         self,
@@ -686,11 +706,21 @@ class SQLiteAccountRepository(AccountRepository):
                     (account_id,),
                 ).fetchone()["cnt"]
             )
+            reimb_cnt = int(
+                conn.execute(
+                    """
+                    SELECT COUNT(*) AS cnt FROM reimbursements
+                    WHERE deleted_at IS NULL AND (account_id = ? OR settlement_account_id = ?);
+                    """,
+                    (account_id, account_id),
+                ).fetchone()["cnt"]
+            )
         return {
             "transactions": tx_cnt,
             "incomes": inc_cnt,
             "transfers": tr_cnt,
             "reconciliations": rec_cnt,
+            "reimbursements": reimb_cnt,
         }
 
     def delete(self, account_id: int) -> bool:
@@ -742,12 +772,27 @@ class SQLiteAccountRepository(AccountRepository):
                 + COALESCE((
                     SELECT SUM(discrepancy_amount) FROM balance_reconciliations
                     WHERE account_id = a.id
+                ), 0)
+                - COALESCE((
+                    SELECT SUM(reimbursable_amount) FROM reimbursements
+                    WHERE account_id = a.id AND direction = 'receivable' AND deleted_at IS NULL
+                ), 0)
+                + COALESCE((
+                    SELECT SUM(reimbursable_amount) FROM reimbursements
+                    WHERE settlement_account_id = a.id AND direction = 'receivable'
+                      AND status = 'settled' AND deleted_at IS NULL
+                ), 0)
+                - COALESCE((
+                    SELECT SUM(reimbursable_amount) FROM reimbursements
+                    WHERE settlement_account_id = a.id AND direction = 'payable'
+                      AND status = 'settled' AND deleted_at IS NULL
                 ), 0) AS computed_balance
             FROM accounts a
             WHERE a.id = ?;
             """,
             (account_id,),
         ).fetchone()
+
         if calc_row is None:
             raise LookupError(f"Akun ID {account_id} tidak ditemukan.")
         computed = int(calc_row["computed_balance"])
@@ -1044,3 +1089,712 @@ class SQLiteReconciliationRepository(ReconciliationRepository):
         with self._cm.connection() as conn:
             rows = conn.execute(sql, params).fetchall()
         return [self._row_to_model(r) for r in rows]
+
+
+class SQLiteBudgetPlannerRepository(BudgetPlannerRepository):
+    """Implementasi SQLite untuk `budget_allocations` dan `budget_funding_sources`."""
+
+    def __init__(self, conn_manager: SQLiteConnectionManager) -> None:
+        self._cm = conn_manager
+
+    @staticmethod
+    def _row_to_alloc(row: sqlite3.Row) -> BudgetAllocation:
+        return BudgetAllocation(
+            id=int(row["id"]),
+            year=int(row["year"]),
+            month=int(row["month"]),
+            category_id=int(row["category_id"]),
+            percentage=int(row["percentage"]),
+            allocated_amount=int(row["allocated_amount"]),
+            category_name=str(row["category_name"]) if row["category_name"] is not None else None,
+            updated_at=_parse_dt(row["updated_at"]),
+        )
+
+    @staticmethod
+    def _row_to_source(row: sqlite3.Row) -> BudgetFundingSource:
+        return BudgetFundingSource(
+            id=int(row["id"]),
+            year=int(row["year"]),
+            month=int(row["month"]),
+            account_id=int(row["account_id"]),
+            percentage=int(row["percentage"]),
+            drawn_amount=int(row["drawn_amount"]),
+            account_name=str(row["account_name"]) if row["account_name"] is not None else None,
+            updated_at=_parse_dt(row["updated_at"]),
+        )
+
+    def list_allocations(self, year: int, month: int) -> list[BudgetAllocation]:
+        with self._cm.connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT ba.*, c.name AS category_name
+                FROM budget_allocations ba
+                LEFT JOIN categories c ON c.id = ba.category_id
+                WHERE ba.year = ? AND ba.month = ?
+                ORDER BY ba.percentage DESC, c.name ASC;
+                """,
+                (year, month),
+            ).fetchall()
+        return [self._row_to_alloc(r) for r in rows]
+
+    def list_all_allocations(self) -> list[BudgetAllocation]:
+        with self._cm.connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT ba.*, c.name AS category_name
+                FROM budget_allocations ba
+                LEFT JOIN categories c ON c.id = ba.category_id
+                ORDER BY ba.year ASC, ba.month ASC, ba.percentage DESC, c.name ASC;
+                """
+            ).fetchall()
+        return [self._row_to_alloc(r) for r in rows]
+
+    def replace_allocations(
+        self,
+        year: int,
+        month: int,
+        allocations: list[BudgetAllocation],
+    ) -> list[BudgetAllocation]:
+        now_iso = _utc_now_iso()
+        with self._cm.connection() as conn:
+            conn.execute(
+                "DELETE FROM budget_allocations WHERE year = ? AND month = ?;",
+                (year, month),
+            )
+            for item in allocations:
+                if item.percentage <= 0 and item.allocated_amount <= 0:
+                    continue
+                conn.execute(
+                    """
+                    INSERT INTO budget_allocations (
+                        year, month, category_id, percentage, allocated_amount, updated_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(year, month, category_id) DO UPDATE SET
+                        percentage = excluded.percentage,
+                        allocated_amount = excluded.allocated_amount,
+                        updated_at = excluded.updated_at;
+                    """,
+                    (
+                        year,
+                        month,
+                        int(item.category_id),
+                        int(item.percentage),
+                        int(item.allocated_amount),
+                        now_iso,
+                    ),
+                )
+        return self.list_allocations(year, month)
+
+    def list_funding_sources(self, year: int, month: int) -> list[BudgetFundingSource]:
+        with self._cm.connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT bf.*, a.name AS account_name
+                FROM budget_funding_sources bf
+                LEFT JOIN accounts a ON a.id = bf.account_id
+                WHERE bf.year = ? AND bf.month = ?
+                ORDER BY a.id ASC;
+                """,
+                (year, month),
+            ).fetchall()
+        return [self._row_to_source(r) for r in rows]
+
+    def list_all_funding_sources(self) -> list[BudgetFundingSource]:
+        with self._cm.connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT bf.*, a.name AS account_name
+                FROM budget_funding_sources bf
+                LEFT JOIN accounts a ON a.id = bf.account_id
+                ORDER BY bf.year ASC, bf.month ASC, a.id ASC;
+                """
+            ).fetchall()
+        return [self._row_to_source(r) for r in rows]
+
+    def replace_funding_sources(
+        self,
+        year: int,
+        month: int,
+        sources: list[BudgetFundingSource],
+    ) -> list[BudgetFundingSource]:
+        now_iso = _utc_now_iso()
+        with self._cm.connection() as conn:
+            conn.execute(
+                "DELETE FROM budget_funding_sources WHERE year = ? AND month = ?;",
+                (year, month),
+            )
+            for item in sources:
+                if item.percentage <= 0 and item.drawn_amount <= 0:
+                    continue
+                conn.execute(
+                    """
+                    INSERT INTO budget_funding_sources (
+                        year, month, account_id, percentage, drawn_amount, updated_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(year, month, account_id) DO UPDATE SET
+                        percentage = excluded.percentage,
+                        drawn_amount = excluded.drawn_amount,
+                        updated_at = excluded.updated_at;
+                    """,
+                    (
+                        year,
+                        month,
+                        int(item.account_id),
+                        int(item.percentage),
+                        int(item.drawn_amount),
+                        now_iso,
+                    ),
+                )
+        return self.list_funding_sources(year, month)
+
+
+class SQLiteReimbursementRepository(ReimbursementRepository):
+    """Implementasi SQLite untuk tabel `reimbursements` (Talangan, Reimburse, Split Bill)."""
+
+    _BASE_SELECT = """
+        SELECT
+            r.*,
+            c.name AS category_name,
+            a.name AS account_name,
+            sa.name AS settlement_account_name
+        FROM reimbursements r
+        LEFT JOIN categories c ON c.id = r.category_id
+        LEFT JOIN accounts a ON a.id = r.account_id
+        LEFT JOIN accounts sa ON sa.id = r.settlement_account_id
+    """
+
+    def __init__(self, conn_manager: SQLiteConnectionManager) -> None:
+        self._cm = conn_manager
+
+    @staticmethod
+    def _row_to_model(row: sqlite3.Row) -> ReimbursementEntry:
+        return ReimbursementEntry(
+            id=int(row["id"]),
+            direction=str(row["direction"]),
+            transaction_date=date.fromisoformat(str(row["transaction_date"])),
+            counterparty=str(row["counterparty"]),
+            description=str(row["description"]),
+            category_id=int(row["category_id"]) if row["category_id"] is not None else None,
+            total_amount=int(row["total_amount"]),
+            personal_share=int(row["personal_share"]),
+            reimbursable_amount=int(row["reimbursable_amount"]),
+            split_count=int(row["split_count"]),
+            account_id=int(row["account_id"]) if row["account_id"] is not None else None,
+            linked_transaction_id=(
+                int(row["linked_transaction_id"]) if row["linked_transaction_id"] is not None else None
+            ),
+            status=str(row["status"]),
+            settlement_account_id=(
+                int(row["settlement_account_id"]) if row["settlement_account_id"] is not None else None
+            ),
+            settlement_date=(
+                date.fromisoformat(str(row["settlement_date"]))
+                if row["settlement_date"]
+                else None
+            ),
+            settled_at=_parse_dt(row["settled_at"]),
+            created_at=_parse_dt(row["created_at"]),
+            updated_at=_parse_dt(row["updated_at"]),
+            deleted_at=_parse_dt(row["deleted_at"]),
+            category_name=str(row["category_name"]) if row["category_name"] is not None else None,
+            account_name=str(row["account_name"]) if row["account_name"] is not None else None,
+            settlement_account_name=(
+                str(row["settlement_account_name"])
+                if row["settlement_account_name"] is not None
+                else None
+            ),
+        )
+
+    def list_all(
+        self,
+        *,
+        status: str | None = None,
+        direction: str | None = None,
+        include_deleted: bool = False,
+    ) -> list[ReimbursementEntry]:
+        clauses: list[str] = []
+        params: list[str] = []
+        if not include_deleted:
+            clauses.append("r.deleted_at IS NULL")
+        if status in ("open", "settled"):
+            clauses.append("r.status = ?")
+            params.append(status)
+        if direction in ("receivable", "payable"):
+            clauses.append("r.direction = ?")
+            params.append(direction)
+        sql = self._BASE_SELECT
+        if clauses:
+            sql += " WHERE " + " AND ".join(clauses)
+        sql += " ORDER BY CASE WHEN r.status = 'open' THEN 0 ELSE 1 END ASC, r.transaction_date DESC, r.id DESC;"
+        with self._cm.connection() as conn:
+            rows = conn.execute(sql, tuple(params)).fetchall()
+        return [self._row_to_model(r) for r in rows]
+
+    def get_by_id(self, reimb_id: int, *, include_deleted: bool = False) -> ReimbursementEntry | None:
+        sql = f"{self._BASE_SELECT} WHERE r.id = ?"
+        if not include_deleted:
+            sql += " AND r.deleted_at IS NULL"
+        sql += ";"
+        with self._cm.connection() as conn:
+            row = conn.execute(sql, (reimb_id,)).fetchone()
+        return self._row_to_model(row) if row else None
+
+    def create(self, entry: ReimbursementEntry) -> ReimbursementEntry:
+        now_iso = _utc_now_iso()
+        settled_at_iso = (
+            entry.settled_at.isoformat(timespec="seconds") if entry.settled_at is not None else None
+        )
+        settlement_date_iso = (
+            entry.settlement_date.isoformat() if entry.settlement_date is not None else None
+        )
+        with self._cm.connection() as conn:
+            cursor = conn.execute(
+                """
+                INSERT INTO reimbursements (
+                    direction, transaction_date, counterparty, description, category_id,
+                    total_amount, personal_share, reimbursable_amount, split_count,
+                    account_id, linked_transaction_id, status,
+                    settlement_account_id, settlement_date, settled_at,
+                    created_at, updated_at, deleted_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL);
+                """,
+                (
+                    entry.direction,
+                    entry.transaction_date.isoformat(),
+                    entry.counterparty,
+                    entry.description,
+                    entry.category_id,
+                    int(entry.total_amount),
+                    int(entry.personal_share),
+                    int(entry.reimbursable_amount),
+                    int(entry.split_count),
+                    entry.account_id,
+                    entry.linked_transaction_id,
+                    entry.status,
+                    entry.settlement_account_id,
+                    settlement_date_iso,
+                    settled_at_iso,
+                    now_iso,
+                    now_iso,
+                ),
+            )
+            row = conn.execute(
+                f"{self._BASE_SELECT} WHERE r.id = ?;",
+                (cursor.lastrowid,),
+            ).fetchone()
+        assert row is not None
+        return self._row_to_model(row)
+
+    def update(self, entry: ReimbursementEntry) -> ReimbursementEntry:
+        if entry.id is None:
+            raise ValueError("ID talangan wajib tersedia untuk pembaruan.")
+        now_iso = _utc_now_iso()
+        with self._cm.connection() as conn:
+            cursor = conn.execute(
+                """
+                UPDATE reimbursements
+                SET direction = ?,
+                    transaction_date = ?,
+                    counterparty = ?,
+                    description = ?,
+                    category_id = ?,
+                    total_amount = ?,
+                    personal_share = ?,
+                    reimbursable_amount = ?,
+                    split_count = ?,
+                    account_id = ?,
+                    linked_transaction_id = ?,
+                    updated_at = ?
+                WHERE id = ? AND deleted_at IS NULL;
+                """,
+                (
+                    entry.direction,
+                    entry.transaction_date.isoformat(),
+                    entry.counterparty,
+                    entry.description,
+                    entry.category_id,
+                    int(entry.total_amount),
+                    int(entry.personal_share),
+                    int(entry.reimbursable_amount),
+                    int(entry.split_count),
+                    entry.account_id,
+                    entry.linked_transaction_id,
+                    now_iso,
+                    entry.id,
+                ),
+            )
+            if cursor.rowcount == 0:
+                raise LookupError(f"Catatan talangan ID {entry.id} tidak ditemukan.")
+            row = conn.execute(
+                f"{self._BASE_SELECT} WHERE r.id = ?;",
+                (entry.id,),
+            ).fetchone()
+        assert row is not None
+        return self._row_to_model(row)
+
+    def mark_settled(
+        self,
+        reimb_id: int,
+        *,
+        settlement_account_id: int,
+        settlement_date: date,
+        settled_at: datetime,
+    ) -> ReimbursementEntry:
+        now_iso = _utc_now_iso()
+        with self._cm.connection() as conn:
+            cursor = conn.execute(
+                """
+                UPDATE reimbursements
+                SET status = 'settled',
+                    settlement_account_id = ?,
+                    settlement_date = ?,
+                    settled_at = ?,
+                    updated_at = ?
+                WHERE id = ? AND deleted_at IS NULL;
+                """,
+                (
+                    settlement_account_id,
+                    settlement_date.isoformat(),
+                    settled_at.isoformat(timespec="seconds"),
+                    now_iso,
+                    reimb_id,
+                ),
+            )
+            if cursor.rowcount == 0:
+                raise LookupError(f"Catatan talangan ID {reimb_id} tidak ditemukan.")
+            row = conn.execute(
+                f"{self._BASE_SELECT} WHERE r.id = ?;",
+                (reimb_id,),
+            ).fetchone()
+        assert row is not None
+        return self._row_to_model(row)
+
+    def mark_open(self, reimb_id: int) -> ReimbursementEntry:
+        now_iso = _utc_now_iso()
+        with self._cm.connection() as conn:
+            cursor = conn.execute(
+                """
+                UPDATE reimbursements
+                SET status = 'open',
+                    settlement_account_id = NULL,
+                    settlement_date = NULL,
+                    settled_at = NULL,
+                    updated_at = ?
+                WHERE id = ? AND deleted_at IS NULL;
+                """,
+                (now_iso, reimb_id),
+            )
+            if cursor.rowcount == 0:
+                raise LookupError(f"Catatan talangan ID {reimb_id} tidak ditemukan.")
+            row = conn.execute(
+                f"{self._BASE_SELECT} WHERE r.id = ?;",
+                (reimb_id,),
+            ).fetchone()
+        assert row is not None
+        return self._row_to_model(row)
+
+    def soft_delete(self, reimb_id: int) -> bool:
+        now_iso = _utc_now_iso()
+        with self._cm.connection() as conn:
+            cursor = conn.execute(
+                """
+                UPDATE reimbursements
+                SET deleted_at = ?, updated_at = ?
+                WHERE id = ? AND deleted_at IS NULL;
+                """,
+                (now_iso, now_iso, reimb_id),
+            )
+        return cursor.rowcount > 0
+
+
+class SQLiteWealthRepository(WealthRepository):
+    """Implementasi SQLite untuk `wealth_assets`, `wealth_liabilities`, dan `net_worth_snapshots`."""
+
+    def __init__(self, conn_manager: SQLiteConnectionManager) -> None:
+        self._cm = conn_manager
+
+    @staticmethod
+    def _row_to_asset(row: sqlite3.Row) -> WealthAsset:
+        return WealthAsset(
+            id=int(row["id"]),
+            asset_group=str(row["asset_group"]),
+            category=str(row["category"]),
+            name=str(row["name"]),
+            current_value=int(row["current_value"]),
+            acquisition_value=int(row["acquisition_value"]),
+            updated_date=date.fromisoformat(str(row["updated_date"])),
+            notes=str(row["notes"]),
+            created_at=_parse_dt(row["created_at"]),
+            updated_at=_parse_dt(row["updated_at"]),
+        )
+
+    @staticmethod
+    def _row_to_liability(row: sqlite3.Row) -> WealthLiability:
+        return WealthLiability(
+            id=int(row["id"]),
+            liability_group=str(row["liability_group"]),
+            category=str(row["category"]),
+            name=str(row["name"]),
+            remaining_amount=int(row["remaining_amount"]),
+            monthly_installment=int(row["monthly_installment"]),
+            due_date=date.fromisoformat(str(row["due_date"])) if row["due_date"] else None,
+            notes=str(row["notes"]),
+            created_at=_parse_dt(row["created_at"]),
+            updated_at=_parse_dt(row["updated_at"]),
+        )
+
+    @staticmethod
+    def _row_to_snapshot(row: sqlite3.Row) -> NetWorthSnapshot:
+        return NetWorthSnapshot(
+            id=int(row["id"]),
+            year=int(row["year"]),
+            month=int(row["month"]),
+            snapshot_date=date.fromisoformat(str(row["snapshot_date"])),
+            cash_assets=int(row["cash_assets"]),
+            investment_assets=int(row["investment_assets"]),
+            fixed_assets=int(row["fixed_assets"]),
+            total_assets=int(row["total_assets"]),
+            short_term_liabilities=int(row["short_term_liabilities"]),
+            long_term_liabilities=int(row["long_term_liabilities"]),
+            total_liabilities=int(row["total_liabilities"]),
+            net_worth=int(row["net_worth"]),
+            notes=str(row["notes"]),
+            created_at=_parse_dt(row["created_at"]),
+            updated_at=_parse_dt(row["updated_at"]),
+        )
+
+    def list_assets(self, *, asset_group: str | None = None) -> list[WealthAsset]:
+        sql = "SELECT * FROM wealth_assets"
+        params: tuple[str, ...] = ()
+        if asset_group in ("investment", "fixed"):
+            sql += " WHERE asset_group = ?"
+            params = (asset_group,)
+        sql += " ORDER BY asset_group ASC, current_value DESC, id ASC;"
+        with self._cm.connection() as conn:
+            rows = conn.execute(sql, params).fetchall()
+        return [self._row_to_asset(r) for r in rows]
+
+    def get_asset(self, asset_id: int) -> WealthAsset | None:
+        with self._cm.connection() as conn:
+            row = conn.execute("SELECT * FROM wealth_assets WHERE id = ?;", (asset_id,)).fetchone()
+        return self._row_to_asset(row) if row else None
+
+    def create_asset(self, asset: WealthAsset) -> WealthAsset:
+        now_iso = _utc_now_iso()
+        upd_dt = (asset.updated_date or date.today()).isoformat()
+        with self._cm.connection() as conn:
+            cursor = conn.execute(
+                """
+                INSERT INTO wealth_assets (
+                    asset_group, category, name, current_value, acquisition_value,
+                    updated_date, notes, created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+                """,
+                (
+                    asset.asset_group,
+                    asset.category,
+                    asset.name,
+                    int(asset.current_value),
+                    int(asset.acquisition_value),
+                    upd_dt,
+                    asset.notes,
+                    now_iso,
+                    now_iso,
+                ),
+            )
+            row = conn.execute("SELECT * FROM wealth_assets WHERE id = ?;", (cursor.lastrowid,)).fetchone()
+        assert row is not None
+        return self._row_to_asset(row)
+
+    def update_asset(self, asset: WealthAsset) -> WealthAsset:
+        if asset.id is None:
+            raise ValueError("ID aset wajib tersedia untuk pembaruan.")
+        now_iso = _utc_now_iso()
+        upd_dt = (asset.updated_date or date.today()).isoformat()
+        with self._cm.connection() as conn:
+            cursor = conn.execute(
+                """
+                UPDATE wealth_assets
+                SET asset_group = ?, category = ?, name = ?, current_value = ?,
+                    acquisition_value = ?, updated_date = ?, notes = ?, updated_at = ?
+                WHERE id = ?;
+                """,
+                (
+                    asset.asset_group,
+                    asset.category,
+                    asset.name,
+                    int(asset.current_value),
+                    int(asset.acquisition_value),
+                    upd_dt,
+                    asset.notes,
+                    now_iso,
+                    asset.id,
+                ),
+            )
+            if cursor.rowcount == 0:
+                raise LookupError(f"Aset ID {asset.id} tidak ditemukan.")
+            row = conn.execute("SELECT * FROM wealth_assets WHERE id = ?;", (asset.id,)).fetchone()
+        assert row is not None
+        return self._row_to_asset(row)
+
+    def delete_asset(self, asset_id: int) -> bool:
+        with self._cm.connection() as conn:
+            cursor = conn.execute("DELETE FROM wealth_assets WHERE id = ?;", (asset_id,))
+        return cursor.rowcount > 0
+
+    def list_liabilities(self, *, liability_group: str | None = None) -> list[WealthLiability]:
+        sql = "SELECT * FROM wealth_liabilities"
+        params: tuple[str, ...] = ()
+        if liability_group in ("short_term", "long_term"):
+            sql += " WHERE liability_group = ?"
+            params = (liability_group,)
+        sql += " ORDER BY liability_group ASC, remaining_amount DESC, id ASC;"
+        with self._cm.connection() as conn:
+            rows = conn.execute(sql, params).fetchall()
+        return [self._row_to_liability(r) for r in rows]
+
+    def get_liability(self, liability_id: int) -> WealthLiability | None:
+        with self._cm.connection() as conn:
+            row = conn.execute("SELECT * FROM wealth_liabilities WHERE id = ?;", (liability_id,)).fetchone()
+        return self._row_to_liability(row) if row else None
+
+    def create_liability(self, liability: WealthLiability) -> WealthLiability:
+        now_iso = _utc_now_iso()
+        due_iso = liability.due_date.isoformat() if liability.due_date is not None else None
+        with self._cm.connection() as conn:
+            cursor = conn.execute(
+                """
+                INSERT INTO wealth_liabilities (
+                    liability_group, category, name, remaining_amount, monthly_installment,
+                    due_date, notes, created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+                """,
+                (
+                    liability.liability_group,
+                    liability.category,
+                    liability.name,
+                    int(liability.remaining_amount),
+                    int(liability.monthly_installment),
+                    due_iso,
+                    liability.notes,
+                    now_iso,
+                    now_iso,
+                ),
+            )
+            row = conn.execute("SELECT * FROM wealth_liabilities WHERE id = ?;", (cursor.lastrowid,)).fetchone()
+        assert row is not None
+        return self._row_to_liability(row)
+
+    def update_liability(self, liability: WealthLiability) -> WealthLiability:
+        if liability.id is None:
+            raise ValueError("ID utang wajib tersedia untuk pembaruan.")
+        now_iso = _utc_now_iso()
+        due_iso = liability.due_date.isoformat() if liability.due_date is not None else None
+        with self._cm.connection() as conn:
+            cursor = conn.execute(
+                """
+                UPDATE wealth_liabilities
+                SET liability_group = ?, category = ?, name = ?, remaining_amount = ?,
+                    monthly_installment = ?, due_date = ?, notes = ?, updated_at = ?
+                WHERE id = ?;
+                """,
+                (
+                    liability.liability_group,
+                    liability.category,
+                    liability.name,
+                    int(liability.remaining_amount),
+                    int(liability.monthly_installment),
+                    due_iso,
+                    liability.notes,
+                    now_iso,
+                    liability.id,
+                ),
+            )
+            if cursor.rowcount == 0:
+                raise LookupError(f"Utang ID {liability.id} tidak ditemukan.")
+            row = conn.execute("SELECT * FROM wealth_liabilities WHERE id = ?;", (liability.id,)).fetchone()
+        assert row is not None
+        return self._row_to_liability(row)
+
+    def delete_liability(self, liability_id: int) -> bool:
+        with self._cm.connection() as conn:
+            cursor = conn.execute("DELETE FROM wealth_liabilities WHERE id = ?;", (liability_id,))
+        return cursor.rowcount > 0
+
+    def list_snapshots(self) -> list[NetWorthSnapshot]:
+        with self._cm.connection() as conn:
+            rows = conn.execute(
+                "SELECT * FROM net_worth_snapshots ORDER BY year ASC, month ASC;"
+            ).fetchall()
+        return [self._row_to_snapshot(r) for r in rows]
+
+    def get_snapshot(self, year: int, month: int) -> NetWorthSnapshot | None:
+        with self._cm.connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM net_worth_snapshots WHERE year = ? AND month = ?;",
+                (year, month),
+            ).fetchone()
+        return self._row_to_snapshot(row) if row else None
+
+    def upsert_snapshot(self, snapshot: NetWorthSnapshot) -> NetWorthSnapshot:
+        now_iso = _utc_now_iso()
+        with self._cm.connection() as conn:
+            conn.execute(
+                """
+                INSERT INTO net_worth_snapshots (
+                    year, month, snapshot_date,
+                    cash_assets, investment_assets, fixed_assets, total_assets,
+                    short_term_liabilities, long_term_liabilities, total_liabilities,
+                    net_worth, notes, created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(year, month) DO UPDATE SET
+                    snapshot_date = excluded.snapshot_date,
+                    cash_assets = excluded.cash_assets,
+                    investment_assets = excluded.investment_assets,
+                    fixed_assets = excluded.fixed_assets,
+                    total_assets = excluded.total_assets,
+                    short_term_liabilities = excluded.short_term_liabilities,
+                    long_term_liabilities = excluded.long_term_liabilities,
+                    total_liabilities = excluded.total_liabilities,
+                    net_worth = excluded.net_worth,
+                    notes = excluded.notes,
+                    updated_at = excluded.updated_at;
+                """,
+                (
+                    snapshot.year,
+                    snapshot.month,
+                    snapshot.snapshot_date.isoformat(),
+                    int(snapshot.cash_assets),
+                    int(snapshot.investment_assets),
+                    int(snapshot.fixed_assets),
+                    int(snapshot.total_assets),
+                    int(snapshot.short_term_liabilities),
+                    int(snapshot.long_term_liabilities),
+                    int(snapshot.total_liabilities),
+                    int(snapshot.net_worth),
+                    snapshot.notes,
+                    now_iso,
+                    now_iso,
+                ),
+            )
+            row = conn.execute(
+                "SELECT * FROM net_worth_snapshots WHERE year = ? AND month = ?;",
+                (snapshot.year, snapshot.month),
+            ).fetchone()
+        assert row is not None
+        return self._row_to_snapshot(row)
+
+    def delete_snapshot(self, year: int, month: int) -> bool:
+        with self._cm.connection() as conn:
+            cursor = conn.execute(
+                "DELETE FROM net_worth_snapshots WHERE year = ? AND month = ?;",
+                (year, month),
+            )
+        return cursor.rowcount > 0
+

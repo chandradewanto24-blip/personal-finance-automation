@@ -29,8 +29,10 @@ class BudgetPeriod:
     max_daily_rollover_cap: int | None = None
     protected_savings_buffer: int = 0
     reward_disbursed_at: datetime | None = None
+    funding_mode: str = "manual"  # "manual" | "accounts"
     created_at: datetime | None = None
     updated_at: datetime | None = None
+
 
 
 @dataclass
@@ -371,3 +373,172 @@ class DashboardSnapshot:
     transactions: list[Transaction]
     incomes: list[IncomeEntry] = field(default_factory=list)
     ledger_summary: LedgerSummary | None = None
+
+
+@dataclass
+class BudgetAllocation:
+    """Alokasi persentase dan nominal bulanan per kategori pada Visual Budget Planner."""
+
+    id: int | None
+    year: int
+    month: int
+    category_id: int
+    percentage: int
+    allocated_amount: int = 0
+    category_name: str | None = None
+    updated_at: datetime | None = None
+
+
+@dataclass
+class BudgetFundingSource:
+    """Sumber dana budget bulanan yang ditarik berdasarkan persentase saldo akun."""
+
+    id: int | None
+    year: int
+    month: int
+    account_id: int
+    percentage: int
+    drawn_amount: int = 0
+    account_name: str | None = None
+    updated_at: datetime | None = None
+
+
+@dataclass(frozen=True)
+class ProjectionInsights:
+    """Analitik proyeksi otomatis bulan berjalan (jatah aman adaptif, burn rate, estimasi habis/surplus)."""
+
+    period_status: str
+    remaining_days: int
+    adaptive_daily_safe_limit: int
+    delta_vs_base_daily: int
+    burn_rate_daily: int
+    burn_rate_pct_of_base: float
+    outcome_status: str  # "surplus" | "depleting" | "depleted" | "not_started" | "completed"
+    outcome_tone: str  # "green" | "yellow" | "red" | "neutral"
+    outcome_label: str
+    estimated_depletion_date: date | None
+    days_until_depleted: int | None
+    projected_end_balance: int
+    headline: str
+    detail: str
+
+
+@dataclass
+class ReimbursementEntry:
+    """Catatan talangan, reimburse, dan split bill 2 arah (piutang / utang)."""
+
+    id: int | None
+    direction: str  # "receivable" (Saya Talangin) | "payable" (Ditalangin Teman)
+    transaction_date: date
+    counterparty: str
+    description: str
+    category_id: int | None
+    total_amount: int
+    personal_share: int
+    reimbursable_amount: int
+    split_count: int = 1
+    account_id: int | None = None
+    linked_transaction_id: int | None = None
+    status: str = "open"  # "open" | "settled"
+    settlement_account_id: int | None = None
+    settlement_date: date | None = None
+    settled_at: datetime | None = None
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+    deleted_at: datetime | None = None
+    category_name: str | None = None
+    account_name: str | None = None
+    settlement_account_name: str | None = None
+
+
+@dataclass
+class WealthAsset:
+    """Item aset investasi atau aset tetap untuk perhitungan Kekayaan Bersih (Net Worth)."""
+
+    id: int | None
+    asset_group: str  # "investment" | "fixed"
+    category: str
+    name: str
+    current_value: int
+    acquisition_value: int = 0
+    updated_date: date | None = None
+    notes: str = ""
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+
+
+@dataclass
+class WealthLiability:
+    """Item utang jangka pendek atau jangka panjang beserta cicilan bulanan."""
+
+    id: int | None
+    liability_group: str  # "short_term" | "long_term"
+    category: str
+    name: str
+    remaining_amount: int
+    monthly_installment: int = 0
+    due_date: date | None = None
+    notes: str = ""
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+
+
+@dataclass
+class NetWorthSnapshot:
+    """Snapshot kekayaan bersih bulanan untuk melacak pertumbuhan (% growth) antar bulan."""
+
+    id: int | None
+    year: int
+    month: int
+    snapshot_date: date
+    cash_assets: int
+    investment_assets: int
+    fixed_assets: int
+    total_assets: int
+    short_term_liabilities: int
+    long_term_liabilities: int
+    total_liabilities: int
+    net_worth: int
+    notes: str = ""
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+
+
+@dataclass(frozen=True)
+class FinancialRatioResult:
+    """Hasil evaluasi satu rasio pada Financial Checkup otomatis."""
+
+    key: str
+    label: str
+    raw_value: float | int | None
+    formatted_value: str
+    target_label: str
+    status_label: str  # "Sehat" | "Waspada" | "Perlu Perbaikan" | "Belum Ada Data"
+    status_tone: str  # "green" | "yellow" | "red" | "neutral"
+    score: int | None  # 100 | 60 | 20 | None
+    summary: str
+    tip: str
+    formula: str
+
+
+@dataclass(frozen=True)
+class FinancialCheckupReport:
+    """Laporan lengkap Arus Kas & 6 Rasio Financial Checkup otomatis."""
+
+    overall_score: int
+    overall_status_label: str
+    overall_status_tone: str
+    monthly_income: int
+    monthly_living_expense: int
+    monthly_debt_payment: int
+    monthly_saving_investment: int
+    net_cash_flow: int
+    emergency_fund_balance: int
+    emergency_expense_basis: int
+    total_assets: int
+    total_liabilities: int
+    income_source_note: str
+    saving_source_note: str
+    emergency_source_note: str
+    ratios: list[FinancialRatioResult] = field(default_factory=list)
+

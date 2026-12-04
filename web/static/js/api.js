@@ -29,6 +29,9 @@ async function request(method, path, body = null) {
   const payload = isJson ? await res.json() : await res.text();
 
   if (!res.ok) {
+    if (res.status === 401 && isJson && payload && payload.code === "PIN_REQUIRED" && typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("pfa:pin-required"));
+    }
     const detail = isJson && payload && payload.detail ? payload.detail : "Permintaan gagal diproses.";
     const err = new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
     err.status = res.status;
@@ -39,6 +42,7 @@ async function request(method, path, body = null) {
   if (
     method !== "GET" &&
     !path.startsWith("/api/sync/") &&
+    !path.startsWith("/api/auth/") &&
     !path.endsWith("/parse") &&
     !path.endsWith("/preview") &&
     typeof window !== "undefined"
@@ -50,6 +54,18 @@ async function request(method, path, body = null) {
 }
 
 export const api = {
+  /* Keamanan PIN Opsional */
+  getAuthStatus() {
+    return request("GET", "/api/auth/status");
+  },
+  unlockPin(pin) {
+    return request("POST", "/api/auth/unlock", { pin });
+  },
+  lockPin() {
+    return request("POST", "/api/auth/lock", {});
+  },
+
+  /* Metadata & Dashboard */
   getMeta(params) {
     return request("GET", `/api/meta${buildQuery(params)}`);
   },
@@ -66,6 +82,15 @@ export const api = {
     return request("POST", `/api/periods/${year}/${month}/disburse`, body);
   },
 
+  /* Visual Budget Planner */
+  getBudgetPlanner(params) {
+    return request("GET", `/api/budget-planner${buildQuery(params)}`);
+  },
+  saveBudgetPlanner(year, month, body) {
+    return request("PUT", `/api/budget-planner/${year}/${month}`, body);
+  },
+
+  /* Kalender */
   getCalendar(params) {
     return request("GET", `/api/calendar${buildQuery(params)}`);
   },
@@ -73,13 +98,13 @@ export const api = {
     return request("GET", `/api/calendar/day${buildQuery(params)}`);
   },
 
+  /* Catat Cepat & Transaksi */
   parseQuickInput(body) {
     return request("POST", "/api/quick-input/parse", body);
   },
   commitQuickInput(body) {
     return request("POST", "/api/quick-input/commit", body);
   },
-
   listTransactions(params) {
     return request("GET", `/api/transactions${buildQuery(params)}`);
   },
@@ -105,6 +130,27 @@ export const api = {
     return `/api/transactions/csv/sample${buildQuery({ as_of_date: asOfDate })}`;
   },
 
+  /* Talangan, Reimburse & Split Bill */
+  listReimbursements(params) {
+    return request("GET", `/api/reimbursements${buildQuery(params)}`);
+  },
+  createReimbursement(body) {
+    return request("POST", "/api/reimbursements", body);
+  },
+  updateReimbursement(id, body) {
+    return request("PUT", `/api/reimbursements/${id}`, body);
+  },
+  settleReimbursement(id, body) {
+    return request("POST", `/api/reimbursements/${id}/settle`, body);
+  },
+  unsettleReimbursement(id) {
+    return request("POST", `/api/reimbursements/${id}/unsettle`, {});
+  },
+  deleteReimbursement(id) {
+    return request("DELETE", `/api/reimbursements/${id}`);
+  },
+
+  /* Dompet & Rekening */
   getWallets(params) {
     return request("GET", `/api/wallets${buildQuery(params)}`);
   },
@@ -133,6 +179,42 @@ export const api = {
     return request("POST", "/api/wallets/reconciliations", body);
   },
 
+  /* Mode Kekayaan & Financial Checkup */
+  getWealthOverview(params) {
+    return request("GET", `/api/wealth/overview${buildQuery(params)}`);
+  },
+  createWealthAsset(body) {
+    return request("POST", "/api/wealth/assets", body);
+  },
+  updateWealthAsset(id, body) {
+    return request("PUT", `/api/wealth/assets/${id}`, body);
+  },
+  deleteWealthAsset(id) {
+    return request("DELETE", `/api/wealth/assets/${id}`);
+  },
+  createWealthLiability(body) {
+    return request("POST", "/api/wealth/liabilities", body);
+  },
+  updateWealthLiability(id, body) {
+    return request("PUT", `/api/wealth/liabilities/${id}`, body);
+  },
+  deleteWealthLiability(id) {
+    return request("DELETE", `/api/wealth/liabilities/${id}`);
+  },
+  captureNetWorthSnapshot(body = {}) {
+    return request("POST", "/api/wealth/snapshots/capture", body);
+  },
+  saveNetWorthSnapshot(body) {
+    return request("POST", "/api/wealth/snapshots", body);
+  },
+  deleteNetWorthSnapshot(year, month) {
+    return request("DELETE", `/api/wealth/snapshots/${year}/${month}`);
+  },
+  saveCheckupAssumptions(body) {
+    return request("PUT", "/api/wealth/checkup-assumptions", body);
+  },
+
+  /* Pengaturan & Google Sheets Sync */
   getSettings(params) {
     return request("GET", `/api/settings${buildQuery(params)}`);
   },

@@ -1,12 +1,14 @@
-/* Orkestrator SPA Catatan Keuangan: Navigasi Instan 5 Menu, State, Shortcut Keyboard & Tema */
+/* Orkestrator SPA Catatan Keuangan: Mode Harian vs Kekayaan, PIN Lock, Navigasi & Tema */
 
 import { api } from "./api.js";
+import { hidePinLockOverlay, showPinLockOverlay } from "./components/pinLock.js";
 import { closeDrawer, confirmDialog, escapeHtml, initTheme, isDrawerOpen, showToast, toggleTheme } from "./utils.js";
 import { renderCalendarView } from "./views/calendar.js";
 import { renderDashboardView } from "./views/dashboard.js";
 import { renderSettingsView } from "./views/settings.js";
 import { renderTransactionsView } from "./views/transactions.js";
 import { renderWalletsView } from "./views/wallets.js";
+import { renderWealthView } from "./views/wealth.js";
 
 const MENU_TITLES = {
   dashboard: "Dashboard",
@@ -16,12 +18,21 @@ const MENU_TITLES = {
   settings: "Pengaturan",
 };
 
+const WEALTH_TITLES = {
+  networth: "Kekayaan Bersih",
+  progress: "Progress Bulanan",
+  checkup: "Financial Checkup",
+};
+
 const MENU_ORDER = ["dashboard", "calendar", "transactions", "wallets", "settings"];
 
 const state = {
+  appMode: "daily", // "daily" | "wealth"
   activeMenu: "dashboard",
+  wealthTab: "networth", // "networth" | "progress" | "checkup"
   dashboardTab: "summary",
   txSubTab: "history",
+  talanganFilter: "open",
   txFilters: { search: "", category_id: "", kind: "all", include_deleted: false },
   walletSubTab: "incomes",
   selectedCalDate: null,
@@ -30,6 +41,7 @@ const state = {
   asOfDate: null,
   serverToday: null,
   meta: null,
+  pinEnabled: false,
 };
 
 let renderToken = 0;
@@ -76,7 +88,6 @@ function updateStorageVisuals({
     tbBadge.classList.toggle("is-syncing", Boolean(configured && syncing));
   }
 
-  // Perbarui badge di halaman Pengaturan secara halus jika sedang terbuka
   const settingsBadge = document.getElementById("settings-storage-badge");
   const syncPill = document.getElementById("sync-connection-pill");
   const syncLastInfo = document.getElementById("sync-last-info");
@@ -96,7 +107,6 @@ function updateStorageVisuals({
     syncLastInfo.innerHTML = `Sinkron terakhir: <strong>${escapeHtml(lastSyncAt)}</strong>${lastSyncMessage ? ` (${escapeHtml(lastSyncMessage)})` : ""}`;
   }
 
-  // Indikator pojok halus (hanya tampil saat Google Sheets terhubung & sedang/baru selesai kirim)
   const pillEl = document.getElementById("sync-indicator-pill");
   const pillText = document.getElementById("sync-indicator-text");
   if (!pillEl || !pillText) return;
@@ -204,15 +214,62 @@ function startSyncStatusWatcher() {
 
 function updateShellChrome() {
   const meta = state.meta;
-  if (!meta) return;
+  const isWealth = state.appMode === "wealth";
 
-  // Judul bar mobile & navigasi aktif
+  // Judul bar mobile & subjudul sidebar
   const titleEl = document.getElementById("topbar-page-title");
-  if (titleEl) titleEl.textContent = MENU_TITLES[state.activeMenu] || "Dashboard";
+  if (titleEl) {
+    titleEl.textContent = isWealth
+      ? WEALTH_TITLES[state.wealthTab] || "Kekayaan"
+      : MENU_TITLES[state.activeMenu] || "Dashboard";
+  }
+  const subEl = document.getElementById("sidebar-mode-sub");
+  if (subEl) {
+    subEl.textContent = isWealth ? "Kekayaan & Checkup" : "Kontrol Budget Harian";
+  }
+
+  // Mode Switcher active state
+  document.querySelectorAll("[data-app-mode]").forEach((btn) => {
+    if (btn.classList.contains("mode-btn")) {
+      btn.classList.toggle("is-active", btn.dataset.appMode === state.appMode);
+    }
+  });
+
+  // Tampilkan nav sesuai Mode Harian vs Kekayaan
+  const desktopDaily = document.getElementById("desktop-nav");
+  const desktopWealth = document.getElementById("desktop-nav-wealth");
+  const mobileDaily = document.getElementById("mobile-nav");
+  const mobileWealth = document.getElementById("mobile-nav-wealth");
+  if (desktopDaily) desktopDaily.hidden = isWealth;
+  if (desktopWealth) desktopWealth.hidden = !isWealth;
+  if (mobileDaily) mobileDaily.hidden = isWealth;
+  if (mobileWealth) mobileWealth.hidden = !isWealth;
 
   document.querySelectorAll("[data-menu]").forEach((btn) => {
-    btn.classList.toggle("is-active", btn.dataset.menu === state.activeMenu);
+    btn.classList.toggle("is-active", !isWealth && btn.dataset.menu === state.activeMenu);
   });
+  document.querySelectorAll("[data-wealth-tab]").forEach((btn) => {
+    btn.classList.toggle("is-active", isWealth && btn.dataset.wealthTab === state.wealthTab);
+  });
+
+  // Tombol kunci PIN di topbar
+  const lockBtn = document.getElementById("btn-lock-app");
+  if (lockBtn) lockBtn.hidden = !state.pinEnabled;
+
+  if (!meta) return;
+
+  // Badge Talangan Belum Lunas pada menu Transaksi
+  const openReimb = Number(meta.open_reimbursements_count || 0);
+  const deskBadge = document.getElementById("nav-tx-badge");
+  const mobBadge = document.getElementById("mnav-tx-badge");
+  if (deskBadge) {
+    deskBadge.hidden = openReimb <= 0;
+    deskBadge.textContent = String(openReimb);
+  }
+  if (mobBadge) {
+    mobBadge.hidden = openReimb <= 0;
+    mobBadge.textContent = String(openReimb);
+  }
 
   // Dropdown periode
   const periodSelect = document.getElementById("period-select");
@@ -243,10 +300,9 @@ function updateShellChrome() {
     resetTodayBtn.hidden = !state.serverToday || state.asOfDate === state.serverToday;
   }
 
-  // Info penyimpanan & tombol sandbox sidebar
+  // Info penyimpanan
   const st = meta.storage;
   if (st) {
-    const sbActions = document.getElementById("sidebar-sandbox-actions");
     const isSyncingNow = Boolean(st.sheets_configured && (st.sheets_syncing || syncUiState === "syncing"));
 
     updateStorageVisuals({
@@ -256,8 +312,6 @@ function updateShellChrome() {
       modeLabel: st.mode_label,
       hasError: Boolean(st.sheets_configured && !st.sheets_connected),
     });
-
-    if (sbActions) sbActions.hidden = !st.can_reset_sandbox;
 
     if (st.sheets_configured && st.sheets_syncing && syncPollTimer === null) {
       startSyncStatusWatcher();
@@ -273,7 +327,9 @@ async function renderCurrentView() {
   updateShellChrome();
 
   try {
-    if (state.activeMenu === "calendar") {
+    if (state.appMode === "wealth") {
+      await renderWealthView(mainEl, app);
+    } else if (state.activeMenu === "calendar") {
       await renderCalendarView(mainEl, app);
     } else if (state.activeMenu === "transactions") {
       await renderTransactionsView(mainEl, app);
@@ -286,10 +342,11 @@ async function renderCurrentView() {
     }
   } catch (err) {
     if (myToken !== renderToken) return;
+    if (err.status === 401 && err.payload?.code === "PIN_REQUIRED") return;
     mainEl.innerHTML = `
       <div class="card">
         <h2>Gagal memuat tampilan</h2>
-        <p class="text-secondary" style="margin:8px 0 14px;">${err.message || "Terjadi gangguan sementara."}</p>
+        <p class="text-secondary" style="margin:8px 0 14px;">${escapeHtml(err.message || "Terjadi gangguan sementara.")}</p>
         <button type="button" class="btn btn-primary btn-sm" id="btn-retry-view">Muat Ulang</button>
       </div>
     `;
@@ -303,6 +360,7 @@ const app = {
   async refreshMeta({ resetPeriodToDefault = false } = {}) {
     const meta = await api.getMeta({ as_of_date: state.asOfDate || undefined });
     state.meta = meta;
+    state.pinEnabled = Boolean(meta.pin_enabled);
     if (!state.serverToday) state.serverToday = meta.today;
     if (!state.asOfDate) state.asOfDate = meta.today;
     if (resetPeriodToDefault || !state.year || !state.month) {
@@ -318,8 +376,28 @@ const app = {
     await renderCurrentView();
   },
 
+  async setAppMode(mode, targetMenu = null) {
+    state.appMode = mode === "wealth" ? "wealth" : "daily";
+    if (state.appMode === "daily" && targetMenu && MENU_ORDER.includes(targetMenu)) {
+      state.activeMenu = targetMenu;
+    }
+    closeDrawer();
+    await renderCurrentView();
+    window.scrollTo({ top: 0, behavior: "instant" });
+  },
+
+  async setWealthTab(tab) {
+    if (!["networth", "progress", "checkup"].includes(tab)) return;
+    state.appMode = "wealth";
+    state.wealthTab = tab;
+    closeDrawer();
+    await renderCurrentView();
+    window.scrollTo({ top: 0, behavior: "instant" });
+  },
+
   async navigate(menu) {
     if (!MENU_ORDER.includes(menu)) return;
+    state.appMode = "daily";
     state.activeMenu = menu;
     closeDrawer();
     await renderCurrentView();
@@ -327,6 +405,7 @@ const app = {
   },
 
   async focusQuickInput() {
+    state.appMode = "daily";
     if (state.activeMenu === "dashboard" && state.dashboardTab === "summary") {
       document.getElementById("quick-input-box")?.focus();
       return;
@@ -340,11 +419,25 @@ const app = {
     setTimeout(() => document.getElementById("quick-input-box")?.focus(), 40);
   },
 
+  async handleLockNow() {
+    try {
+      await api.lockPin();
+      closeDrawer();
+      showPinLockOverlay({
+        onUnlocked: async () => {
+          await app.refreshAll({ resetPeriodToDefault: !state.meta });
+        },
+      });
+    } catch (err) {
+      showToast(err.message, { type: "error" });
+    }
+  },
+
   async handleResetZero() {
     const ok = await confirmDialog({
       title: "Reset semua angka ke 0?",
       message:
-        "Seluruh akun, saldo awal, transaksi, pemasukan, transfer, dan target budget akan dikosongkan ke 0. Halaman tetap kosong walau di-refresh.",
+        "Seluruh akun, saldo awal, transaksi, talangan, aset kekayaan, dan target budget akan dikosongkan ke 0. Halaman tetap kosong walau di-refresh.",
       okLabel: "Ya, Reset ke 0",
       danger: true,
     });
@@ -363,7 +456,7 @@ const app = {
     const ok = await confirmDialog({
       title: "Isi data contoh simulasi?",
       message:
-        "Database lokal akan diisi 4 bulan data contoh lengkap (termasuk bulan berjalan) beserta akun dompet, transaksi, pemasukan, dan contoh periode tertutup.",
+        "Database lokal akan diisi 4 bulan data contoh lengkap (budget, alokasi kategori, talangan, dompet, aset kekayaan, utang, dan snapshot Net Worth).",
       okLabel: "Isi Data Contoh",
       danger: false,
     });
@@ -380,9 +473,19 @@ const app = {
 };
 
 function bindGlobalEvents() {
-  // Navigasi Desktop & Mobile
+  // Mode Switcher Desktop & Mobile
+  document.querySelectorAll("[data-app-mode]").forEach((btn) => {
+    btn.addEventListener("click", () => app.setAppMode(btn.dataset.appMode));
+  });
+
+  // Navigasi Mode Harian Desktop & Mobile
   document.querySelectorAll("[data-menu]").forEach((btn) => {
     btn.addEventListener("click", () => app.navigate(btn.dataset.menu));
+  });
+
+  // Navigasi Mode Kekayaan Desktop & Mobile
+  document.querySelectorAll("[data-wealth-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => app.setWealthTab(btn.dataset.wealthTab));
   });
 
   // Pemilih Periode
@@ -415,10 +518,9 @@ function bindGlobalEvents() {
     });
   });
 
-  // Topbar Catat Cepat & Sidebar Sandbox
+  // Topbar Catat Cepat & Kunci PIN
   document.getElementById("btn-topbar-quick")?.addEventListener("click", () => app.focusQuickInput());
-  document.getElementById("btn-sidebar-reset-zero")?.addEventListener("click", () => app.handleResetZero());
-  document.getElementById("btn-sidebar-load-demo")?.addEventListener("click", () => app.handleLoadDemo());
+  document.getElementById("btn-lock-app")?.addEventListener("click", () => app.handleLockNow());
 
   // Drawer Close
   document.getElementById("drawer-close")?.addEventListener("click", closeDrawer);
@@ -427,6 +529,16 @@ function bindGlobalEvents() {
   // Pantau status kirim Google Sheets di latar belakang setiap ada aksi tulis
   window.addEventListener("pfa:write-completed", () => {
     startSyncStatusWatcher();
+  });
+
+  // Tangani 401 PIN_REQUIRED dari API
+  window.addEventListener("pfa:pin-required", () => {
+    state.pinEnabled = true;
+    showPinLockOverlay({
+      onUnlocked: async () => {
+        await app.refreshAll({ resetPeriodToDefault: !state.meta });
+      },
+    });
   });
 
   // Keyboard Shortcuts Desktop (/, 1-5, Esc)
@@ -438,6 +550,9 @@ function bindGlobalEvents() {
       }
       return;
     }
+
+    const pinOverlay = document.getElementById("pin-lock-overlay");
+    if (pinOverlay && !pinOverlay.hidden) return;
 
     const tag = (ev.target?.tagName || "").toLowerCase();
     const isTyping = tag === "input" || tag === "textarea" || tag === "select" || ev.target?.isContentEditable;
@@ -461,11 +576,25 @@ async function bootstrap() {
   initTheme();
   bindGlobalEvents();
   try {
+    const authStatus = await api.getAuthStatus();
+    state.pinEnabled = Boolean(authStatus.pin_enabled);
+    updateShellChrome();
+
+    if (authStatus.pin_enabled && !authStatus.unlocked) {
+      showPinLockOverlay({
+        onUnlocked: async () => {
+          await app.refreshAll({ resetPeriodToDefault: true });
+        },
+      });
+      return;
+    }
+
+    hidePinLockOverlay();
     await app.refreshAll({ resetPeriodToDefault: true });
   } catch (err) {
     const mainEl = document.getElementById("main-content");
     if (mainEl) {
-      mainEl.innerHTML = `<div class="card"><h2>Tidak bisa terhubung ke server</h2><p class="text-muted">${err.message}</p></div>`;
+      mainEl.innerHTML = `<div class="card"><h2>Tidak bisa terhubung ke server</h2><p class="text-muted">${escapeHtml(err.message)}</p></div>`;
     }
   }
 }

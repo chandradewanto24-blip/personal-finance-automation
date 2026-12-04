@@ -40,6 +40,52 @@ ACCOUNT_TYPE_LABELS: dict[str, str] = {
     "reward_wallet": "Dompet Reward",
 }
 
+ALLOWED_ASSET_GROUPS: tuple[str, ...] = ("investment", "fixed")
+ASSET_GROUP_LABELS: dict[str, str] = {
+    "investment": "Aset Investasi",
+    "fixed": "Aset Tetap",
+}
+
+DEFAULT_INVESTMENT_CATEGORIES: tuple[str, ...] = (
+    "Emas",
+    "Saham",
+    "Reksa Dana",
+    "Obligasi / SBN",
+    "Crypto",
+    "Deposito",
+    "Investasi Lainnya",
+)
+
+DEFAULT_FIXED_ASSET_CATEGORIES: tuple[str, ...] = (
+    "Kendaraan",
+    "Elektronik & Gadget",
+    "Properti",
+    "Aset Tetap Lainnya",
+)
+
+ALLOWED_LIABILITY_GROUPS: tuple[str, ...] = ("short_term", "long_term")
+LIABILITY_GROUP_LABELS: dict[str, str] = {
+    "short_term": "Utang Jangka Pendek",
+    "long_term": "Utang Jangka Panjang",
+}
+
+DEFAULT_LIABILITY_CATEGORIES: tuple[str, ...] = (
+    "Kartu Kredit",
+    "PayLater",
+    "Pinjaman Teman / Keluarga",
+    "Cicilan Kendaraan",
+    "Cicilan Gadget / Elektronik",
+    "KPR / Properti",
+    "KTA / Pinjaman Lainnya",
+)
+
+ALLOWED_REIMBURSEMENT_DIRECTIONS: tuple[str, ...] = ("receivable", "payable")
+REIMBURSEMENT_DIRECTION_LABELS: dict[str, str] = {
+    "receivable": "Saya Talangin (Piutang)",
+    "payable": "Ditalangin Teman (Utang)",
+}
+
+
 
 @dataclass(frozen=True)
 class DefaultBudgetConfig:
@@ -257,6 +303,12 @@ def get_database_path(explicit_path: str | Path | None = None) -> Path:
     return DEFAULT_DB_PATH.resolve()
 
 
+def get_app_pin() -> str | None:
+    """Mengembalikan PIN aplikasi dari environment variable `APP_PIN` jika diatur."""
+    raw = os.environ.get("APP_PIN", "").strip()
+    return raw or None
+
+
 def is_safe_dummy_db_path(db_path: str | Path) -> bool:
     """Memastikan operasi reset hanya menargetkan database dummy/development/test.
 
@@ -272,3 +324,4 @@ def is_safe_dummy_db_path(db_path: str | Path) -> bool:
     if "/tmp/" in lower_full or "pytest" in lower_full:
         return True
     return False
+

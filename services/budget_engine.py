@@ -11,8 +11,8 @@ Prinsip arsitektur:
 from __future__ import annotations
 
 from collections import defaultdict
-from datetime import date
-from decimal import Decimal
+from datetime import date, timedelta
+from decimal import ROUND_FLOOR, Decimal
 
 from config.settings import (
     ADHERENCE_THRESHOLDS,
@@ -22,12 +22,14 @@ from config.settings import (
 )
 from models.domain import (
     BudgetPeriod,
+    Category,
     CategoryBreakdownItem,
     DailyBudgetSummary,
     ForecastSummary,
     KpiMetric,
     KpiReport,
     MonthlyBudgetSummary,
+    ProjectionInsights,
     Transaction,
     WeeklyBudgetSummary,
 )
@@ -39,6 +41,7 @@ from utils.date_utils import (
     resolve_elapsed_days,
 )
 from utils.formatting import (
+    format_indonesian_date,
     format_pacing_index,
     format_percentage,
     format_rupiah,
@@ -46,6 +49,7 @@ from utils.formatting import (
     round_rupiah_half_up,
     safe_float,
 )
+
 
 
 def classify_pacing_index(
@@ -833,3 +837,325 @@ def calculate_category_breakdown(
             )
         )
     return items
+
+
+def calculate_projection_insights(
+    period: BudgetPeriod,
+    daily_summaries: list[DailyBudgetSummary],
+    monthly_summary: MonthlyBudgetSummary,
+    forecast: ForecastSummary,
+    as_of_date: date,
+) -> ProjectionInsights:
+    """Menghitung analitik proyeksi otomatis bulan ini untuk Dashboard Mode Harian.
+
+    Mencakup:
+    - Jatah aman adaptif per sisa hari bulan ini (`adaptive_daily_safe_limit`)
+    - Kecepatan belanja harian (`burn_rate_daily` & % terhadap budget dasar harian)
+    - Estimasi akhir bulan: surplus RpX atau perkiraan tanggal budget habis
+    """
+    _, month_end = get_month_date_range(period.year, period.month)
+    elapsed_days, period_status = resolve_elapsed_days(period.year, period.month, as_of_date)
+    total_days = monthly_summary.total_days_in_month
+    remaining_days = max(0, total_days - elapsed_days)
+    base_daily = max(1, int(period.default_daily_budget))
+    remaining_budget = int(monthly_summary.remaining_budget)
+    burn_rate_daily = int(forecast.average_daily_spending)
+    burn_rate_pct = safe_float(
+        round((Decimal(burn_rate_daily) * Decimal(100)) / Decimal(base_daily), 1)
+    )
+
+    if period_status == "future" or elapsed_days == 0:
+        return ProjectionInsights(
+            period_status="future",
+            remaining_days=total_days,
+            adaptive_daily_safe_limit=int(period.default_daily_budget),
+            delta_vs_base_daily=0,
+            burn_rate_daily=0,
+            burn_rate_pct_of_base=0.0,
+            outcome_status="not_started",
+            outcome_tone="neutral",
+            outcome_label="Belum Dimulai",
+            estimated_depletion_date=None,
+            days_until_depleted=None,
+            projected_end_balance=int(period.monthly_budget),
+            headline="Bulan ini belum dimulai",
+            detail=(
+                f"Target budget {format_rupiah(period.monthly_budget)} siap dipakai dengan "
+                f"jatah dasar {format_rupiah(period.default_daily_budget)}/hari."
+            ),
+        )
+
+    if remaining_days > 0:
+        adaptive_safe = max(0, remaining_budget // remaining_days)
+    else:
+        adaptive_safe = max(0, remaining_budget)
+    delta_vs_base = adaptive_safe - int(period.default_daily_budget)
+
+    if period_status == "past":
+        if remaining_budget >= 0:
+            return ProjectionInsights(
+                period_status="past",
+                remaining_days=0,
+                adaptive_daily_safe_limit=0,
+                delta_vs_base_daily=0,
+                burn_rate_daily=burn_rate_daily,
+                burn_rate_pct_of_base=burn_rate_pct,
+                outcome_status="completed",
+                outcome_tone="green",
+                outcome_label="Selesai Surplus",
+                estimated_depletion_date=None,
+                days_until_depleted=None,
+                projected_end_balance=remaining_budget,
+                headline=f"Bulan selesai dengan surplus {format_rupiah(remaining_budget)}",
+                detail=(
+                    f"Rata-rata belanja {format_rupiah(burn_rate_daily)}/hari "
+                    f"({burn_rate_pct:.0f}% dari jatah dasar {format_rupiah(base_daily)})."
+                ),
+            )
+        return ProjectionInsights(
+            period_status="past",
+            remaining_days=0,
+            adaptive_daily_safe_limit=0,
+            delta_vs_base_daily=-base_daily,
+            burn_rate_daily=burn_rate_daily,
+            burn_rate_pct_of_base=burn_rate_pct,
+            outcome_status="depleted",
+            outcome_tone="red",
+            outcome_label="Lewat Budget",
+            estimated_depletion_date=None,
+            days_until_depleted=0,
+            projected_end_balance=remaining_budget,
+            headline=f"Bulan selesai lewat target {format_rupiah(abs(remaining_budget))}",
+            detail=(
+                f"Rata-rata belanja {format_rupiah(burn_rate_daily)}/hari melampaui "
+                f"budget bulanan {format_rupiah(period.monthly_budget)}."
+            ),
+        )
+
+    # Bulan berjalan ("current")
+    if remaining_budget <= 0:
+        # Cari tanggal aktual saat pengeluaran kumulatif melewati monthly_budget
+        cum = 0
+        crossed_date = as_of_date
+        for d in daily_summaries:
+            if not d.is_elapsed:
+                break
+            cum += int(d.actual_today)
+            if cum >= int(period.monthly_budget):
+                crossed_date = d.target_date
+                break
+        return ProjectionInsights(
+            period_status="current",
+            remaining_days=remaining_days,
+            adaptive_daily_safe_limit=0,
+            delta_vs_base_daily=-base_daily,
+            burn_rate_daily=burn_rate_daily,
+            burn_rate_pct_of_base=burn_rate_pct,
+            outcome_status="depleted",
+            outcome_tone="red",
+            outcome_label="Budget Sudah Habis",
+            estimated_depletion_date=crossed_date,
+            days_until_depleted=0,
+            projected_end_balance=int(forecast.projected_surplus_or_deficit),
+            headline=f"Budget habis sejak {format_indonesian_date(crossed_date)}",
+            detail=(
+                f"Total belanja sudah mencapai {format_rupiah(monthly_summary.expenses_to_date)} "
+                f"dari target {format_rupiah(period.monthly_budget)}. Sisa {remaining_days} hari bulan ini perlu rem penuh."
+            ),
+        )
+
+    if not forecast.is_projected_deficit:
+        proj_surplus = int(forecast.projected_surplus_or_deficit)
+        tone = "green"
+        label = "Estimasi Surplus" if proj_surplus > 0 else "Pas Target"
+        headline = (
+            f"Akhir bulan bakal surplus sekitar {format_rupiah(proj_surplus)}"
+            if proj_surplus > 0
+            else "Akhir bulan diperkirakan pas sesuai target"
+        )
+        if remaining_days > 0:
+            detail = (
+                f"Dengan laju {format_rupiah(burn_rate_daily)}/hari, jatah amanmu untuk "
+                f"{remaining_days} hari tersisa adalah {format_rupiah(adaptive_safe)}/hari."
+            )
+        else:
+            detail = (
+                f"Hari terakhir bulan ini, sisa amanmu masih {format_rupiah(remaining_budget)}."
+            )
+        return ProjectionInsights(
+            period_status="current",
+            remaining_days=remaining_days,
+            adaptive_daily_safe_limit=adaptive_safe,
+            delta_vs_base_daily=delta_vs_base,
+            burn_rate_daily=burn_rate_daily,
+            burn_rate_pct_of_base=burn_rate_pct,
+            outcome_status="surplus",
+            outcome_tone=tone,
+            outcome_label=label,
+            estimated_depletion_date=None,
+            days_until_depleted=None,
+            projected_end_balance=proj_surplus,
+            headline=headline,
+            detail=detail,
+        )
+
+    # Proyeksi defisit: hitung tanggal perkiraan budget habis dengan ritme saat ini
+    avg_exact = Decimal(monthly_summary.expenses_to_date) / Decimal(elapsed_days)
+    if avg_exact > 0:
+        runway_days = int((Decimal(remaining_budget) / avg_exact).to_integral_value(rounding=ROUND_FLOOR))
+        days_left_until_zero = max(1, runway_days)
+        est_date = min(month_end, as_of_date + timedelta(days=days_left_until_zero))
+    else:
+        days_left_until_zero = None
+        est_date = None
+
+    deficit_abs = abs(int(forecast.projected_surplus_or_deficit))
+    deficit_ratio = Decimal(deficit_abs) / Decimal(max(1, int(period.monthly_budget)))
+    tone = "yellow" if deficit_ratio <= Decimal("0.12") else "red"
+    date_text = format_indonesian_date(est_date) if est_date is not None else "akhir bulan"
+    return ProjectionInsights(
+        period_status="current",
+        remaining_days=remaining_days,
+        adaptive_daily_safe_limit=adaptive_safe,
+        delta_vs_base_daily=delta_vs_base,
+        burn_rate_daily=burn_rate_daily,
+        burn_rate_pct_of_base=burn_rate_pct,
+        outcome_status="depleting",
+        outcome_tone=tone,
+        outcome_label=f"Habis sekitar tgl {est_date.day}" if est_date else "Berisiko Defisit",
+        estimated_depletion_date=est_date,
+        days_until_depleted=days_left_until_zero,
+        projected_end_balance=-deficit_abs,
+        headline=f"Dengan ritme sekarang, budget diperkirakan habis {date_text}",
+        detail=(
+            f"Kecepatan belanja {format_rupiah(burn_rate_daily)}/hari terlalu cepat. "
+            f"Turunkan ke maksimal {format_rupiah(adaptive_safe)}/hari untuk {remaining_days} hari tersisa "
+            f"supaya akhir bulan tetap aman."
+        ),
+    )
+
+
+def _normalize_weights_to_100(weights: dict[int, int]) -> dict[int, int]:
+    """Mengonversi bobot integer positif menjadi persentase integer yang jumlahnya tepat 100%."""
+    if not weights:
+        return {}
+    total_w = sum(max(0, w) for w in weights.values())
+    cat_ids = list(weights.keys())
+    if total_w <= 0:
+        base = 100 // len(cat_ids)
+        rem = 100 - base * len(cat_ids)
+        return {cid: base + (1 if idx < rem else 0) for idx, cid in enumerate(cat_ids)}
+
+    exact = {cid: (Decimal(max(0, weights[cid])) * Decimal(100)) / Decimal(total_w) for cid in cat_ids}
+    floored = {cid: int(val.to_integral_value(rounding=ROUND_FLOOR)) for cid, val in exact.items()}
+    remainder = 100 - sum(floored.values())
+    ranked = sorted(cat_ids, key=lambda cid: (exact[cid] - floored[cid], weights[cid]), reverse=True)
+    for cid in ranked[: max(0, remainder)]:
+        floored[cid] += 1
+    return floored
+
+
+def build_allocation_presets(
+    categories: list[Category],
+    history_totals_by_cat_id: dict[int, int],
+) -> dict[str, dict[str, object]]:
+    """Menghasilkan preset rekomendasi cepat Visual Budget Planner (50/30/20, Mode Hemat, Bagi Rata, Riwayat).
+
+    Kategori 'Reward Pribadi' diset 0% karena dana reward dicatat terpisah dari budget harian.
+    """
+    eligible = [c for c in categories if c.id is not None and c.is_active and c.name.lower() != "reward pribadi"]
+    if not eligible:
+        eligible = [c for c in categories if c.id is not None and c.is_active]
+
+    if not eligible:
+        return {}
+
+    def _match_bucket(name: str) -> str:
+        low = name.lower()
+        if any(k in low for k in ("makan", "minum")):
+            return "food"
+        if any(k in low for k in ("kebutuhan", "dapur", "rumah", "sembako")):
+            return "daily"
+        if any(k in low for k in ("tagihan", "utilitas", "listrik", "sewa", "kos")):
+            return "bills"
+        if any(k in low for k in ("transport", "bensin", "komuter")):
+            return "transport"
+        if any(k in low for k in ("kesehatan", "obat", "gym")):
+            return "health"
+        if any(k in low for k in ("hiburan", "gaya hidup", "nongkrong", "kopi")):
+            return "lifestyle"
+        if any(k in low for k in ("pendidikan", "belajar", "pengembangan")):
+            return "education"
+        return "other"
+
+    # 1. Preset 50/30/20 (50% Kebutuhan Utama, 30% Fleksibel & Gaya Hidup, 20% Pengembangan & Cadangan)
+    weights_503020_map = {
+        "food": 24,
+        "daily": 10,
+        "bills": 8,
+        "transport": 8,  # total kebutuhan pokok = 50
+        "lifestyle": 18,
+        "health": 12,  # total fleksibel = 30
+        "education": 10,
+        "other": 10,  # total pengembangan / cadangan = 20
+    }
+    w_503020 = {int(c.id): weights_503020_map[_match_bucket(c.name)] for c in eligible if c.id is not None}
+
+    # 2. Preset Mode Hemat (prioritas penuh kebutuhan esensial, tekan hiburan seminimal mungkin)
+    weights_hemat_map = {
+        "food": 30,
+        "daily": 18,
+        "bills": 18,
+        "transport": 14,
+        "health": 10,
+        "education": 5,
+        "lifestyle": 3,
+        "other": 2,
+    }
+    w_hemat = {int(c.id): weights_hemat_map[_match_bucket(c.name)] for c in eligible if c.id is not None}
+
+    # 3. Preset Bagi Rata
+    w_equal = {int(c.id): 1 for c in eligible if c.id is not None}
+
+    # 4. Preset Rekomendasi Otomatis dari Riwayat Transaksi
+    hist_positive = {
+        int(c.id): max(0, int(history_totals_by_cat_id.get(int(c.id), 0)))
+        for c in eligible
+        if c.id is not None
+    }
+    has_history = sum(hist_positive.values()) > 0
+    pct_history = _normalize_weights_to_100(hist_positive) if has_history else _normalize_weights_to_100(w_503020)
+
+    all_active_ids = [int(c.id) for c in categories if c.id is not None and c.is_active]
+
+    def _pad(pct_map: dict[int, int]) -> dict[str, int]:
+        return {str(cid): int(pct_map.get(cid, 0)) for cid in all_active_ids}
+
+    return {
+        "balanced_50_30_20": {
+            "label": "50/30/20 Seimbang",
+            "description": "50% kebutuhan pokok, 30% fleksibel & gaya hidup, 20% pengembangan & cadangan.",
+            "percentages": _pad(_normalize_weights_to_100(w_503020)),
+        },
+        "frugal": {
+            "label": "Mode Hemat",
+            "description": "Prioritas tinggi untuk makan, kebutuhan pokok, tagihan, dan transport; hiburan ditekan minimal.",
+            "percentages": _pad(_normalize_weights_to_100(w_hemat)),
+        },
+        "history": {
+            "label": "Rekomendasi Riwayat",
+            "description": (
+                "Dihitung otomatis dari pola belanja nyatamu beberapa bulan terakhir."
+                if has_history
+                else "Belum ada riwayat belanja yang cukup, memakai pola seimbang sebagai awal."
+            ),
+            "has_history": has_history,
+            "percentages": _pad(pct_history),
+        },
+        "equal": {
+            "label": "Bagi Rata",
+            "description": "Membagi target budget sama rata ke semua kategori aktif.",
+            "percentages": _pad(_normalize_weights_to_100(w_equal)),
+        },
+    }
+

@@ -19,6 +19,9 @@ services:
       # Token rahasia untuk verifikasi webhook real-time dari Google Apps Script
       - key: SYNC_SECRET
         sync: false
+      # Opsional: kunci PIN sederhana (isi 4-8 digit agar layar kunci PIN aktif otomatis)
+      - key: APP_PIN
+        sync: false
       # Opsional: database PostgreSQL / Supabase jika ingin memakai backend SQL cloud
       - key: DATABASE_URL
         sync: false

@@ -10,7 +10,14 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Any
 
-from config.settings import ALLOWED_ACCOUNT_TYPES, VALIDATION_LIMITS
+from config.settings import (
+    ALLOWED_ACCOUNT_TYPES,
+    ALLOWED_ASSET_GROUPS,
+    ALLOWED_LIABILITY_GROUPS,
+    ALLOWED_REIMBURSEMENT_DIRECTIONS,
+    VALIDATION_LIMITS,
+)
+
 
 
 class ValidationError(ValueError):
@@ -435,3 +442,238 @@ def validate_reconciliation_input(
         "actual_balance": clean_actual,
         "notes": clean_notes,
     }
+
+
+def validate_funding_mode(mode: Any) -> str:
+    """Memvalidasi mode sumber budget: 'manual' atau 'accounts'."""
+    if not isinstance(mode, str) or mode.strip() not in ("manual", "accounts"):
+        raise ValidationError("Mode sumber budget harus 'manual' atau 'accounts'.")
+    return mode.strip()
+
+
+def validate_reimbursement_input(
+    *,
+    direction: Any,
+    transaction_date: Any,
+    counterparty: Any,
+    description: Any = "",
+    category_id: Any = None,
+    total_amount: Any,
+    personal_share: Any = 0,
+    reimbursable_amount: Any = None,
+    split_count: Any = 1,
+    account_id: Any = None,
+) -> dict[str, Any]:
+    """Memvalidasi input catatan talangan, reimburse, atau split bill 2 arah."""
+    if not isinstance(direction, str) or direction.strip() not in ALLOWED_REIMBURSEMENT_DIRECTIONS:
+        raise ValidationError("Arah talangan harus 'receivable' (Saya Talangin) atau 'payable' (Ditalangin Teman).")
+    clean_dir = direction.strip()
+
+    clean_date = validate_date_value(transaction_date, "Tanggal transaksi talangan")
+    if clean_date.year < VALIDATION_LIMITS.min_year or clean_date.year > VALIDATION_LIMITS.max_year:
+        raise ValidationError(
+            f"Tahun tanggal talangan harus antara {VALIDATION_LIMITS.min_year} dan {VALIDATION_LIMITS.max_year}."
+        )
+
+    if not isinstance(counterparty, str) or not counterparty.strip():
+        raise ValidationError("Nama teman atau pihak terkait wajib diisi.")
+    clean_counterparty = counterparty.strip()
+    if len(clean_counterparty) > 80:
+        raise ValidationError("Nama pihak terkait maksimal 80 karakter.")
+
+    clean_desc = validate_description(description)
+
+    clean_total = validate_rupiah_amount(total_amount, "Total tagihan", allow_zero=False)
+    clean_personal = validate_rupiah_amount(personal_share, "Porsi pribadi", allow_zero=True)
+
+    if isinstance(split_count, bool) or not isinstance(split_count, int) or split_count < 1 or split_count > 100:
+        raise ValidationError("Jumlah orang untuk bagi rata harus bilangan bulat antara 1 sampai 100.")
+
+    if clean_dir == "receivable":
+        if clean_personal >= clean_total:
+            raise ValidationError(
+                "Untuk 'Saya Talangin', porsi pribadi harus lebih kecil dari total tagihan agar ada nominal piutang."
+            )
+        derived_reimb = clean_total - clean_personal
+        if reimbursable_amount is not None:
+            clean_reimb = validate_rupiah_amount(reimbursable_amount, "Nominal piutang talangan", allow_zero=False)
+            if clean_reimb != derived_reimb:
+                clean_reimb = derived_reimb
+        else:
+            clean_reimb = derived_reimb
+    else:
+        # Ditalangin Teman (Utang): nominal yang kita utang ke teman.
+        if reimbursable_amount is not None:
+            clean_reimb = validate_rupiah_amount(reimbursable_amount, "Nominal utang ke teman", allow_zero=False)
+        else:
+            clean_reimb = clean_personal if clean_personal > 0 else clean_total
+        if clean_reimb > clean_total:
+            raise ValidationError("Nominal utang ke teman tidak boleh melebihi total tagihan.")
+        if clean_personal > clean_reimb:
+            raise ValidationError("Porsi pribadi yang memotong budget tidak boleh melebihi nominal utang ke teman.")
+
+    clean_cat_id: int | None
+    if category_id is None:
+        clean_cat_id = None
+    else:
+        if isinstance(category_id, bool) or not isinstance(category_id, int) or category_id <= 0:
+            raise ValidationError("Kategori tidak valid.")
+        clean_cat_id = category_id
+
+    clean_acc_id: int | None
+    if account_id is None:
+        clean_acc_id = None
+    else:
+        if isinstance(account_id, bool) or not isinstance(account_id, int) or account_id <= 0:
+            raise ValidationError("Akun sumber dana tidak valid.")
+        clean_acc_id = account_id
+
+    return {
+        "direction": clean_dir,
+        "transaction_date": clean_date,
+        "counterparty": clean_counterparty,
+        "description": clean_desc,
+        "category_id": clean_cat_id,
+        "total_amount": clean_total,
+        "personal_share": clean_personal,
+        "reimbursable_amount": clean_reimb,
+        "split_count": split_count,
+        "account_id": clean_acc_id if clean_dir == "receivable" else None,
+    }
+
+
+def validate_wealth_asset_input(
+    *,
+    asset_group: Any,
+    category: Any,
+    name: Any,
+    current_value: Any,
+    acquisition_value: Any = 0,
+    updated_date: Any = None,
+    notes: Any = "",
+) -> dict[str, Any]:
+    """Memvalidasi input aset investasi atau aset tetap."""
+    if not isinstance(asset_group, str) or asset_group.strip() not in ALLOWED_ASSET_GROUPS:
+        raise ValidationError("Grup aset harus 'investment' (Aset Investasi) atau 'fixed' (Aset Tetap).")
+    if not isinstance(category, str) or not category.strip():
+        raise ValidationError("Kategori aset wajib diisi.")
+    if not isinstance(name, str) or not name.strip():
+        raise ValidationError("Nama aset wajib diisi.")
+    clean_name = name.strip()
+    if len(clean_name) > 80:
+        raise ValidationError("Nama aset maksimal 80 karakter.")
+    clean_cat = category.strip()
+    if len(clean_cat) > 60:
+        raise ValidationError("Kategori aset maksimal 60 karakter.")
+
+    clean_curr = validate_rupiah_amount(current_value, "Nilai aset saat ini", allow_zero=True)
+    clean_acq = validate_rupiah_amount(acquisition_value, "Nilai perolehan", allow_zero=True)
+    clean_date = (
+        validate_date_value(updated_date, "Tanggal pembaruan aset")
+        if updated_date is not None and str(updated_date).strip()
+        else date.today()
+    )
+    clean_notes = validate_description(notes)
+
+    return {
+        "asset_group": asset_group.strip(),
+        "category": clean_cat,
+        "name": clean_name,
+        "current_value": clean_curr,
+        "acquisition_value": clean_acq,
+        "updated_date": clean_date,
+        "notes": clean_notes,
+    }
+
+
+def validate_wealth_liability_input(
+    *,
+    liability_group: Any,
+    category: Any,
+    name: Any,
+    remaining_amount: Any,
+    monthly_installment: Any = 0,
+    due_date: Any = None,
+    notes: Any = "",
+) -> dict[str, Any]:
+    """Memvalidasi input utang jangka pendek atau jangka panjang."""
+    if not isinstance(liability_group, str) or liability_group.strip() not in ALLOWED_LIABILITY_GROUPS:
+        raise ValidationError("Grup utang harus 'short_term' (Jangka Pendek) atau 'long_term' (Jangka Panjang).")
+    if not isinstance(category, str) or not category.strip():
+        raise ValidationError("Kategori utang wajib diisi.")
+    if not isinstance(name, str) or not name.strip():
+        raise ValidationError("Nama utang wajib diisi.")
+    clean_name = name.strip()
+    if len(clean_name) > 80:
+        raise ValidationError("Nama utang maksimal 80 karakter.")
+    clean_cat = category.strip()
+    if len(clean_cat) > 60:
+        raise ValidationError("Kategori utang maksimal 60 karakter.")
+
+    clean_rem = validate_rupiah_amount(remaining_amount, "Sisa utang", allow_zero=True)
+    clean_inst = validate_rupiah_amount(monthly_installment, "Cicilan per bulan", allow_zero=True)
+    clean_due = (
+        validate_date_value(due_date, "Tanggal jatuh tempo")
+        if due_date is not None and str(due_date).strip()
+        else None
+    )
+    clean_notes = validate_description(notes)
+
+    return {
+        "liability_group": liability_group.strip(),
+        "category": clean_cat,
+        "name": clean_name,
+        "remaining_amount": clean_rem,
+        "monthly_installment": clean_inst,
+        "due_date": clean_due,
+        "notes": clean_notes,
+    }
+
+
+def validate_net_worth_snapshot_input(
+    *,
+    year: Any,
+    month: Any,
+    snapshot_date: Any,
+    cash_assets: Any,
+    investment_assets: Any,
+    fixed_assets: Any,
+    short_term_liabilities: Any,
+    long_term_liabilities: Any,
+    notes: Any = "",
+) -> dict[str, Any]:
+    """Memvalidasi input snapshot net worth bulanan."""
+    if isinstance(year, bool) or not isinstance(year, int) or not (VALIDATION_LIMITS.min_year <= year <= VALIDATION_LIMITS.max_year):
+        raise ValidationError("Tahun snapshot tidak valid.")
+    if isinstance(month, bool) or not isinstance(month, int) or not (1 <= month <= 12):
+        raise ValidationError("Bulan snapshot wajib antara 1 sampai 12.")
+
+    clean_date = validate_date_value(snapshot_date, "Tanggal snapshot")
+    # Aset kas boleh negatif apabila akun utama mengalami overdraft, sedangkan lainnya >= 0.
+    if isinstance(cash_assets, bool) or isinstance(cash_assets, float):
+        raise ValidationError("Aset kas harus berupa bilangan bulat rupiah.")
+    clean_cash = int(cash_assets)
+    clean_inv = validate_rupiah_amount(investment_assets, "Aset investasi", allow_zero=True)
+    clean_fix = validate_rupiah_amount(fixed_assets, "Aset tetap", allow_zero=True)
+    clean_st = validate_rupiah_amount(short_term_liabilities, "Utang jangka pendek", allow_zero=True)
+    clean_lt = validate_rupiah_amount(long_term_liabilities, "Utang jangka panjang", allow_zero=True)
+    total_assets = clean_cash + clean_inv + clean_fix
+    total_liabilities = clean_st + clean_lt
+    net_worth = total_assets - total_liabilities
+    clean_notes = validate_description(notes)
+
+    return {
+        "year": year,
+        "month": month,
+        "snapshot_date": clean_date,
+        "cash_assets": clean_cash,
+        "investment_assets": clean_inv,
+        "fixed_assets": clean_fix,
+        "total_assets": total_assets,
+        "short_term_liabilities": clean_st,
+        "long_term_liabilities": clean_lt,
+        "total_liabilities": total_liabilities,
+        "net_worth": net_worth,
+        "notes": clean_notes,
+    }
+

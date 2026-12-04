@@ -1238,12 +1238,494 @@
   50% { opacity: 0.9; }
 }
 
-/* Mobile Adjustments */
+/* Proyeksi Otomatis Bulan Ini */
+.projection-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 16px 18px;
+  box-shadow: var(--shadow-xs);
+}
+
+.projection-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.projection-stat {
+  background: var(--bg-surface-soft);
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  padding: 11px 13px;
+  min-width: 0;
+}
+
+.projection-stat-val {
+  font-size: 1.08rem;
+  font-weight: 800;
+  color: var(--text-primary);
+  margin-top: 3px;
+  overflow-wrap: anywhere;
+}
+
+/* Visual Budget Planner */
+.planner-grid {
+  display: grid;
+  grid-template-columns: 1.15fr 0.85fr;
+  gap: 16px;
+  align-items: start;
+}
+
+.planner-donut-col {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+  position: sticky;
+  top: calc(var(--topbar-height) + 18px);
+}
+
+.source-mode-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  background: var(--bg-surface-soft);
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  padding: 4px;
+  margin-bottom: 14px;
+}
+
+.source-mode-btn {
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 0.82rem;
+  font-weight: 700;
+  padding: 8px 10px;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.source-mode-btn.is-active {
+  background: var(--bg-surface);
+  color: var(--brand-accent);
+  box-shadow: var(--shadow-xs);
+}
+
+.slider-item {
+  padding: 11px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface-soft);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+}
+
+.slider-item-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.slider-item-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-weight: 700;
+  font-size: 0.86rem;
+  color: var(--text-primary);
+  min-width: 0;
+}
+
+.slider-swatch {
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  flex-shrink: 0;
+}
+
+.slider-item-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  flex-wrap: wrap;
+}
+
+.range-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--border-strong);
+  outline: none;
+  cursor: pointer;
+}
+
+.range-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--brand-accent);
+  border: 3px solid var(--bg-surface);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
+  cursor: pointer;
+}
+
+.range-slider::-moz-range-thumb {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--brand-accent);
+  border: 3px solid var(--bg-surface);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
+  cursor: pointer;
+}
+
+.preset-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.donut-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+}
+
+.donut-svg-wrap {
+  width: 210px;
+  max-width: 100%;
+}
+
+.donut-legend {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.donut-legend-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.8rem;
+  min-width: 0;
+}
+
+.donut-legend-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Talangan & Split Bill */
+.split-preview-box {
+  padding: 11px 13px;
+  border-radius: 9px;
+  background: var(--brand-accent-soft);
+  color: var(--text-primary);
+  font-size: 0.8rem;
+  line-height: 1.45;
+  border: 1px solid rgba(15, 118, 110, 0.22);
+}
+
+.talangan-row {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border-radius: 11px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  min-width: 0;
+}
+
+.talangan-row-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.talangan-row-bottom {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-top: 9px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.settle-inline {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.settle-select {
+  width: auto;
+  min-width: 145px;
+  min-height: 34px;
+  padding: 4px 10px;
+  font-size: 0.82rem;
+}
+
+/* Mode Kekayaan & Financial Checkup */
+.wealth-hero {
+  background: var(--bg-hero);
+  color: #FFFFFF;
+  border-radius: var(--radius-lg);
+  padding: 22px 24px;
+  box-shadow: var(--shadow-md);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.wealth-hero-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.composition-bar {
+  display: flex;
+  width: 100%;
+  height: 10px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.comp-seg-cash { background: #38BDF8; }
+.comp-seg-invest { background: #10B981; }
+.comp-seg-fixed { background: #F59E0B; }
+
+.checkup-hero-grid {
+  display: grid;
+  grid-template-columns: 240px minmax(0, 1fr);
+  gap: 18px;
+  align-items: center;
+}
+
+.ratio-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.ratio-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border-left: 4px solid var(--border-strong);
+  min-width: 0;
+}
+
+.ratio-card.status-healthy { border-left-color: var(--tone-green-bar); }
+.ratio-card.status-warning { border-left-color: var(--tone-yellow-bar); }
+.ratio-card.status-critical { border-left-color: var(--tone-red-bar); }
+
+.ratio-value {
+  font-size: 1.38rem;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: var(--text-primary);
+}
+
+.assumptions-panel {
+  background: var(--bg-surface-soft);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 15px 16px;
+}
+
+/* Kalender Mobile Elements (Default hidden on desktop) */
+.cal-primary-mobile,
+.cal-status-dot {
+  display: none;
+}
+
+.cal-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.st-hemat .cal-status-dot { background: var(--tone-green-bar); }
+.st-nospend .cal-status-dot { background: var(--tone-teal-bar); }
+.st-tight .cal-status-dot { background: var(--tone-yellow-bar); }
+.st-over .cal-status-dot { background: var(--tone-red-bar); }
+.st-future .cal-status-dot { background: var(--border-strong); }
+
+/* PIN Lock Overlay */
+.pin-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  background: var(--bg-canvas);
+  display: grid;
+  place-items: center;
+  padding: 20px;
+}
+
+.pin-card {
+  width: min(360px, 100%);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  padding: 26px 22px;
+  box-shadow: var(--shadow-md);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 14px;
+}
+
+.pin-card.is-shake {
+  animation: pinShake 0.32s ease;
+}
+
+@keyframes pinShake {
+  0%, 100% { transform: translateX(0); }
+  25% { transform: translateX(-8px); }
+  50% { transform: translateX(8px); }
+  75% { transform: translateX(-5px); }
+}
+
+.pin-input {
+  width: 100%;
+  height: 48px;
+  text-align: center;
+  font-size: 1.3rem;
+  font-weight: 800;
+  letter-spacing: 0.35em;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-input);
+  color: var(--text-primary);
+  outline: none;
+}
+
+.pin-input:focus {
+  border-color: var(--brand-accent);
+  box-shadow: 0 0 0 3px var(--brand-focus-ring);
+}
+
+.pin-keypad {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.pin-key {
+  height: 50px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface-soft);
+  color: var(--text-primary);
+  font-size: 1.08rem;
+  font-weight: 800;
+  transition: background-color 0.12s ease, transform 0.08s ease;
+}
+
+.pin-key:hover {
+  background: var(--bg-surface-hover);
+}
+
+.pin-key:active {
+  transform: scale(0.97);
+}
+
+.pin-key-submit {
+  background: var(--brand-accent);
+  border-color: transparent;
+  color: #FFFFFF;
+}
+
+/* Mobile Adjustments (Tablet & iPhone 375x812 / 390x844) */
 @media (max-width: 1023px) {
-  .hero-card {
+  /* Anti iOS Chrome/Safari auto-zoom saat mengetik */
+  .input,
+  .select,
+  .settle-select,
+  .textarea,
+  .quick-input-field,
+  .pin-input {
+    font-size: 16px;
+    min-height: 44px;
+  }
+
+  .btn {
+    min-height: 42px;
+  }
+
+  .btn-sm {
+    min-height: 38px;
+  }
+
+  .btn-xs {
+    min-height: 34px;
+    padding: 0 10px;
+  }
+
+  .card {
+    padding: 14px;
+  }
+
+  .hero-card,
+  .wealth-hero {
     grid-template-columns: 1fr;
-    padding: 18px;
+    padding: 16px;
     gap: 14px;
+  }
+
+  .projection-grid {
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+
+  .planner-grid,
+  .checkup-hero-grid,
+  .ratio-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .planner-donut-col {
+    position: static;
   }
 
   .onboarding-steps {
@@ -1253,6 +1735,12 @@
   .quick-input-row {
     flex-direction: column;
     align-items: stretch;
+  }
+
+  .tabs-bar {
+    width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
   }
 
   .filter-bar {
@@ -1268,32 +1756,6 @@
     grid-template-columns: 1fr;
   }
 
-  .cal-grid {
-    gap: 4px;
-  }
-
-  .cal-cell {
-    min-height: 74px;
-    padding: 6px 5px;
-    border-radius: 8px;
-  }
-
-  .cal-status-tag {
-    display: none;
-  }
-
-  .cal-primary {
-    font-size: 0.72rem;
-  }
-
-  .cal-sub {
-    display: none;
-  }
-
-  .cal-roll {
-    font-size: 0.65rem;
-  }
-
   .list-row {
     flex-direction: column;
     align-items: stretch;
@@ -1302,17 +1764,127 @@
 
   .list-row-right {
     justify-content: space-between;
+    flex-wrap: wrap;
+  }
+
+  .tx-amount,
+  .wallet-balance,
+  .kpi-value {
+    overflow-wrap: anywhere;
+    white-space: normal;
   }
 
   .sync-indicator-pill {
-    left: 14px;
-    bottom: calc(var(--mobile-nav-height) + 12px);
+    left: 12px;
+    bottom: calc(var(--mobile-nav-height) + env(safe-area-inset-bottom, 0px) + 10px);
   }
 
   .toast-container {
-    right: 14px;
-    left: 14px;
-    bottom: calc(var(--mobile-nav-height) + 12px);
+    right: 12px;
+    left: 12px;
+    bottom: calc(var(--mobile-nav-height) + env(safe-area-inset-bottom, 0px) + 10px);
     max-width: none;
+  }
+}
+
+/* Kalender & Tab Khusus HP Sempit (< 640px): Anti-Kepotong & Super Rapi di iPhone 375px */
+@media (max-width: 639px) {
+  .tabs-bar {
+    display: flex;
+    width: 100%;
+    gap: 3px;
+    padding: 3px;
+  }
+
+  .tab-btn {
+    padding: 7px 6px;
+    font-size: 0.71rem;
+    flex: 1 0 auto;
+    text-align: center;
+  }
+
+  .cal-stats-bar {
+    gap: 5px;
+    margin-bottom: 10px;
+  }
+
+  .cal-stats-bar .badge {
+    font-size: 0.68rem;
+    padding: 3px 7px;
+  }
+
+  .cal-grid {
+    gap: 4px;
+  }
+
+  .cal-weekday {
+    font-size: 0.68rem;
+    padding: 4px 0;
+  }
+
+  .cal-cell {
+    min-height: 60px;
+    padding: 5px 2px;
+    border-radius: 9px;
+    align-items: center;
+    justify-content: space-between;
+    text-align: center;
+    gap: 3px;
+  }
+
+  .cal-cell-top {
+    justify-content: center;
+    gap: 3px;
+    width: 100%;
+  }
+
+  .cal-day-num {
+    font-size: 0.8rem;
+    line-height: 1.1;
+  }
+
+  .cal-star {
+    font-size: 0.68rem;
+  }
+
+  .cal-status-tag,
+  .cal-primary-desktop,
+  .cal-sub,
+  .cal-roll {
+    display: none !important;
+  }
+
+  .cal-status-dot {
+    display: inline-block;
+  }
+
+  .cal-primary-mobile {
+    display: block;
+    font-size: 0.66rem;
+    font-weight: 800;
+    line-height: 1.15;
+    color: var(--text-primary);
+    width: 100%;
+    text-align: center;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .cal-cell.st-future .cal-primary-mobile {
+    color: var(--text-muted);
+    font-weight: 600;
+  }
+
+  .cal-cell.st-over .cal-primary-mobile {
+    color: var(--tone-red-text);
+  }
+
+  .cal-cell.st-tight .cal-primary-mobile {
+    color: var(--tone-yellow-text);
+  }
+
+  .cal-legend-desktop {
+    display: none;
   }
 }

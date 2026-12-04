@@ -158,3 +158,107 @@ class SheetsWebhookRequest(BaseModel):
     range: str | None = None
     source: str | None = None
     secret: str | None = None
+
+
+class FundingSourceInput(BaseModel):
+    account_id: int
+    percentage: int = Field(ge=0, le=100)
+
+
+class CategoryAllocationInput(BaseModel):
+    category_id: int
+    percentage: int = Field(ge=0, le=100)
+
+
+class BudgetPlannerSaveRequest(BaseModel):
+    funding_mode: str = "manual"
+    monthly_budget: int | str | None = None
+    default_daily_budget: int | str | None = None
+    funding_sources: list[FundingSourceInput] | None = None
+    category_allocations: list[CategoryAllocationInput] | None = None
+    savings_percentage: int | None = None
+    reward_percentage: int | None = None
+    next_month_buffer_percentage: int | None = None
+    maximum_reward: int | str | None = None
+    rollover_release_percentage: int | None = None
+    max_daily_rollover_cap: int | str | None = None
+    protected_savings_buffer: int | str | None = None
+    update_rollover_cap: bool = False
+
+
+class ReimbursementCreateRequest(BaseModel):
+    direction: str = "receivable"  # receivable | payable
+    transaction_date: str
+    counterparty: str
+    description: str = ""
+    category_id: int | None = None
+    total_amount: int | str
+    personal_share: int | str = 0
+    reimbursable_amount: int | str | None = None
+    split_count: int = 1
+    account_id: int | None = None
+
+
+class ReimbursementUpdateRequest(BaseModel):
+    direction: str = "receivable"
+    transaction_date: str
+    counterparty: str
+    description: str = ""
+    category_id: int | None = None
+    total_amount: int | str
+    personal_share: int | str = 0
+    reimbursable_amount: int | str | None = None
+    split_count: int = 1
+    account_id: int | None = None
+
+
+class ReimbursementSettleRequest(BaseModel):
+    settlement_account_id: int
+    settlement_date: str | None = None
+
+
+class WealthAssetSaveRequest(BaseModel):
+    asset_group: str = "investment"  # investment | fixed
+    category: str
+    name: str
+    current_value: int | str
+    acquisition_value: int | str = 0
+    updated_date: str | None = None
+    notes: str = ""
+
+
+class WealthLiabilitySaveRequest(BaseModel):
+    liability_group: str = "short_term"  # short_term | long_term
+    category: str
+    name: str
+    remaining_amount: int | str
+    monthly_installment: int | str = 0
+    due_date: str | None = None
+    notes: str = ""
+
+
+class NetWorthSnapshotCaptureRequest(BaseModel):
+    year: int | None = None
+    month: int | None = None
+    snapshot_date: str | None = None
+    notes: str = ""
+
+
+class NetWorthSnapshotSaveRequest(BaseModel):
+    year: int
+    month: int
+    snapshot_date: str | None = None
+    cash_assets: int | str = 0
+    investment_assets: int | str = 0
+    fixed_assets: int | str = 0
+    short_term_liabilities: int | str = 0
+    long_term_liabilities: int | str = 0
+    notes: str = ""
+
+
+class CheckupAssumptionsSaveRequest(BaseModel):
+    emergency_fund_override: int | str | None = None
+    monthly_income_override: int | str | None = None
+    monthly_saving_override: int | str | None = None
+    monthly_expense_override: int | str | None = None
+

@@ -29,6 +29,7 @@ from web.deps import (
     serialize_kpi,
     serialize_ledger_summary,
     serialize_period,
+    serialize_projection,
     trigger_sheets_sync_after_write,
 )
 from web.schemas import ClosePeriodRequest, DisburseRequest
@@ -97,7 +98,7 @@ def get_dashboard(
             hero_status = "Lewat Jatah Hari Ini"
             hero_subtitle = (
                 f"Terpakai {format_rupiah(hero_actual)} dari jatah {format_rupiah(hero_available)} "
-                f"(dasar {format_rupiah(hero_base)} {format_signed_rupiah(hero_rollover)} sisa kemarin)."
+                f"(dasar {format_rupiah(hero_base)} {format_signed_rupiah(hero_rollover)} rollover kemarin)."
             )
         elif hero_available > 0 and hero_actual * 100 >= hero_available * 85:
             hero_tone = "yellow"
@@ -110,7 +111,7 @@ def get_dashboard(
             hero_status = "Masih Aman"
             hero_subtitle = (
                 f"Terpakai {format_rupiah(hero_actual)} dari jatah {format_rupiah(hero_available)} "
-                f"(dasar {format_rupiah(hero_base)} {format_signed_rupiah(hero_rollover)} sisa kemarin)."
+                f"(dasar {format_rupiah(hero_base)} {format_signed_rupiah(hero_rollover)} rollover kemarin)."
             )
         hero_guardrail = sanitize_copy(focus.guardrail_message) if focus.guardrail_message else None
     else:
@@ -389,6 +390,41 @@ def get_dashboard(
     adherence_th = service.get_adherence_thresholds()
     reward_pol = service.get_reward_policy()
 
+    projection_obj = service.get_projection_insights(y, m, as_of_date=ref_date, snapshot=snapshot)
+    projection_payload = serialize_projection(projection_obj, period_exists=period_exists)
+
+    saved_allocs = service.list_budget_allocations(y, m)
+    spent_by_cat = {
+        item.category_id: int(item.total_amount)
+        for item in snapshot.category_breakdown
+        if item.category_id is not None
+    }
+    days_in_month = max(1, int(ms.total_days_in_month))
+    category_allocations_payload = []
+    for al in saved_allocs:
+        if al.percentage <= 0 and al.allocated_amount <= 0:
+            continue
+        alloc_amt = int(al.allocated_amount) if al.allocated_amount > 0 else (int(bp.monthly_budget) * int(al.percentage)) // 100
+        spent_amt = int(spent_by_cat.get(al.category_id, 0))
+        used_pct = round((spent_amt / alloc_amt) * 100.0, 1) if alloc_amt > 0 else 0.0
+        category_allocations_payload.append(
+            {
+                "category_id": int(al.category_id),
+                "category_name": sanitize_copy(al.category_name or f"Kategori #{al.category_id}"),
+                "percentage": int(al.percentage),
+                "allocated_amount": alloc_amt,
+                "allocated_formatted": format_rupiah(alloc_amt),
+                "daily_amount": alloc_amt // days_in_month,
+                "daily_formatted": format_rupiah(alloc_amt // days_in_month),
+                "spent_amount": spent_amt,
+                "spent_formatted": format_rupiah(spent_amt),
+                "remaining_amount": alloc_amt - spent_amt,
+                "remaining_formatted": format_signed_rupiah(alloc_amt - spent_amt),
+                "used_pct": used_pct,
+                "is_over": spent_amt > alloc_amt,
+            }
+        )
+
     return sanitize_payload(
         {
             "period": serialize_period(bp, exists=period_exists),
@@ -423,6 +459,8 @@ def get_dashboard(
                 "subtitle": hero_subtitle,
                 "guardrail_message": hero_guardrail,
             },
+            "projection": projection_payload,
+            "category_allocations": category_allocations_payload,
             "monthly_summary": monthly_summary_payload,
             "ledger_summary": serialize_ledger_summary(snapshot.ledger_summary),
             "charts": {

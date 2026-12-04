@@ -97,6 +97,8 @@ def get_settings(
         categories_payload.append(item)
 
     base_url = str(request.base_url).rstrip("/")
+    from config.settings import get_app_pin
+
     return sanitize_payload(
         {
             "year": y,
@@ -108,6 +110,7 @@ def get_settings(
             "categories": categories_payload,
             "storage": get_storage_info(service),
             "sync_status": get_sync_status_payload(base_url=base_url),
+            "pin_enabled": bool(get_app_pin()),
             "raw_settings": [
                 {
                     "key": s.key,

@@ -13,6 +13,7 @@ from utils.budget_calendar import (
     classify_calendar_day_status,
     compute_calendar_month_stats,
     format_rupiah_compact_sub,
+    format_rupiah_mobile_cell,
     format_rupiah_short,
     format_signed_compact,
     resolve_default_calendar_date,
@@ -74,6 +75,7 @@ def get_calendar(
                 status_label = "Belum Diatur"
                 status_code = "future"
                 primary_text = format_rupiah_short(int(cell.actual_today)) if cell.actual_today > 0 else "Rp0"
+                mobile_text = format_rupiah_mobile_cell(int(cell.actual_today)) if cell.actual_today > 0 else "-"
                 sub_text = "Target belum diatur"
                 roll_text = "Rp0"
                 roll_sign = "zero"
@@ -82,6 +84,7 @@ def get_calendar(
                 status_label, status_code = classify_calendar_day_status(cell)
                 if cell.is_elapsed:
                     primary_text = format_rupiah_short(int(cell.actual_today))
+                    mobile_text = format_rupiah_mobile_cell(int(cell.actual_today))
                     sub_text = f"Batas {format_rupiah_compact_sub(int(cell.effective_available_today))}"
                     roll_val = int(cell.closing_rollover)
                     roll_text = format_signed_compact(roll_val)
@@ -93,6 +96,7 @@ def get_calendar(
                     )
                 else:
                     primary_text = format_rupiah_short(int(cell.daily_base_budget))
+                    mobile_text = "-"
                     sub_text = "Budget dasar"
                     roll_text = "Belum jalan"
                     roll_sign = "zero"
@@ -109,6 +113,7 @@ def get_calendar(
                     "status_tooltip": STATUS_TOOLTIPS.get(status_code, ""),
                     "tooltip": tooltip,
                     "primary_text": primary_text,
+                    "mobile_text": mobile_text,
                     "sub_text": sub_text,
                     "roll_text": roll_text,
                     "roll_sign": roll_sign,

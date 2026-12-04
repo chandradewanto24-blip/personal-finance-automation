@@ -14,11 +14,18 @@ from models.domain import (
     AccountTransfer,
     ApplicationSetting,
     BalanceReconciliation,
+    BudgetAllocation,
+    BudgetFundingSource,
     BudgetPeriod,
     Category,
     IncomeEntry,
+    NetWorthSnapshot,
+    ReimbursementEntry,
     Transaction,
+    WealthAsset,
+    WealthLiability,
 )
+
 
 
 class BudgetPeriodRepository(ABC):
@@ -261,3 +268,147 @@ class ReconciliationRepository(ABC):
     @abstractmethod
     def list_all(self, *, account_id: int | None = None) -> list[BalanceReconciliation]:
         """Mengambil daftar riwayat rekonsiliasi saldo."""
+
+
+class BudgetPlannerRepository(ABC):
+    """Kontrak akses data untuk alokasi kategori dan sumber dana akun Visual Budget Planner."""
+
+    @abstractmethod
+    def list_allocations(self, year: int, month: int) -> list[BudgetAllocation]:
+        """Mengembalikan alokasi kategori untuk periode bulan tertentu."""
+
+    @abstractmethod
+    def list_all_allocations(self) -> list[BudgetAllocation]:
+        """Mengembalikan seluruh alokasi kategori lintas periode (untuk sinkronisasi)."""
+
+    @abstractmethod
+    def replace_allocations(
+        self,
+        year: int,
+        month: int,
+        allocations: list[BudgetAllocation],
+    ) -> list[BudgetAllocation]:
+        """Mengganti seluruh alokasi kategori untuk periode (year, month) secara atomik."""
+
+    @abstractmethod
+    def list_funding_sources(self, year: int, month: int) -> list[BudgetFundingSource]:
+        """Mengembalikan sumber dana akun untuk periode bulan tertentu."""
+
+    @abstractmethod
+    def list_all_funding_sources(self) -> list[BudgetFundingSource]:
+        """Mengembalikan seluruh sumber dana akun lintas periode (untuk sinkronisasi)."""
+
+    @abstractmethod
+    def replace_funding_sources(
+        self,
+        year: int,
+        month: int,
+        sources: list[BudgetFundingSource],
+    ) -> list[BudgetFundingSource]:
+        """Mengganti seluruh sumber dana akun untuk periode (year, month) secara atomik."""
+
+
+class ReimbursementRepository(ABC):
+    """Kontrak akses data untuk tabel `reimbursements` (talangan, reimburse, split bill)."""
+
+    @abstractmethod
+    def list_all(
+        self,
+        *,
+        status: str | None = None,
+        direction: str | None = None,
+        include_deleted: bool = False,
+    ) -> list[ReimbursementEntry]:
+        """Mengambil daftar talangan / split bill dengan filter opsional."""
+
+    @abstractmethod
+    def get_by_id(self, reimb_id: int, *, include_deleted: bool = False) -> ReimbursementEntry | None:
+        """Mengambil satu catatan talangan berdasarkan ID."""
+
+    @abstractmethod
+    def create(self, entry: ReimbursementEntry) -> ReimbursementEntry:
+        """Menyimpan catatan talangan baru."""
+
+    @abstractmethod
+    def update(self, entry: ReimbursementEntry) -> ReimbursementEntry:
+        """Memperbarui catatan talangan yang ada."""
+
+    @abstractmethod
+    def mark_settled(
+        self,
+        reimb_id: int,
+        *,
+        settlement_account_id: int,
+        settlement_date: date,
+        settled_at: datetime,
+    ) -> ReimbursementEntry:
+        """Menandai talangan sebagai Lunas beserta akun dan tanggal pelunasan."""
+
+    @abstractmethod
+    def mark_open(self, reimb_id: int) -> ReimbursementEntry:
+        """Mengembalikan status talangan menjadi Belum Lunas."""
+
+    @abstractmethod
+    def soft_delete(self, reimb_id: int) -> bool:
+        """Menghapus catatan talangan secara lembut (`deleted_at`)."""
+
+
+class WealthRepository(ABC):
+    """Kontrak akses data untuk Mode Kekayaan: Aset, Utang, dan Snapshot Net Worth."""
+
+    @abstractmethod
+    def list_assets(self, *, asset_group: str | None = None) -> list[WealthAsset]:
+        """Mengambil daftar aset investasi / aset tetap."""
+
+    @abstractmethod
+    def get_asset(self, asset_id: int) -> WealthAsset | None:
+        """Mengambil satu item aset berdasarkan ID."""
+
+    @abstractmethod
+    def create_asset(self, asset: WealthAsset) -> WealthAsset:
+        """Menambahkan item aset baru."""
+
+    @abstractmethod
+    def update_asset(self, asset: WealthAsset) -> WealthAsset:
+        """Memperbarui item aset yang ada."""
+
+    @abstractmethod
+    def delete_asset(self, asset_id: int) -> bool:
+        """Menghapus item aset berdasarkan ID."""
+
+    @abstractmethod
+    def list_liabilities(self, *, liability_group: str | None = None) -> list[WealthLiability]:
+        """Mengambil daftar utang jangka pendek / panjang."""
+
+    @abstractmethod
+    def get_liability(self, liability_id: int) -> WealthLiability | None:
+        """Mengambil satu item utang berdasarkan ID."""
+
+    @abstractmethod
+    def create_liability(self, liability: WealthLiability) -> WealthLiability:
+        """Menambahkan item utang baru."""
+
+    @abstractmethod
+    def update_liability(self, liability: WealthLiability) -> WealthLiability:
+        """Memperbarui item utang yang ada."""
+
+    @abstractmethod
+    def delete_liability(self, liability_id: int) -> bool:
+        """Menghapus item utang berdasarkan ID."""
+
+    @abstractmethod
+    def list_snapshots(self) -> list[NetWorthSnapshot]:
+        """Mengambil seluruh snapshot net worth bulanan terurut kronologis."""
+
+    @abstractmethod
+    def get_snapshot(self, year: int, month: int) -> NetWorthSnapshot | None:
+        """Mengambil snapshot net worth untuk bulan dan tahun tertentu."""
+
+    @abstractmethod
+    def upsert_snapshot(self, snapshot: NetWorthSnapshot) -> NetWorthSnapshot:
+        """Menyimpan atau memperbarui snapshot net worth bulanan."""
+
+    @abstractmethod
+    def delete_snapshot(self, year: int, month: int) -> bool:
+        """Menghapus snapshot net worth untuk bulan dan tahun tertentu."""
+

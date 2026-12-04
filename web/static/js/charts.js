@@ -265,7 +265,7 @@ export function renderWeeklyBarChart(container, weeklyRows, periodExists) {
 /**
  * 3. Grafik Pengeluaran per Kategori (Horizontal Bar yang super jelas angkanya)
  */
-const CAT_COLORS = ["#0B2A4A", "#0F766E", "#0284C7", "#D97706", "#16A34A", "#64748B", "#DC2626", "#0D9488"];
+export const CAT_COLORS = ["#0B2A4A", "#0F766E", "#0284C7", "#D97706", "#16A34A", "#64748B", "#DC2626", "#0D9488"];
 
 export function renderCategoryChart(container, categories) {
   if (!container) return;
@@ -301,4 +301,228 @@ export function renderCategoryChart(container, categories) {
     .join("");
 
   container.innerHTML = `<div style="display:flex;flex-direction:column;gap:11px;">${rowsHtml}</div>`;
+}
+
+/**
+ * 4. Grafik Donat Alokasi Budget Kategori (Live terhubung ke Slider)
+ */
+export function renderAllocationDonutChart(container, items, totalMonthly) {
+  if (!container) return;
+  const active = (items || []).filter((i) => Number(i.percentage) > 0);
+  const totalPct = active.reduce((acc, i) => acc + Number(i.percentage || 0), 0);
+  const unallocatedPct = Math.max(0, 100 - totalPct);
+
+  const R = 74;
+  const C = 2 * Math.PI * R;
+  let offset = 0;
+
+  const segments = active.map((item) => {
+    const pct = Math.max(0, Number(item.percentage || 0));
+    const frac = Math.min(1, pct / Math.max(100, totalPct));
+    const dash = frac * C;
+    const seg = `<circle cx="100" cy="100" r="${R}" fill="none" stroke="${item.color}" stroke-width="24" stroke-dasharray="${dash.toFixed(2)} ${(C - dash).toFixed(2)}" stroke-dashoffset="${(-offset).toFixed(2)}" transform="rotate(-90 100 100)" />`;
+    offset += dash;
+    return seg;
+  });
+
+  if (unallocatedPct > 0) {
+    const dash = (unallocatedPct / 100) * C;
+    segments.push(
+      `<circle cx="100" cy="100" r="${R}" fill="none" stroke="var(--border-subtle)" stroke-width="24" stroke-dasharray="${dash.toFixed(2)} ${(C - dash).toFixed(2)}" stroke-dashoffset="${(-offset).toFixed(2)}" transform="rotate(-90 100 100)" />`
+    );
+  }
+
+  const centerSub = totalPct > 100 ? `Lebih ${totalPct - 100}%` : `${totalPct}% teralokasi`;
+  const centerColor = totalPct > 100 ? "var(--tone-red-text)" : "var(--text-primary)";
+
+  const legendHtml = active.length
+    ? active
+        .map((item) => {
+          const rp = Math.floor((Math.max(0, totalMonthly) * Number(item.percentage)) / 100);
+          return `
+            <div class="donut-legend-row">
+              <span class="donut-legend-name">
+                <span class="slider-swatch" style="background:${item.color}"></span>
+                <span>${escapeHtml(item.category_name)}</span>
+              </span>
+              <span class="num" style="font-weight:700;white-space:nowrap;">
+                ${item.percentage}% <span class="text-muted" style="font-weight:500;">(${formatCompactAxis(rp)})</span>
+              </span>
+            </div>
+          `;
+        })
+        .join("")
+    : `<p class="text-muted" style="font-size:0.78rem;text-align:center;">Geser slider kategori atau pilih preset cepat untuk mulai membagi porsi budget.</p>`;
+
+  container.innerHTML = `
+    <div class="donut-card">
+      <div class="donut-svg-wrap">
+        <svg viewBox="0 0 200 200" class="chart-svg" role="img" aria-label="Grafik Donat Alokasi Budget">
+          <circle cx="100" cy="100" r="${R}" fill="none" stroke="var(--bg-surface-hover)" stroke-width="24" />
+          ${segments.join("")}
+          <text x="100" y="94" text-anchor="middle" fill="${centerColor}" font-size="16" font-weight="800">${escapeHtml(formatCompactAxis(totalMonthly))}</text>
+          <text x="100" y="114" text-anchor="middle" fill="var(--text-muted)" font-size="11" font-weight="600">${escapeHtml(centerSub)}</text>
+        </svg>
+      </div>
+      <div class="donut-legend">${legendHtml}</div>
+    </div>
+  `;
+}
+
+/**
+ * 5. Grafik Tren Pertumbuhan Net Worth Bulanan (SVG Area + Line + Crosshair Hover)
+ */
+export function renderNetWorthTrendChart(container, snapshots) {
+  if (!container) return;
+  if (!snapshots || snapshots.length === 0) {
+    container.innerHTML = emptyChartHtml(
+      "Belum ada riwayat snapshot Net Worth",
+      "Klik 'Simpan Snapshot Bulan Ini' untuk mulai merekam pertumbuhan kekayaan bersihmu tiap bulan."
+    );
+    return;
+  }
+
+  const W = 740;
+  const H = 250;
+  const pad = { top: 22, right: 24, bottom: 34, left: 62 };
+  const plotW = W - pad.left - pad.right;
+  const plotH = H - pad.top - pad.bottom;
+
+  const vals = snapshots.map((s) => Number(s.net_worth || 0));
+  const minRaw = Math.min(0, ...vals);
+  const maxRaw = Math.max(1_000_000, ...vals);
+  const span = Math.max(1_000_000, maxRaw - minRaw);
+  const niceMin = Math.floor(minRaw / 500_000) * 500_000;
+  const niceMax = Math.ceil((maxRaw + span * 0.08) / 500_000) * 500_000;
+  const range = Math.max(1, niceMax - niceMin);
+
+  const yScale = (val) => pad.top + plotH - ((val - niceMin) / range) * plotH;
+  const xScale = (idx) =>
+    snapshots.length === 1
+      ? pad.left + plotW / 2
+      : pad.left + (idx / (snapshots.length - 1)) * plotW;
+
+  const ticks = [0, 0.33, 0.66, 1];
+  const gridLines = ticks
+    .map((t) => {
+      const val = Math.round(niceMin + range * t);
+      const y = yScale(val);
+      return `
+        <line x1="${pad.left}" y1="${y}" x2="${W - pad.right}" y2="${y}" stroke="var(--chart-grid)" stroke-dasharray="${t === 0 ? "0" : "3 3"}" />
+        <text x="${pad.left - 8}" y="${y + 4}" text-anchor="end" fill="var(--chart-axis)" font-size="10.5">${escapeHtml(formatCompactAxis(val))}</text>
+      `;
+    })
+    .join("");
+
+  const pts = snapshots.map((s, idx) => `${xScale(idx).toFixed(1)},${yScale(s.net_worth).toFixed(1)}`);
+  const baseY = yScale(Math.max(niceMin, 0));
+  const areaPath =
+    snapshots.length >= 2
+      ? `M ${xScale(0).toFixed(1)},${baseY.toFixed(1)} L ${pts.join(" L ")} L ${xScale(snapshots.length - 1).toFixed(1)},${baseY.toFixed(1)} Z`
+      : "";
+
+  const dotsAndLabels = snapshots
+    .map((s, idx) => {
+      const cx = xScale(idx);
+      const cy = yScale(s.net_worth);
+      const shortLbl = `${String(s.month).padStart(2, "0")}/${String(s.year).slice(-2)}`;
+      return `
+        <circle cx="${cx}" cy="${cy}" r="4.5" fill="var(--brand-accent)" stroke="var(--bg-surface)" stroke-width="2" />
+        <text x="${cx}" y="${H - 10}" text-anchor="middle" fill="var(--chart-axis)" font-size="10.5">${shortLbl}</text>
+      `;
+    })
+    .join("");
+
+  container.innerHTML = `
+    <div class="chart-wrap">
+      <svg class="chart-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="Grafik Tren Pertumbuhan Net Worth Bulanan">
+        <defs>
+          <linearGradient id="nw-area-grad" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="var(--brand-accent)" stop-opacity="0.26" />
+            <stop offset="100%" stop-color="var(--brand-accent)" stop-opacity="0.02" />
+          </linearGradient>
+        </defs>
+        ${gridLines}
+        ${areaPath ? `<path d="${areaPath}" fill="url(#nw-area-grad)" />` : ""}
+        ${snapshots.length >= 2 ? `<polyline points="${pts.join(" ")}" fill="none" stroke="var(--brand-accent)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" />` : ""}
+        ${dotsAndLabels}
+        <line class="nw-crosshair" x1="0" y1="${pad.top}" x2="0" y2="${pad.top + plotH}" stroke="var(--chart-crosshair)" stroke-width="1" stroke-dasharray="3 3" visibility="hidden" />
+        <rect class="nw-hit-area" x="${pad.left}" y="${pad.top}" width="${plotW}" height="${plotH}" fill="transparent" />
+      </svg>
+      <div class="chart-tooltip" hidden></div>
+    </div>
+  `;
+
+  const wrap = container.querySelector(".chart-wrap");
+  const svg = container.querySelector("svg");
+  const crosshair = container.querySelector(".nw-crosshair");
+  const hit = container.querySelector(".nw-hit-area");
+  const tip = container.querySelector(".chart-tooltip");
+
+  const updatePointer = (clientX) => {
+    const rect = svg.getBoundingClientRect();
+    const relX = ((clientX - rect.left) / rect.width) * W;
+    let bestIdx = 0;
+    let bestDist = Infinity;
+    snapshots.forEach((_s, i) => {
+      const dist = Math.abs(xScale(i) - relX);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestIdx = i;
+      }
+    });
+    const s = snapshots[bestIdx];
+    const cx = xScale(bestIdx);
+    crosshair.setAttribute("x1", cx);
+    crosshair.setAttribute("x2", cx);
+    crosshair.setAttribute("visibility", "visible");
+
+    const pctLeft = Math.max(20, Math.min(80, (cx / W) * 100));
+    tip.style.left = `${pctLeft}%`;
+    tip.style.top = `${Math.max(48, (yScale(s.net_worth) / H) * rect.height)}px`;
+    tip.innerHTML = `
+      <div style="font-weight:800;margin-bottom:2px;">${escapeHtml(s.label)}</div>
+      <div>Net Worth: <b>${escapeHtml(s.net_worth_formatted)}</b></div>
+      <div>Aset: <b>${escapeHtml(s.total_assets_formatted)}</b> | Utang: <b>${escapeHtml(s.total_liabilities_formatted)}</b></div>
+      <div>Pertumbuhan: <b>${escapeHtml(s.mom_growth_formatted)}</b> (${escapeHtml(s.mom_delta_formatted)})</div>
+    `;
+    tip.hidden = false;
+  };
+
+  hit.addEventListener("mousemove", (ev) => updatePointer(ev.clientX));
+  hit.addEventListener("touchmove", (ev) => {
+    if (ev.touches[0]) updatePointer(ev.touches[0].clientX);
+  }, { passive: true });
+  wrap.addEventListener("mouseleave", () => {
+    crosshair.setAttribute("visibility", "hidden");
+    tip.hidden = true;
+  });
+}
+
+/**
+ * 6. Gauge Skor Financial Checkup (Semi-Circle SVG 0-100)
+ */
+export function renderCheckupScoreGauge(container, score, status, label) {
+  if (!container) return;
+  const clamped = Math.max(0, Math.min(100, Number(score) || 0));
+  const R = 78;
+  const semiC = Math.PI * R;
+  const filled = (clamped / 100) * semiC;
+  const color =
+    status === "healthy"
+      ? "var(--tone-green-bar)"
+      : status === "warning"
+        ? "var(--tone-yellow-bar)"
+        : "var(--tone-red-bar)";
+
+  container.innerHTML = `
+    <div style="display:flex;flex-direction:column;align-items:center;">
+      <svg viewBox="0 0 200 124" style="width:210px;max-width:100%;height:auto;" role="img" aria-label="Skor Financial Checkup ${clamped} dari 100">
+        <path d="M 22 104 A ${R} ${R} 0 0 1 178 104" fill="none" stroke="var(--bg-surface-hover)" stroke-width="18" stroke-linecap="round" />
+        <path d="M 22 104 A ${R} ${R} 0 0 1 178 104" fill="none" stroke="${color}" stroke-width="18" stroke-linecap="round" stroke-dasharray="${filled.toFixed(2)} ${semiC.toFixed(2)}" />
+        <text x="100" y="88" text-anchor="middle" fill="var(--text-primary)" font-size="32" font-weight="800">${clamped}</text>
+        <text x="100" y="108" text-anchor="middle" fill="var(--text-muted)" font-size="11.5" font-weight="700">${escapeHtml(label)} (dari 100)</text>
+      </svg>
+    </div>
+  `;
 }

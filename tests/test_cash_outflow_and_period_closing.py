@@ -360,4 +360,4 @@ def test_migration_002_idempotent_and_upgrades_legacy_v001_database(tmp_path: Pa
     conn = sqlite3.connect(str(db_file))
     versions = [r[0] for r in conn.execute("SELECT version FROM schema_migrations ORDER BY version;").fetchall()]
     conn.close()
-    assert versions == ["001", "002", "003"]
+    assert versions == ["001", "002", "003", "004"]

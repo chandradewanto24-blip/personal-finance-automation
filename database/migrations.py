@@ -260,10 +260,142 @@ def _apply_migration_003_phase2_ledger(conn) -> None:
     )
 
 
+def _apply_migration_004_planner_talangan_wealth(conn) -> None:
+    """Menambahkan kolom funding_mode dan tabel Visual Budget Planner, Talangan/Split Bill, serta Kekayaan & Net Worth."""
+    period_cols = {
+        str(row["name"])
+        for row in conn.execute("PRAGMA table_info(budget_periods);").fetchall()
+    }
+    if "funding_mode" not in period_cols:
+        conn.execute(
+            """
+            ALTER TABLE budget_periods
+            ADD COLUMN funding_mode TEXT NOT NULL DEFAULT 'manual'
+                CHECK (funding_mode IN ('manual', 'accounts'));
+            """
+        )
+
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS budget_allocations (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            year INTEGER NOT NULL CHECK (year >= 2000 AND year <= 2100),
+            month INTEGER NOT NULL CHECK (month >= 1 AND month <= 12),
+            category_id INTEGER NOT NULL REFERENCES categories(id) ON DELETE CASCADE,
+            percentage INTEGER NOT NULL DEFAULT 0 CHECK (percentage >= 0 AND percentage <= 100),
+            allocated_amount INTEGER NOT NULL DEFAULT 0 CHECK (allocated_amount >= 0),
+            updated_at TEXT NOT NULL,
+            UNIQUE (year, month, category_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS budget_funding_sources (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            year INTEGER NOT NULL CHECK (year >= 2000 AND year <= 2100),
+            month INTEGER NOT NULL CHECK (month >= 1 AND month <= 12),
+            account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+            percentage INTEGER NOT NULL DEFAULT 0 CHECK (percentage >= 0 AND percentage <= 100),
+            drawn_amount INTEGER NOT NULL DEFAULT 0 CHECK (drawn_amount >= 0),
+            updated_at TEXT NOT NULL,
+            UNIQUE (year, month, account_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS reimbursements (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            direction TEXT NOT NULL CHECK (direction IN ('receivable', 'payable')),
+            transaction_date TEXT NOT NULL CHECK (length(transaction_date) = 10),
+            counterparty TEXT NOT NULL,
+            description TEXT NOT NULL DEFAULT '',
+            category_id INTEGER NULL REFERENCES categories(id) ON DELETE SET NULL,
+            total_amount INTEGER NOT NULL CHECK (total_amount > 0),
+            personal_share INTEGER NOT NULL DEFAULT 0 CHECK (personal_share >= 0),
+            reimbursable_amount INTEGER NOT NULL CHECK (reimbursable_amount > 0),
+            split_count INTEGER NOT NULL DEFAULT 1 CHECK (split_count >= 1),
+            account_id INTEGER NULL REFERENCES accounts(id) ON DELETE SET NULL,
+            linked_transaction_id INTEGER NULL REFERENCES transactions(id) ON DELETE SET NULL,
+            status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'settled')),
+            settlement_account_id INTEGER NULL REFERENCES accounts(id) ON DELETE SET NULL,
+            settlement_date TEXT NULL,
+            settled_at TEXT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            deleted_at TEXT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS wealth_assets (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            asset_group TEXT NOT NULL CHECK (asset_group IN ('investment', 'fixed')),
+            category TEXT NOT NULL,
+            name TEXT NOT NULL,
+            current_value INTEGER NOT NULL DEFAULT 0 CHECK (current_value >= 0),
+            acquisition_value INTEGER NOT NULL DEFAULT 0 CHECK (acquisition_value >= 0),
+            updated_date TEXT NOT NULL CHECK (length(updated_date) = 10),
+            notes TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS wealth_liabilities (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            liability_group TEXT NOT NULL CHECK (liability_group IN ('short_term', 'long_term')),
+            category TEXT NOT NULL,
+            name TEXT NOT NULL,
+            remaining_amount INTEGER NOT NULL DEFAULT 0 CHECK (remaining_amount >= 0),
+            monthly_installment INTEGER NOT NULL DEFAULT 0 CHECK (monthly_installment >= 0),
+            due_date TEXT NULL,
+            notes TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS net_worth_snapshots (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            year INTEGER NOT NULL CHECK (year >= 2000 AND year <= 2100),
+            month INTEGER NOT NULL CHECK (month >= 1 AND month <= 12),
+            snapshot_date TEXT NOT NULL CHECK (length(snapshot_date) = 10),
+            cash_assets INTEGER NOT NULL DEFAULT 0,
+            investment_assets INTEGER NOT NULL DEFAULT 0,
+            fixed_assets INTEGER NOT NULL DEFAULT 0,
+            total_assets INTEGER NOT NULL DEFAULT 0,
+            short_term_liabilities INTEGER NOT NULL DEFAULT 0,
+            long_term_liabilities INTEGER NOT NULL DEFAULT 0,
+            total_liabilities INTEGER NOT NULL DEFAULT 0,
+            net_worth INTEGER NOT NULL DEFAULT 0,
+            notes TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            UNIQUE (year, month)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_budget_alloc_ym
+            ON budget_allocations (year, month);
+
+        CREATE INDEX IF NOT EXISTS idx_budget_funding_ym
+            ON budget_funding_sources (year, month);
+
+        CREATE INDEX IF NOT EXISTS idx_reimbursements_status
+            ON reimbursements (deleted_at, status, direction);
+
+        CREATE INDEX IF NOT EXISTS idx_reimbursements_accounts
+            ON reimbursements (account_id, settlement_account_id);
+
+        CREATE INDEX IF NOT EXISTS idx_wealth_assets_group
+            ON wealth_assets (asset_group);
+
+        CREATE INDEX IF NOT EXISTS idx_wealth_liabilities_group
+            ON wealth_liabilities (liability_group);
+
+        CREATE INDEX IF NOT EXISTS idx_nw_snapshots_ym
+            ON net_worth_snapshots (year, month);
+        """
+    )
+
+
 PYTHON_MIGRATIONS: tuple[tuple[str, str, object], ...] = (
     ("002", "add_period_closing_fields", _apply_migration_002_period_closing),
     ("003", "add_phase2_ledger_and_automation", _apply_migration_003_phase2_ledger),
+    ("004", "add_planner_talangan_and_wealth_tables", _apply_migration_004_planner_talangan_wealth),
 )
+
 
 
 def _utc_now_iso() -> str:

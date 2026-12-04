@@ -1,0 +1,176 @@
+"""Router REST API untuk Visual Budget Planner (Sumber Akun + Alokasi Kategori + Preset)."""
+
+from __future__ import annotations
+
+from datetime import date
+from typing import Any
+
+from fastapi import APIRouter, Depends, Query
+
+from config.settings import ACCOUNT_TYPE_LABELS
+from services.budget_service import BudgetControlService, _KEEP_EXISTING
+from utils.formatting import format_month_year, format_rupiah, format_signed_rupiah
+from web.deps import (
+    get_service,
+    parse_rupiah_input,
+    resolve_period_and_date,
+    sanitize_payload,
+    serialize_period,
+    serialize_projection,
+    trigger_sheets_sync_after_write,
+)
+from web.schemas import BudgetPlannerSaveRequest
+
+router = APIRouter(prefix="/api/budget-planner", tags=["budget-planner"])
+
+
+def _serialize_planner_payload(
+    service: BudgetControlService,
+    state: dict[str, Any],
+    ref_date: date,
+) -> dict[str, Any]:
+    period = state["period"]
+    period_exists = bool(state["period_exists"])
+    year = int(state["year"])
+    month = int(state["month"])
+
+    funding_sources = []
+    for src in state["funding_sources"]:
+        funding_sources.append(
+            {
+                **src,
+                "account_type_label": ACCOUNT_TYPE_LABELS.get(src["account_type"], src["account_type"]),
+                "current_balance_formatted": format_rupiah(int(src["current_balance"])),
+                "drawn_amount_formatted": format_rupiah(int(src["drawn_amount"])),
+                "remaining_safe_balance_formatted": format_rupiah(int(src["remaining_safe_balance"])),
+            }
+        )
+
+    category_allocations = []
+    for row in state["category_allocations"]:
+        alloc_amt = int(row["allocated_amount"])
+        spent_amt = int(row["spent_amount"])
+        rem_amt = int(row["remaining_amount"])
+        used_pct = round((spent_amt / alloc_amt) * 100.0, 1) if alloc_amt > 0 else 0.0
+        category_allocations.append(
+            {
+                **row,
+                "allocated_amount_formatted": format_rupiah(alloc_amt),
+                "daily_amount_formatted": format_rupiah(int(row["daily_amount"])),
+                "spent_amount_formatted": format_rupiah(spent_amt),
+                "remaining_amount_formatted": format_signed_rupiah(rem_amt),
+                "used_pct": used_pct,
+                "is_over": alloc_amt > 0 and spent_amt > alloc_amt,
+            }
+        )
+
+    projection = service.get_projection_insights(year, month, as_of_date=ref_date)
+
+    return sanitize_payload(
+        {
+            "year": year,
+            "month": month,
+            "month_label": format_month_year(year, month),
+            "days_in_month": int(state["days_in_month"]),
+            "period_exists": period_exists,
+            "funding_mode": state["funding_mode"],
+            "period": serialize_period(period, exists=period_exists),
+            "funding_sources": funding_sources,
+            "total_from_accounts": sum(int(s["drawn_amount"]) for s in funding_sources),
+            "total_from_accounts_formatted": format_rupiah(
+                sum(int(s["drawn_amount"]) for s in funding_sources)
+            ),
+            "category_allocations": category_allocations,
+            "total_allocated_pct": int(state["total_allocated_pct"]),
+            "presets": state["presets"],
+            "projection": serialize_projection(projection, period_exists=period_exists),
+        }
+    )
+
+
+@router.get("")
+def get_budget_planner(
+    year: int | None = Query(default=None),
+    month: int | None = Query(default=None),
+    as_of_date: str | None = Query(default=None),
+    service: BudgetControlService = Depends(get_service),
+) -> dict:
+    y, m, ref_date = resolve_period_and_date(service, year=year, month=month, as_of_date=as_of_date)
+    state = service.get_budget_planner_state(y, m, as_of_date=ref_date)
+    return _serialize_planner_payload(service, state, ref_date)
+
+
+@router.put("/{year}/{month}")
+def save_budget_planner(
+    year: int,
+    month: int,
+    body: BudgetPlannerSaveRequest,
+    service: BudgetControlService = Depends(get_service),
+) -> dict:
+    monthly_val = (
+        parse_rupiah_input(body.monthly_budget, "Target budget bulanan", allow_zero=False)
+        if body.monthly_budget is not None and str(body.monthly_budget).strip() != ""
+        else None
+    )
+    daily_val = (
+        parse_rupiah_input(body.default_daily_budget, "Budget harian dasar", allow_zero=True)
+        if body.default_daily_budget is not None and str(body.default_daily_budget).strip() != ""
+        else None
+    )
+    if daily_val == 0:
+        daily_val = None
+
+    max_reward_val = (
+        parse_rupiah_input(body.maximum_reward, "Batas maksimum reward", allow_zero=True)
+        if body.maximum_reward is not None and str(body.maximum_reward).strip() != ""
+        else None
+    )
+    prot_buf_val = (
+        parse_rupiah_input(body.protected_savings_buffer, "Dana tabungan dilindungi", allow_zero=True)
+        if body.protected_savings_buffer is not None and str(body.protected_savings_buffer).strip() != ""
+        else None
+    )
+    if body.update_rollover_cap:
+        raw_cap = (
+            parse_rupiah_input(body.max_daily_rollover_cap, "Batas atas rollover harian", allow_zero=True)
+            if body.max_daily_rollover_cap is not None and str(body.max_daily_rollover_cap).strip() != ""
+            else 0
+        )
+        rollover_cap_arg: Any = raw_cap if raw_cap > 0 else None
+    else:
+        rollover_cap_arg = _KEEP_EXISTING
+
+    sources_payload = (
+        [{"account_id": s.account_id, "percentage": s.percentage} for s in body.funding_sources]
+        if body.funding_sources is not None
+        else None
+    )
+    allocs_payload = (
+        [{"category_id": a.category_id, "percentage": a.percentage} for a in body.category_allocations]
+        if body.category_allocations is not None
+        else None
+    )
+
+    state = service.save_budget_planner(
+        year=year,
+        month=month,
+        funding_mode=body.funding_mode,
+        monthly_budget=monthly_val,
+        default_daily_budget=daily_val,
+        funding_sources=sources_payload,
+        category_allocations=allocs_payload,
+        savings_percentage=body.savings_percentage,
+        reward_percentage=body.reward_percentage,
+        next_month_buffer_percentage=body.next_month_buffer_percentage,
+        maximum_reward=max_reward_val,
+        rollover_release_percentage=body.rollover_release_percentage,
+        max_daily_rollover_cap=rollover_cap_arg,
+        protected_savings_buffer=prot_buf_val,
+    )
+    trigger_sheets_sync_after_write(service, reason="save_budget_planner")
+    payload = _serialize_planner_payload(service, state, date.today())
+    payload["message"] = (
+        f"Rencana budget {format_month_year(year, month)} berhasil disimpan "
+        f"({payload['period']['monthly_budget_formatted']}/bulan)."
+    )
+    return sanitize_payload(payload)

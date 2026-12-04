@@ -44,9 +44,11 @@ export async function renderCalendarView(container, app) {
               ${cell.day}
               ${cell.has_reward ? '<span class="cal-star" title="Ada pengeluaran Reward">★</span>' : ""}
             </span>
+            <span class="cal-status-dot" aria-hidden="true"></span>
             <span class="cal-status-tag">${escapeHtml(cell.status_label)}</span>
           </div>
-          <div class="cal-primary">${escapeHtml(cell.primary_text)}</div>
+          <div class="cal-primary cal-primary-desktop">${escapeHtml(cell.primary_text)}</div>
+          <div class="cal-primary-mobile num">${escapeHtml(cell.mobile_text || cell.primary_text)}</div>
           <div class="cal-sub">${escapeHtml(cell.sub_text)}</div>
           <div class="cal-roll ${escapeHtml(cell.roll_sign)}">${escapeHtml(cell.roll_text)}</div>
         </button>
@@ -58,7 +60,7 @@ export async function renderCalendarView(container, app) {
     <div class="page-header">
       <div>
         <h1>Kalender Budget ${escapeHtml(data.month_label)}</h1>
-        <p class="page-header-sub">Klik langsung tanggal mana saja untuk melihat rincian transaksi dan catat pengeluaran cepat.</p>
+        <p class="page-header-sub">Ketuk tanggal mana saja untuk melihat detail lengkap, rollover, dan catatan transaksinya.</p>
       </div>
       <span class="${badgeClass(!data.period_exists ? "yellow" : stats.over_days === 0 ? "green" : "yellow")}">
         ${escapeHtml(adherenceText)}
@@ -68,18 +70,18 @@ export async function renderCalendarView(container, app) {
     ${
       !data.period_exists
         ? `<div class="callout callout-warn" style="margin-bottom:14px;">
-            Target budget <b>${escapeHtml(data.month_label)}</b> belum diatur (Rp0). Kamu tetap bisa klik tanggal untuk mencatat pengeluaran, atau atur target dulu di <b>Pengaturan</b>.
+            Target budget <b>${escapeHtml(data.month_label)}</b> belum diatur (Rp0). Kamu tetap bisa ketuk tanggal untuk mencatat pengeluaran, atau atur target dulu di <b>Budget Planner</b>.
           </div>`
         : ""
     }
 
     <section class="card">
       <div class="cal-stats-bar">
-        <span class="badge badge-green">Hari Hemat: ${stats.hemat_days}</span>
-        <span class="badge badge-teal">Tanpa Belanja: ${stats.no_spend_days}</span>
+        <span class="badge badge-green">Hemat: ${stats.hemat_days}</span>
+        <span class="badge badge-teal">Rp0: ${stats.no_spend_days}</span>
         <span class="badge badge-yellow">Mepet: ${stats.mepet_days}</span>
-        <span class="badge badge-red">Lewat Batas: ${stats.over_days}</span>
-        ${stats.reward_days > 0 ? `<span class="badge badge-amber">★ Hari Reward: ${stats.reward_days}</span>` : ""}
+        <span class="badge badge-red">Lewat: ${stats.over_days}</span>
+        ${stats.reward_days > 0 ? `<span class="badge badge-amber">★ Reward: ${stats.reward_days}</span>` : ""}
       </div>
 
       <div class="cal-grid-wrap">
@@ -89,7 +91,7 @@ export async function renderCalendarView(container, app) {
         </div>
       </div>
 
-      <div class="chart-legend" style="margin-top:14px;padding-top:10px;border-top:1px solid var(--border-subtle);">
+      <div class="chart-legend cal-legend-desktop" style="margin-top:14px;padding-top:10px;border-top:1px solid var(--border-subtle);">
         <span><strong>Angka utama</strong> = Terpakai</span>
         <span><strong>Batas</strong> = Jatah hari itu</span>
         <span><strong class="text-pos">+</strong> / <strong class="text-neg">-</strong> = Sisa ke besok</span>
@@ -200,14 +202,14 @@ async function openCalendarDayDrawer(dateStr, calContainer, app) {
                 <div class="metric-sub">Dari budget harian</div>
               </div>
               <div class="metric-card" style="padding:10px 12px;">
-                <div class="metric-label">Pengeluaran Reward</div>
-                <div class="num text-amber" style="font-weight:800;font-size:0.96rem;">${escapeHtml(ds.reward_formatted)}</div>
-                <div class="metric-sub">Di luar jatah harian</div>
+                <div class="metric-label">Rollover Kemarin</div>
+                <div class="num ${ds.usable_opening_rollover < 0 ? "text-neg" : ds.usable_opening_rollover > 0 ? "text-pos" : ""}" style="font-weight:800;font-size:0.96rem;">${escapeHtml(ds.usable_opening_formatted)}</div>
+                <div class="metric-sub">Sisa hari sebelumnya</div>
               </div>
               <div class="metric-card" style="padding:10px 12px;">
                 <div class="metric-label">Sisa ke Besok</div>
                 <div class="num ${ds.closing_rollover < 0 ? "text-neg" : ds.closing_rollover > 0 ? "text-pos" : ""}" style="font-weight:800;font-size:0.96rem;">${escapeHtml(ds.closing_rollover_formatted)}</div>
-                <div class="metric-sub">Dibawa ke hari berikut</div>
+                <div class="metric-sub">Reward: ${escapeHtml(ds.reward_formatted)}</div>
               </div>
             </div>`
           : `<div class="grid-2-fixed" style="margin-bottom:16px;">

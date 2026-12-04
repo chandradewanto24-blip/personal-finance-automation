@@ -1,6 +1,7 @@
 /* Menu 5: Pengaturan (Target Budget, Kategori, Bawaan, Reset ke 0, Data Contoh, Ekspor Excel 6 Sheet) */
 
 import { api } from "../api.js";
+import { renderBudgetPlanner } from "../components/budgetPlanner.js";
 import { openBudgetPeriodEditor, openCategoryEditor } from "../components/editors.js";
 import { confirmDialog, escapeHtml, showToast } from "../utils.js";
 
@@ -20,6 +21,7 @@ export async function renderSettingsView(container, app) {
   const ap = data.active_period;
   const def = data.defaults;
   const storage = data.storage;
+  const pinEnabled = Boolean(data.pin_enabled);
   const sync = data.sync_status || {
     configured: false,
     connected: false,
@@ -27,7 +29,16 @@ export async function renderSettingsView(container, app) {
     badge_label: "SQLite Lokal",
     description: storage.description,
     apps_script_code: "",
-    tabs: ["Ringkasan", "Kalender_Harian", "Transaksi", "Dompet_Akun", "Pengaturan"],
+    tabs: [
+      "Ringkasan",
+      "Kalender_Harian",
+      "Transaksi",
+      "Dompet_Akun",
+      "Pengaturan",
+      "Alokasi_Budget",
+      "Talangan_Split",
+      "Kekayaan_NetWorth",
+    ],
   };
 
   const syncBadgeClass = sync.configured
@@ -42,13 +53,16 @@ export async function renderSettingsView(container, app) {
     <div class="page-header">
       <div>
         <h1>Pengaturan & Data</h1>
-        <p class="page-header-sub">Atur target budget, kelola kategori, sinkronisasi Google Sheets 2 arah, ekspor Excel, atau reset ke 0.</p>
+        <p class="page-header-sub">Atur Visual Budget Planner, keamanan PIN, kategori, sinkronisasi Google Sheets 8 tab, ekspor Excel, dan data trial.</p>
       </div>
       <span class="badge ${syncBadgeClass}" id="settings-storage-badge">${escapeHtml(sync.badge_label)}</span>
     </div>
 
+    <!-- 0. Visual Budget Planner Langsung dari Pengaturan -->
+    <section id="settings-planner-slot"></section>
+
     <!-- 1. Ekspor Excel + Data Trial & Penyimpanan (Google Sheets / SQLite Lokal) -->
-    <section class="grid-2">
+    <section class="section-block grid-2">
       <div class="card">
         <div class="card-title-row">
           <div>
@@ -72,6 +86,27 @@ export async function renderSettingsView(container, app) {
             </button>
           </div>
         </div>
+
+        <div style="margin-top:16px;padding-top:14px;border-top:1px solid var(--border-subtle);">
+          <div class="card-title-row" style="margin-bottom:6px;">
+            <h3>Keamanan Kunci PIN Opsional</h3>
+            <span class="badge ${pinEnabled ? "badge-green" : "badge-neutral"}">${pinEnabled ? "PIN Aktif" : "Nonaktif"}</span>
+          </div>
+          <p class="text-muted" style="font-size:0.78rem;line-height:1.45;">
+            ${
+              pinEnabled
+                ? "Kunci PIN sedang aktif lewat variabel lingkungan APP_PIN. Kamu bisa mengunci layar kapan saja dengan tombol di bawah."
+                : "Untuk mengaktifkan layar kunci PIN otomatis, cukup tambahkan variabel lingkungan APP_PIN (misal 4 sampai 6 digit) di Render atau file env lokal."
+            }
+          </p>
+          ${
+            pinEnabled
+              ? `<div style="margin-top:10px;">
+                  <button type="button" class="btn btn-subtle btn-sm" id="btn-settings-lock-now">🔒 Kunci Aplikasi Sekarang</button>
+                </div>`
+              : ""
+          }
+        </div>
       </div>
 
       <div class="card" id="card-storage-sync">
@@ -93,7 +128,7 @@ export async function renderSettingsView(container, app) {
               sync.last_sync_at
                 ? `Sinkron terakhir: <strong>${escapeHtml(sync.last_sync_at)}</strong> (${escapeHtml(sync.last_sync_message || "")})`
                 : sync.configured
-                  ? "Siap sinkron 2 arah (5 tab: Ringkasan, Kalender_Harian, Transaksi, Dompet_Akun, Pengaturan)."
+                  ? "Siap sinkron 2 arah (8 tab otomatis termasuk Alokasi_Budget, Talangan_Split, dan Kekayaan_NetWorth)."
                   : "Mode fallback aktif: aplikasi berjalan lancar di SQLite lokal tanpa butuh Google Sheets."
             }
           </span>
@@ -124,7 +159,7 @@ export async function renderSettingsView(container, app) {
         <div>
           <h2>Sinkron Otomatis dari Google Sheets ke Web (Apps Script)</h2>
           <p class="text-muted" style="font-size:0.8rem;margin-top:2px;">
-            Pasang script ini di Google Sheets supaya setiap kamu edit manual tab <b>Transaksi</b>, <b>Dompet_Akun</b>, atau <b>Pengaturan</b>, web langsung ikut ter-update real-time.
+            Pasang script ini di Google Sheets supaya setiap edit manual di tab <b>Transaksi</b>, <b>Dompet_Akun</b>, <b>Pengaturan</b>, <b>Alokasi_Budget</b>, <b>Talangan_Split</b>, atau <b>Kekayaan_NetWorth</b> langsung ikut ter-update real-time.
           </p>
         </div>
         <button type="button" class="btn btn-subtle btn-sm" id="btn-copy-apps-script">
@@ -147,7 +182,7 @@ export async function renderSettingsView(container, app) {
       <div class="card">
         <div class="card-title-row">
           <div>
-            <h2>Target Budget ${escapeHtml(ap.label)}</h2>
+            <h2>Form Cepat Target ${escapeHtml(ap.label)}</h2>
             <p class="text-muted" style="font-size:0.78rem;margin-top:2px;">
               ${data.period_exists ? "Sudah tersimpan. Kamu bisa ubah nilainya kapan saja selama bulan masih terbuka." : "Belum diatur. Simpan target di bawah untuk mengaktifkan jatah harian."}
             </p>
@@ -311,6 +346,12 @@ export async function renderSettingsView(container, app) {
       </details>
     </section>
   `;
+
+  // Mount Visual Budget Planner di Pengaturan
+  await renderBudgetPlanner(container.querySelector("#settings-planner-slot"), app, { idPrefix: "set-bp" });
+
+  // Kunci PIN Sekarang
+  container.querySelector("#btn-settings-lock-now")?.addEventListener("click", () => app.handleLockNow());
 
   // Ekspor Excel
   container.querySelector("#btn-export-excel")?.addEventListener("click", () => {

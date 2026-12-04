@@ -157,6 +157,33 @@ def format_rupiah_compact_sub(amount: int) -> str:
     return f"{sign}{whole_jt},{frac}jt"
 
 
+def format_rupiah_mobile_cell(amount: int) -> str:
+    """Format nominal super ringkas (maks ~5 karakter) khusus sel kalender HP (< 640px).
+
+    Contoh: 0 -> `0`, 35_000 -> `35rb`, 265_000 -> `265rb`, 1_250_000 -> `1,2jt`.
+    """
+    sign = "-" if amount < 0 else ""
+    abs_val = abs(int(amount))
+    if abs_val == 0:
+        return "0"
+    if abs_val < 1_000:
+        return f"{sign}{abs_val}"
+    if abs_val < 1_000_000:
+        whole_rb = abs_val // 1_000
+        rem_100 = (abs_val % 1_000) // 100
+        if whole_rb < 10 and rem_100 > 0:
+            return f"{sign}{whole_rb},{rem_100}rb"
+        rounded_rb = (abs_val + 500) // 1_000
+        if rounded_rb >= 1_000:
+            return f"{sign}1jt"
+        return f"{sign}{rounded_rb}rb"
+    whole_jt = abs_val // 1_000_000
+    rem_100k = (abs_val % 1_000_000) // 100_000
+    if whole_jt < 10 and rem_100k > 0:
+        return f"{sign}{whole_jt},{rem_100k}jt"
+    return f"{sign}{whole_jt}jt"
+
+
 def format_signed_compact(amount: int) -> str:
     """Format sisa bawaan bertanda secara ringkas: `+Rp12.000`, `-Rp5.000`, atau `Rp0`."""
     if amount > 0:

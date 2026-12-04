@@ -11,8 +11,20 @@ from fastapi.staticfiles import StaticFiles
 
 from config.settings import APP_NAME, APP_VERSION, get_database_backend
 from models.validators import ValidationError
+from web.auth import PinLockMiddleware
+from web.auth import router as auth_router
 from web.deps import ensure_web_database_ready, sanitize_copy
-from web.routers import calendar, dashboard, settings, sync, transactions, wallets
+from web.routers import (
+    calendar,
+    dashboard,
+    planner,
+    reimbursements,
+    settings,
+    sync,
+    transactions,
+    wallets,
+    wealth,
+)
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -33,6 +45,7 @@ def create_app() -> FastAPI:
         version=APP_VERSION,
         lifespan=lifespan,
     )
+    application.add_middleware(PinLockMiddleware)
 
     @application.exception_handler(ValidationError)
     async def validation_error_handler(_request: Request, exc: ValidationError) -> JSONResponse:
@@ -50,12 +63,16 @@ def create_app() -> FastAPI:
     async def value_error_handler(_request: Request, exc: ValueError) -> JSONResponse:
         return JSONResponse(status_code=422, content={"detail": sanitize_copy(str(exc))})
 
+    application.include_router(auth_router)
     application.include_router(dashboard.router)
     application.include_router(calendar.router)
     application.include_router(transactions.router)
     application.include_router(wallets.router)
     application.include_router(settings.router)
     application.include_router(sync.router)
+    application.include_router(planner.router)
+    application.include_router(reimbursements.router)
+    application.include_router(wealth.router)
 
     @application.get("/healthz", tags=["system"])
     def healthcheck() -> dict[str, str]:

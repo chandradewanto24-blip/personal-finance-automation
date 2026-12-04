@@ -2,6 +2,7 @@
 
 import { api } from "../api.js";
 import { renderCategoryChart, renderDailyTrendChart, renderWeeklyBarChart } from "../charts.js";
+import { renderBudgetPlanner } from "../components/budgetPlanner.js";
 import { openAccountEditor, openBudgetPeriodEditor } from "../components/editors.js";
 import { renderQuickInputWidget } from "../components/quickInput.js";
 import { badgeClass, confirmDialog, escapeHtml, showToast } from "../utils.js";
@@ -16,9 +17,7 @@ export async function renderDashboardView(container, app) {
 
   const activeTab = state.dashboardTab || "summary";
   const period = data.period;
-  const hero = data.hero;
   const ms = data.monthly_summary;
-  const ledger = data.ledger_summary;
 
   container.innerHTML = `
     <div class="page-header">
@@ -32,6 +31,9 @@ export async function renderDashboardView(container, app) {
       <div class="tabs-bar" role="tablist" aria-label="Submenu Dashboard">
         <button type="button" class="tab-btn ${activeTab === "summary" ? "is-active" : ""}" data-tab="summary" id="tab-dashboard-summary">
           Ringkasan & Grafik
+        </button>
+        <button type="button" class="tab-btn ${activeTab === "planner" ? "is-active" : ""}" data-tab="planner" id="tab-dashboard-planner">
+          Budget Planner
         </button>
         <button type="button" class="tab-btn ${activeTab === "analytics" ? "is-active" : ""}" data-tab="analytics" id="tab-dashboard-analytics">
           Analitik & Reward
@@ -50,7 +52,9 @@ export async function renderDashboardView(container, app) {
   });
 
   const tabBody = container.querySelector("#dashboard-tab-body");
-  if (activeTab === "analytics") {
+  if (activeTab === "planner") {
+    await renderBudgetPlanner(tabBody, app, { idPrefix: "dash-bp" });
+  } else if (activeTab === "analytics") {
     renderAnalyticsTab(tabBody, data, app);
   } else {
     renderSummaryTab(tabBody, data, app);
@@ -64,6 +68,8 @@ function renderSummaryTab(tabBody, data, app) {
   const ms = data.monthly_summary;
   const ledger = data.ledger_summary;
   const ob = data.onboarding;
+  const proj = data.projection;
+  const catAllocs = data.category_allocations || [];
 
   const heroPillClass =
     hero.status_tone === "green"
@@ -81,7 +87,7 @@ function renderSummaryTab(tabBody, data, app) {
           <div>
             <h2>Mulai Catatan Keuangan dari 0</h2>
             <p class="text-secondary" style="font-size:0.84rem;margin-top:2px;">
-              Semua angka masih bersih Rp0. Siapkan 3 langkah singkat di bawah, atau coba isi data contoh dulu.
+              Semua angka masih bersih Rp0. Siapkan 3 langkah singkat di bawah, atau coba isi data contoh lewat menu Pengaturan.
             </p>
           </div>
           ${
@@ -96,9 +102,9 @@ function renderSummaryTab(tabBody, data, app) {
               <span class="step-num">${ob.has_period ? "✓" : "1"}</span>
               <strong>Atur Target Budget</strong>
             </div>
-            <p class="text-muted" style="font-size:0.78rem;">Tentukan batas belanja bulanan dan budget dasar harian.</p>
+            <p class="text-muted" style="font-size:0.78rem;">Atur target manual atau tarik persentase dari saldo akun di Budget Planner.</p>
             <div>
-              <button type="button" class="btn btn-primary btn-xs" id="btn-onboard-period">Atur Target ${escapeHtml(ms.month_label)}</button>
+              <button type="button" class="btn btn-primary btn-xs" id="btn-onboard-period">Buka Budget Planner</button>
             </div>
           </div>
           <div class="onboarding-step ${ob.has_accounts ? "is-done" : ""}">
@@ -129,6 +135,86 @@ function renderSummaryTab(tabBody, data, app) {
   const utilPct = Math.min(100, Math.max(0, ms.budget_utilization_pct || 0));
   const utilBarClass = utilPct >= 100 ? "is-danger" : utilPct >= 85 ? "is-warn" : "";
 
+  const burnPct = Math.min(100, Math.max(0, Number(proj?.burn_rate_pct_of_daily_budget || 0)));
+  const burnBarClass =
+    (proj?.burn_rate_pct_of_daily_budget || 0) > 105
+      ? "is-danger"
+      : (proj?.burn_rate_pct_of_daily_budget || 0) > 85
+        ? "is-warn"
+        : "";
+
+  const projectionHtml = proj
+    ? `
+      <section class="section-block projection-card" id="dashboard-projection-card">
+        <div class="card-title-row" style="margin-bottom:6px;">
+          <div>
+            <h2>Proyeksi Otomatis ${escapeHtml(ms.month_label)}</h2>
+            <p class="text-secondary" style="font-size:0.82rem;margin-top:2px;">${escapeHtml(proj.headline)}</p>
+          </div>
+          <span class="${badgeClass(proj.status_tone)}">
+            ${proj.estimated_depletion_label ? `Habis ${escapeHtml(proj.estimated_depletion_label)}` : proj.projected_end_balance >= 0 ? "Estimasi Surplus" : "Perlu Rem"}
+          </span>
+        </div>
+
+        <div class="projection-grid">
+          <div class="projection-stat">
+            <div class="metric-label">Jatah Aman Adaptif (${proj.days_remaining_including_today} hari sisa)</div>
+            <div class="projection-stat-val num">${escapeHtml(proj.adaptive_daily_limit_formatted)}<span style="font-size:0.74rem;font-weight:600;color:var(--text-muted);">/hari</span></div>
+            <div class="metric-sub">Batas nyaman agar budget cukup sampai akhir bulan</div>
+          </div>
+          <div class="projection-stat">
+            <div class="metric-label">Kecepatan Belanja (Burn Rate)</div>
+            <div class="projection-stat-val num">${escapeHtml(proj.burn_rate_daily_formatted)}</div>
+            <div class="progress-track"><div class="progress-fill ${burnBarClass}" style="width:${burnPct}%"></div></div>
+            <div class="metric-sub">${proj.burn_rate_pct_of_daily_budget}% dari budget dasar harian</div>
+          </div>
+          <div class="projection-stat">
+            <div class="metric-label">Estimasi Akhir Bulan</div>
+            <div class="projection-stat-val num ${proj.projected_end_balance < 0 ? "text-neg" : "text-pos"}">
+              ${proj.estimated_depletion_label ? `Habis ${escapeHtml(proj.estimated_depletion_label)}` : escapeHtml(proj.projected_end_balance_formatted)}
+            </div>
+            <div class="metric-sub">${escapeHtml(proj.detail_text)}</div>
+          </div>
+        </div>
+      </section>
+    `
+    : "";
+
+  const allocProgressHtml = catAllocs.length
+    ? `
+      <section class="section-block card" id="dashboard-allocations-card">
+        <div class="card-title-row">
+          <div>
+            <h3>Realisasi vs Rencana Alokasi Kategori</h3>
+            <p class="text-muted" style="font-size:0.76rem;margin-top:2px;">Pantau porsi kategori yang sudah kamu atur di Budget Planner.</p>
+          </div>
+          <button type="button" class="btn btn-ghost btn-xs" id="btn-edit-allocations">Sesuaikan Slider →</button>
+        </div>
+        <div class="grid-2" style="gap:12px;">
+          ${catAllocs
+            .map((a) => {
+              const barW = Math.min(100, Math.max(0, Number(a.used_pct || 0)));
+              const barCls = a.is_over ? "is-danger" : barW >= 85 ? "is-warn" : "";
+              return `
+                <div class="slider-item">
+                  <div class="slider-item-head">
+                    <span class="slider-item-title">${escapeHtml(a.category_name)} <span class="text-muted" style="font-weight:500;">(${a.percentage}%)</span></span>
+                    <span class="num ${a.is_over ? "text-neg" : ""}" style="font-weight:800;font-size:0.82rem;">${escapeHtml(a.spent_formatted)} / ${escapeHtml(a.allocated_formatted)}</span>
+                  </div>
+                  <div class="progress-track"><div class="progress-fill ${barCls}" style="width:${barW}%"></div></div>
+                  <div class="slider-item-meta">
+                    <span>Jatah harian: <strong class="num">${escapeHtml(a.daily_formatted)}/hari</strong></span>
+                    <span class="num ${a.remaining_amount < 0 ? "text-neg" : "text-pos"}">Sisa ${escapeHtml(a.remaining_formatted)}</span>
+                  </div>
+                </div>
+              `;
+            })
+            .join("")}
+        </div>
+      </section>
+    `
+    : "";
+
   const accountsStripHtml =
     ledger.accounts && ledger.accounts.length
       ? `
@@ -139,7 +225,7 @@ function renderSummaryTab(tabBody, data, app) {
               (acc) => `
               <div class="wallet-card type-${escapeHtml(acc.account_type)}" style="padding:13px 14px;gap:6px;">
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
-                  <span style="font-weight:700;font-size:0.86rem;">${escapeHtml(acc.name)}</span>
+                  <span style="font-weight:700;font-size:0.86rem;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(acc.name)}</span>
                   <span class="badge badge-neutral">${escapeHtml(acc.account_type_label)}</span>
                 </div>
                 <div class="wallet-balance" style="font-size:1.12rem;">${escapeHtml(acc.current_balance_formatted)}</div>
@@ -167,8 +253,11 @@ function renderSummaryTab(tabBody, data, app) {
         <div class="hero-meta-row">
           <span class="hero-pill ${heroPillClass}">${escapeHtml(hero.status_label)}</span>
           ${hero.guardrail_message ? `<span class="hero-pill hero-pill-warn">${escapeHtml(hero.guardrail_message)}</span>` : ""}
+          <button type="button" class="hero-pill" style="border:none;cursor:pointer;" id="btn-hero-open-planner">
+            Atur Budget Visual
+          </button>
           <button type="button" class="hero-pill" style="border:none;cursor:pointer;" id="btn-hero-edit-period">
-            Ubah Target Budget
+            Edit Cepat Target
           </button>
         </div>
       </div>
@@ -186,7 +275,7 @@ function renderSummaryTab(tabBody, data, app) {
           <div class="hero-stat-val num">${escapeHtml(hero.daily_base_formatted)}</div>
         </div>
         <div class="hero-stat-box">
-          <div class="hero-stat-label">Sisa Kemarin Terpakai</div>
+          <div class="hero-stat-label">Rollover Kemarin</div>
           <div class="hero-stat-val num">${escapeHtml(hero.usable_opening_formatted)}</div>
         </div>
       </div>
@@ -194,6 +283,9 @@ function renderSummaryTab(tabBody, data, app) {
 
     <!-- Catat Cepat 1 Baris -->
     <section class="section-block" id="dashboard-quick-slot"></section>
+
+    <!-- Proyeksi Otomatis Bulan Ini -->
+    ${projectionHtml}
 
     <!-- 6 Kartu Ringkasan Bulan -->
     <section class="section-block">
@@ -236,6 +328,8 @@ function renderSummaryTab(tabBody, data, app) {
       </div>
     </section>
 
+    ${allocProgressHtml}
+
     <!-- Ringkasan Saldo Akun -->
     <section class="section-block">
       <div class="section-head">
@@ -244,7 +338,7 @@ function renderSummaryTab(tabBody, data, app) {
       </div>
       <div class="grid-4">
         <div class="metric-card">
-          <div class="metric-label">Total Kekayaan Bersih</div>
+          <div class="metric-label">Total Saldo Dompet</div>
           <div class="kpi-value">${escapeHtml(ledger.total_net_worth_formatted)}</div>
         </div>
         <div class="metric-card">
@@ -306,10 +400,14 @@ function renderSummaryTab(tabBody, data, app) {
   renderCategoryChart(tabBody.querySelector("#chart-category-slot"), data.charts.categories);
 
   // Handlers
+  const openPlannerTab = () => {
+    state.dashboardTab = "planner";
+    app.navigate("dashboard");
+  };
+  tabBody.querySelector("#btn-hero-open-planner")?.addEventListener("click", openPlannerTab);
+  tabBody.querySelector("#btn-onboard-period")?.addEventListener("click", openPlannerTab);
+  tabBody.querySelector("#btn-edit-allocations")?.addEventListener("click", openPlannerTab);
   tabBody.querySelector("#btn-hero-edit-period")?.addEventListener("click", () => {
-    openBudgetPeriodEditor(period, { onSaved: () => app.refreshAll() });
-  });
-  tabBody.querySelector("#btn-onboard-period")?.addEventListener("click", () => {
     openBudgetPeriodEditor(period, { onSaved: () => app.refreshAll() });
   });
   tabBody.querySelector("#btn-onboard-account")?.addEventListener("click", () => {
@@ -540,7 +638,7 @@ function renderAnalyticsTab(tabBody, data, app) {
               <tr>
                 <th>Tanggal</th>
                 <th class="text-right">Dasar</th>
-                <th class="text-right">Sisa Kemarin</th>
+                <th class="text-right">Rollover Kemarin</th>
                 <th class="text-right">Jatah Hari Ini</th>
                 <th class="text-right">Terpakai</th>
                 <th class="text-right">Sisa ke Besok</th>

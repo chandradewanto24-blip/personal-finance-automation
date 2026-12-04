@@ -162,12 +162,20 @@ def reset_to_clean_zero(db_path: str | Path | None = None) -> dict[str, int | st
     initialize_database(resolved, seed_defaults=True)
     cm = SQLiteConnectionManager(resolved)
     with cm.connection() as conn:
+        conn.execute("DELETE FROM net_worth_snapshots;")
+        conn.execute("DELETE FROM wealth_liabilities;")
+        conn.execute("DELETE FROM wealth_assets;")
+        conn.execute("DELETE FROM reimbursements;")
+        conn.execute("DELETE FROM budget_funding_sources;")
+        conn.execute("DELETE FROM budget_allocations;")
         conn.execute("DELETE FROM balance_reconciliations;")
         conn.execute("DELETE FROM account_transfers;")
         conn.execute("DELETE FROM income_entries;")
         conn.execute("DELETE FROM transactions;")
         conn.execute("DELETE FROM accounts;")
         conn.execute("DELETE FROM budget_periods;")
+        conn.execute("DELETE FROM application_settings WHERE key LIKE 'checkup_%';")
+
 
     set_sandbox_mode(resolved, SANDBOX_MODE_CLEAN)
     return {
