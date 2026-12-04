@@ -18,7 +18,8 @@ from dataclasses import dataclass, field
 from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 
-from models.domain import Account, Category
+from models.domain import Account, Category, MoneyAmount
+from utils.formatting import parse_nominal_decimal, to_money_number
 
 # Urutan evaluasi kategori: keyword spesifik dulu agar tidak salah klasifikasi.
 CATEGORY_KEYWORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
@@ -293,8 +294,8 @@ class ParsedQuickInput:
     raw_text: str
     kind: str  # "expense" | "income" | "transfer"
     entry_date: date
-    amount: int | None
-    fee_amount: int = 0
+    amount: MoneyAmount | None
+    fee_amount: MoneyAmount = 0
     description: str = ""
     category_id: int | None = None
     category_name: str | None = None
@@ -324,60 +325,47 @@ class ParsedQuickInput:
         return self.category_id is not None
 
 
-def parse_indonesian_amount(token: str) -> int | None:
-    """Mengonversi shorthand nominal rupiah Indonesia menjadi integer rupiah eksak (`int`).
+def parse_indonesian_amount(token: str) -> MoneyAmount | None:
+    """Mengonversi shorthand maupun nominal desimal rupiah Indonesia menjadi angka eksak hingga 2 sen.
 
     Contoh yang didukung:
     - `"35rb"`, `"35.5rb"`, `"35,5ribu"`, `"45k"` -> 35000, 35500, 35500, 45000
     - `"8.5jt"`, `"8,5juta"`, `"2m"` -> 8500000, 8500000, 2000000
     - `"2500"`, `"25.000"`, `"Rp45.000"`, `"1.250.000"` -> 2500, 25000, 45000, 1250000
+    - `"745142.89"`, `"745.142,89"`, `"745,142.89"` -> 745142.89
     """
-    cleaned = token.strip().strip(",;()[]")
+    cleaned = token.strip().strip(";()[]").rstrip(",")
     if not cleaned:
         return None
-    # Hapus prefix Rp dengan spasi tidak mungkin masuk satu token, tapi tangani Rp45.000 / Rp.45000
     lower = cleaned.lower()
 
-    # Format pemisah ribuan murni (misal 25.000 atau 1.250.000 tanpa suffix rb/jt)
-    m_thou = _THOUSANDS_RE.match(lower)
-    if m_thou:
-        digits = m_thou.group(1).replace(".", "").replace(",", "")
-        val = int(digits)
-        return val if val > 0 else None
-
+    # Cek format shorthand dengan suffix (rb/ribu/k/jt/juta/m) terlebih dahulu
     m = _AMOUNT_RE.match(lower)
-    if not m:
-        return None
-
-    num_str, suffix = m.group(1), (m.group(2) or "").lower()
-    if not suffix:
-        # Tanpa suffix rb/jt: tolak angka terlalu kecil seperti 1-2 digit yang mungkin bukan nominal?
-        # Tetap terima integer murni > 0 (misal admin 2500 atau 500), tetapi tolak desimal tanpa suffix.
-        if "." in num_str or "," in num_str:
+    if m and m.group(2):
+        num_str, suffix = m.group(1), m.group(2).lower()
+        multiplier_map = {
+            "rb": Decimal("1000"),
+            "ribu": Decimal("1000"),
+            "k": Decimal("1000"),
+            "jt": Decimal("1000000"),
+            "juta": Decimal("1000000"),
+            "m": Decimal("1000000"),
+        }
+        multiplier = multiplier_map[suffix]
+        try:
+            dec_val = Decimal(num_str.replace(",", ".")) * multiplier
+        except InvalidOperation:
             return None
-        val = int(num_str)
-        return val if val > 0 else None
-
-    multiplier_map = {
-        "rb": Decimal("1000"),
-        "ribu": Decimal("1000"),
-        "k": Decimal("1000"),
-        "jt": Decimal("1000000"),
-        "juta": Decimal("1000000"),
-        "m": Decimal("1000000"),
-    }
-    multiplier = multiplier_map[suffix]
-    try:
-        dec_val = Decimal(num_str.replace(",", ".")) * multiplier
-    except InvalidOperation:
-        return None
-
-    if dec_val <= 0 or dec_val != int(dec_val):
-        # Jika hasilnya bukan bulat rupiah, tolak agar konsisten dengan aturan integer rupiah
         if dec_val <= 0:
             return None
-        return int(dec_val.to_integral_value())
-    return int(dec_val)
+        return to_money_number(dec_val)
+
+    # Selain shorthand, gunakan parser nominal tunggal (mendukung ribuan & hingga 2 digit sen)
+    try:
+        dec_val = parse_nominal_decimal(cleaned, allow_zero=False, allow_negative=False)
+    except ValueError:
+        return None
+    return to_money_number(dec_val)
 
 
 def auto_categorize_description(

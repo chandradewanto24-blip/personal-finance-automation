@@ -45,7 +45,7 @@ from models.domain import BudgetAllocation, BudgetFundingSource
 from services.budget_service import BudgetControlService
 from utils.budget_calendar import classify_calendar_day_status
 from utils.date_utils import INDONESIAN_MONTHS, INDONESIAN_WEEKDAYS
-from utils.formatting import format_month_year
+from utils.formatting import format_month_year, parse_nominal_decimal, to_money_number
 from utils.period_selection import resolve_default_active_period
 
 TAB_SUMMARY = "Ringkasan"
@@ -189,6 +189,7 @@ WEALTH_ASSET_HEADERS: list[str] = [
 
 SECTION_LIABILITIES_MARKER = "DAFTAR_UTANG"
 SECTION_SNAPSHOTS_MARKER = "SNAPSHOT_NET_WORTH"
+SECTION_GOALS_MARKER = "TARGET_FINANSIAL"
 
 SECTION_CATEGORIES_MARKER = "DAFTAR_KATEGORI"
 SECTION_META_MARKER = "PENGATURAN_SISTEM"
@@ -287,6 +288,8 @@ REASON_TABS_MAP: dict[str, tuple[str, ...]] = {
     "delete_wealth_liability": (TAB_WEALTH,),
     "save_net_worth_snapshot": (TAB_WEALTH,),
     "delete_net_worth_snapshot": (TAB_WEALTH,),
+    "save_financial_goal": (TAB_WEALTH,),
+    "delete_financial_goal": (TAB_WEALTH,),
     "reset_zero": ALL_TABS,
     "load_demo": ALL_TABS,
     "init_5_tabs": ALL_TABS,
@@ -457,8 +460,27 @@ def verify_webhook_secret(provided_secret: str | None) -> tuple[bool, int, str]:
     return True, 200, "OK"
 
 
+def _parse_amount_cell(raw: Any, default: int | float = 0) -> int | float:
+    """Mengurai nominal Rupiah dari sel Google Sheets dengan presisi hingga 2 angka sen."""
+    if raw is None or isinstance(raw, bool):
+        return default
+    text = str(raw).strip()
+    if not text or text in ("-", "--"):
+        return default
+    try:
+        dec = parse_nominal_decimal(
+            raw,
+            allow_zero=True,
+            allow_negative=True,
+            round_extra_decimals=True,
+        )
+        return to_money_number(dec)
+    except ValueError:
+        return default
+
+
 def _parse_int_cell(raw: Any, default: int = 0) -> int:
-    """Mengurai nilai angka rupiah bulat dari sel Google Sheets secara aman (tanpa float)."""
+    """Mengurai nilai angka bulat (tahun, bulan, persentase, jumlah orang) dari sel Google Sheets."""
     if raw is None or isinstance(raw, bool):
         return default
     if isinstance(raw, int):
@@ -750,21 +772,21 @@ def _build_sheet_payloads(
                     [
                         period_label,
                         status_p,
-                        int(ms.monthly_budget) if exists else 0,
-                        int(ms.default_daily_budget) if exists else 0,
-                        int(ms.core_budget_expense),
-                        int(ms.reward_expense),
-                        int(ms.total_cash_outflow),
-                        int(ms.total_cash_inflow),
-                        int(ms.net_cash_flow),
-                        int(ms.remaining_budget) if exists else 0,
+                        to_money_number(ms.monthly_budget) if exists else 0,
+                        to_money_number(ms.default_daily_budget) if exists else 0,
+                        to_money_number(ms.core_budget_expense),
+                        to_money_number(ms.reward_expense),
+                        to_money_number(ms.total_cash_outflow),
+                        to_money_number(ms.total_cash_inflow),
+                        to_money_number(ms.net_cash_flow),
+                        to_money_number(ms.remaining_budget) if exists else 0,
                         f"{ms.pacing_index:.2f}x" if (exists and ms.pacing_index is not None) else "Belum Tersedia",
                         f"{ms.daily_adherence_pct:.1f}%" if (exists and ms.daily_adherence_pct is not None) else "Belum Tersedia",
                         f"{ms.weekly_adherence_pct:.1f}%" if (exists and ms.weekly_adherence_pct is not None) else "Belum Tersedia",
                         "Belum Diatur" if not exists else _clean_text(rw.status_label),
-                        int(rw.savings_allocation) if exists else 0,
-                        int(rw.reward_allowance) if exists else 0,
-                        int(rw.next_month_buffer) if exists else 0,
+                        to_money_number(rw.savings_allocation) if exists else 0,
+                        to_money_number(rw.reward_allowance) if exists else 0,
+                        to_money_number(rw.next_month_buffer) if exists else 0,
                         now_str,
                     ]
                 )
@@ -779,13 +801,13 @@ def _build_sheet_payloads(
                             day.target_date.isoformat(),
                             weekday_name,
                             "Belum Diatur" if not exists else st_lbl,
-                            int(day.daily_base_budget) if exists else 0,
-                            int(day.usable_opening_rollover) if (exists and day.is_elapsed) else 0,
-                            int(day.effective_available_today) if (exists and day.is_elapsed) else 0,
-                            int(day.actual_today),
-                            int(day.reward_spending_today),
-                            int(day.total_cash_outflow_today),
-                            int(day.closing_rollover) if (exists and day.is_elapsed) else 0,
+                            to_money_number(day.daily_base_budget) if exists else 0,
+                            to_money_number(day.usable_opening_rollover) if (exists and day.is_elapsed) else 0,
+                            to_money_number(day.effective_available_today) if (exists and day.is_elapsed) else 0,
+                            to_money_number(day.actual_today),
+                            to_money_number(day.reward_spending_today),
+                            to_money_number(day.total_cash_outflow_today),
+                            to_money_number(day.closing_rollover) if (exists and day.is_elapsed) else 0,
                         ]
                     )
 
@@ -857,7 +879,7 @@ def _build_sheet_payloads(
                         "Pengeluaran",
                         _clean_text(tx.category_name or "Lainnya"),
                         _clean_text(tx.description),
-                        int(tx.amount),
+                        to_money_number(tx.amount),
                         _clean_text(tx.account_name or ""),
                         "",
                         0,
@@ -877,7 +899,7 @@ def _build_sheet_payloads(
                         "Pemasukan",
                         _clean_text(inc.source or "Lainnya"),
                         _clean_text(inc.notes),
-                        int(inc.amount),
+                        to_money_number(inc.amount),
                         _clean_text(inc.account_name or ""),
                         "",
                         0,
@@ -897,10 +919,10 @@ def _build_sheet_payloads(
                         "Transfer",
                         "",
                         _clean_text(tr.notes),
-                        int(tr.amount),
+                        to_money_number(tr.amount),
                         _clean_text(tr.from_account_name or ""),
                         _clean_text(tr.to_account_name or ""),
-                        int(tr.fee_amount),
+                        to_money_number(tr.fee_amount),
                         "Tidak",
                     ],
                 )
@@ -917,7 +939,7 @@ def _build_sheet_payloads(
                         "Penyesuaian Saldo",
                         "",
                         _clean_text(rec.notes),
-                        int(rec.actual_balance),
+                        to_money_number(rec.actual_balance),
                         _clean_text(rec.account_name or ""),
                         "",
                         0,
@@ -940,8 +962,8 @@ def _build_sheet_payloads(
                 [
                     _clean_text(acc.name),
                     ACCOUNT_TYPE_LABELS.get(acc.account_type, acc.account_type),
-                    int(acc.initial_balance),
-                    int(acc.current_balance),
+                    to_money_number(acc.initial_balance),
+                    to_money_number(acc.current_balance),
                     "Aktif" if acc.is_active else "Nonaktif",
                 ]
             )
@@ -960,16 +982,16 @@ def _build_sheet_payloads(
                 [
                     int(p.month),
                     int(p.year),
-                    int(p.monthly_budget),
-                    int(p.default_daily_budget),
-                    int(p.maximum_reward),
+                    to_money_number(p.monthly_budget),
+                    to_money_number(p.default_daily_budget),
+                    to_money_number(p.maximum_reward),
                     int(p.savings_percentage),
                     int(p.reward_percentage),
                     int(p.next_month_buffer_percentage),
                     "Tertutup" if p.period_closed else "Terbuka",
                     int(p.rollover_release_percentage),
-                    int(p.max_daily_rollover_cap or 0),
-                    int(p.protected_savings_buffer),
+                    to_money_number(p.max_daily_rollover_cap or 0),
+                    to_money_number(p.protected_savings_buffer),
                     p.funding_mode if p.funding_mode in ("manual", "accounts") else "manual",
                 ]
             )
@@ -1009,7 +1031,7 @@ def _build_sheet_payloads(
                     int(al.year),
                     _clean_text(al.category_name or "Lainnya"),
                     int(al.percentage),
-                    int(al.allocated_amount),
+                    to_money_number(al.allocated_amount),
                 ]
             )
         alloc_rows.append([])
@@ -1022,7 +1044,7 @@ def _build_sheet_payloads(
                     int(src.year),
                     _clean_text(src.account_name or ""),
                     int(src.percentage),
-                    int(src.drawn_amount),
+                    to_money_number(src.drawn_amount),
                 ]
             )
         result[TAB_BUDGET_ALLOC] = alloc_rows
@@ -1041,9 +1063,9 @@ def _build_sheet_payloads(
                     _clean_text(r.counterparty),
                     _clean_text(r.description),
                     _clean_text(r.category_name or "Lainnya"),
-                    int(r.total_amount),
-                    int(r.personal_share),
-                    int(r.reimbursable_amount),
+                    to_money_number(r.total_amount),
+                    to_money_number(r.personal_share),
+                    to_money_number(r.reimbursable_amount),
                     int(r.split_count),
                     _clean_text(r.account_name or ""),
                     "Lunas" if r.status == "settled" else "Belum Lunas",
@@ -1054,12 +1076,13 @@ def _build_sheet_payloads(
         result[TAB_REIMBURSEMENTS] = reimb_rows
 
     # ------------------------------------------------------------------
-    # 8. Tab Kekayaan_NetWorth (Aset, Utang, Snapshot Net Worth Bulanan)
+    # 8. Tab Kekayaan_NetWorth (Aset, Utang, Snapshot Net Worth, & Target Finansial)
     # ------------------------------------------------------------------
     if TAB_WEALTH in requested:
         assets = service.list_wealth_assets()
         liabilities = service.list_wealth_liabilities()
         snapshots = service.list_net_worth_snapshots()
+        goals = service.list_financial_goals()
 
         wealth_rows: list[list[Any]] = [WEALTH_ASSET_HEADERS]
         for a in assets:
@@ -1068,8 +1091,8 @@ def _build_sheet_payloads(
                     "Investasi" if a.asset_group == "investment" else "Aset Tetap",
                     _clean_text(a.category),
                     _clean_text(a.name),
-                    int(a.current_value),
-                    int(a.acquisition_value),
+                    to_money_number(a.current_value),
+                    to_money_number(a.acquisition_value),
                     a.updated_date.isoformat() if a.updated_date else ref_date.isoformat(),
                     _clean_text(a.notes),
                 ]
@@ -1083,8 +1106,8 @@ def _build_sheet_payloads(
                     "Jangka Pendek" if liab.liability_group == "short_term" else "Jangka Panjang",
                     _clean_text(liab.category),
                     _clean_text(liab.name),
-                    int(liab.remaining_amount),
-                    int(liab.monthly_installment),
+                    to_money_number(liab.remaining_amount),
+                    to_money_number(liab.monthly_installment),
                     liab.due_date.isoformat() if liab.due_date else "",
                     _clean_text(liab.notes),
                 ]
@@ -1113,15 +1136,40 @@ def _build_sheet_payloads(
                     int(snap.month),
                     int(snap.year),
                     snap.snapshot_date.isoformat(),
-                    int(snap.cash_assets),
-                    int(snap.investment_assets),
-                    int(snap.fixed_assets),
-                    int(snap.total_assets),
-                    int(snap.short_term_liabilities),
-                    int(snap.long_term_liabilities),
-                    int(snap.total_liabilities),
-                    int(snap.net_worth),
+                    to_money_number(snap.cash_assets),
+                    to_money_number(snap.investment_assets),
+                    to_money_number(snap.fixed_assets),
+                    to_money_number(snap.total_assets),
+                    to_money_number(snap.short_term_liabilities),
+                    to_money_number(snap.long_term_liabilities),
+                    to_money_number(snap.total_liabilities),
+                    to_money_number(snap.net_worth),
                     _clean_text(snap.notes),
+                ]
+            )
+        wealth_rows.append([])
+        wealth_rows.append([SECTION_GOALS_MARKER])
+        wealth_rows.append(
+            [
+                "Nama Target",
+                "Kategori",
+                "Target Nominal",
+                "Nominal Terkumpul",
+                "Setoran Bulanan",
+                "Tanggal Target",
+                "Catatan",
+            ]
+        )
+        for goal in goals:
+            wealth_rows.append(
+                [
+                    _clean_text(goal.name),
+                    _clean_text(goal.category),
+                    to_money_number(goal.target_amount),
+                    to_money_number(goal.current_amount),
+                    to_money_number(goal.monthly_contribution),
+                    goal.target_date.isoformat() if goal.target_date else "",
+                    _clean_text(goal.notes),
                 ]
             )
         result[TAB_WEALTH] = wealth_rows
@@ -1166,11 +1214,11 @@ def _parse_settings_sheet(rows: list[list[str]]) -> tuple[list[dict[str, Any]], 
             year = _parse_int_cell(row[1] if len(row) > 1 else "", default=0)
             if month is None or not (2000 <= year <= 2100):
                 continue
-            monthly = _parse_int_cell(row[2] if len(row) > 2 else "", default=0)
-            daily = _parse_int_cell(row[3] if len(row) > 3 else "", default=0)
+            monthly = _parse_amount_cell(row[2] if len(row) > 2 else "", default=0)
+            daily = _parse_amount_cell(row[3] if len(row) > 3 else "", default=0)
             if monthly <= 0 or daily <= 0:
                 continue
-            max_rew = max(0, _parse_int_cell(row[4] if len(row) > 4 else "", default=100_000))
+            max_rew = max(0, _parse_amount_cell(row[4] if len(row) > 4 else "", default=100_000))
             sav_pct = _parse_int_cell(row[5] if len(row) > 5 else "", default=80)
             rew_pct = _parse_int_cell(row[6] if len(row) > 6 else "", default=10)
             buf_pct = _parse_int_cell(row[7] if len(row) > 7 else "", default=10)
@@ -1180,8 +1228,8 @@ def _parse_settings_sheet(rows: list[list[str]]) -> tuple[list[dict[str, Any]], 
             is_closed = status_raw in ("tertutup", "closed", "tutup", "true", "1")
             roll_pct = _parse_int_cell(row[9] if len(row) > 9 else "", default=100)
             roll_pct = min(100, max(0, roll_pct))
-            roll_cap = max(0, _parse_int_cell(row[10] if len(row) > 10 else "", default=0))
-            prot_buf = max(0, _parse_int_cell(row[11] if len(row) > 11 else "", default=0))
+            roll_cap = max(0, _parse_amount_cell(row[10] if len(row) > 10 else "", default=0))
+            prot_buf = max(0, _parse_amount_cell(row[11] if len(row) > 11 else "", default=0))
             if prot_buf > monthly:
                 prot_buf = 0
             fmode_raw = (row[12] if len(row) > 12 else "manual").strip().lower()
@@ -1248,7 +1296,7 @@ def _parse_budget_alloc_sheet(rows: list[list[str]]) -> tuple[list[dict[str, Any
             continue
         label = _clean_text(row[2] if len(row) > 2 else "")
         pct = min(100, max(0, _parse_int_cell(row[3] if len(row) > 3 else "0", default=0)))
-        amt = max(0, _parse_int_cell(row[4] if len(row) > 4 else "0", default=0))
+        amt = max(0, _parse_amount_cell(row[4] if len(row) > 4 else "0", default=0))
         if not label or (pct == 0 and amt == 0):
             continue
         if section == "allocs":
@@ -1276,9 +1324,9 @@ def _parse_reimbursements_sheet(rows: list[list[str]]) -> list[dict[str, Any]]:
         counterparty = _clean_text(row[2] if len(row) > 2 else "") or "Teman"
         description = _clean_text(row[3] if len(row) > 3 else "")
         category = _clean_text(row[4] if len(row) > 4 else "") or "Lainnya"
-        total_amount = max(0, _parse_int_cell(row[5] if len(row) > 5 else "0", default=0))
-        personal_share = max(0, _parse_int_cell(row[6] if len(row) > 6 else "0", default=0))
-        reimb_amt = max(0, _parse_int_cell(row[7] if len(row) > 7 else "0", default=0))
+        total_amount = max(0, _parse_amount_cell(row[5] if len(row) > 5 else "0", default=0))
+        personal_share = max(0, _parse_amount_cell(row[6] if len(row) > 6 else "0", default=0))
+        reimb_amt = max(0, _parse_amount_cell(row[7] if len(row) > 7 else "0", default=0))
         split_count = max(1, _parse_int_cell(row[8] if len(row) > 8 else "1", default=1))
         account_name = _clean_text(row[9] if len(row) > 9 else "")
         status_raw = (row[10] if len(row) > 10 else "Belum Lunas").lower()
@@ -1310,11 +1358,12 @@ def _parse_reimbursements_sheet(rows: list[list[str]]) -> list[dict[str, Any]]:
 
 def _parse_wealth_sheet(
     rows: list[list[str]],
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
-    """Mengurai tab Kekayaan_NetWorth menjadi (assets, liabilities, snapshots)."""
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    """Mengurai tab Kekayaan_NetWorth menjadi (assets, liabilities, snapshots, goals)."""
     assets: list[dict[str, Any]] = []
     liabilities: list[dict[str, Any]] = []
     snapshots: list[dict[str, Any]] = []
+    goals: list[dict[str, Any]] = []
     section = "assets"
     skip_next = False
 
@@ -1331,11 +1380,15 @@ def _parse_wealth_sheet(
             section = "snapshots"
             skip_next = True
             continue
+        if first == SECTION_GOALS_MARKER:
+            section = "goals"
+            skip_next = True
+            continue
         if idx == 0 and first.lower() in ("grup aset", "asset_group"):
             continue
         if skip_next:
             skip_next = False
-            if first.lower() in ("grup utang", "bulan"):
+            if first.lower() in ("grup utang", "bulan", "nama target"):
                 continue
 
         if section == "assets":
@@ -1345,8 +1398,8 @@ def _parse_wealth_sheet(
             name = _clean_text(row[2] if len(row) > 2 else "")
             if not name:
                 continue
-            curr_val = max(0, _parse_int_cell(row[3] if len(row) > 3 else "0", default=0))
-            acq_val = max(0, _parse_int_cell(row[4] if len(row) > 4 else "0", default=0))
+            curr_val = max(0, _parse_amount_cell(row[3] if len(row) > 3 else "0", default=0))
+            acq_val = max(0, _parse_amount_cell(row[4] if len(row) > 4 else "0", default=0))
             upd_dt = _parse_date_cell(row[5] if len(row) > 5 else "") or date.today()
             notes = _clean_text(row[6] if len(row) > 6 else "")
             assets.append(
@@ -1367,8 +1420,8 @@ def _parse_wealth_sheet(
             name = _clean_text(row[2] if len(row) > 2 else "")
             if not name:
                 continue
-            rem_amt = max(0, _parse_int_cell(row[3] if len(row) > 3 else "0", default=0))
-            inst = max(0, _parse_int_cell(row[4] if len(row) > 4 else "0", default=0))
+            rem_amt = max(0, _parse_amount_cell(row[3] if len(row) > 3 else "0", default=0))
+            inst = max(0, _parse_amount_cell(row[4] if len(row) > 4 else "0", default=0))
             due_dt = _parse_date_cell(row[5] if len(row) > 5 else "")
             notes = _clean_text(row[6] if len(row) > 6 else "")
             liabilities.append(
@@ -1388,11 +1441,11 @@ def _parse_wealth_sheet(
             if month is None or not (2000 <= year <= 2100):
                 continue
             snap_dt = _parse_date_cell(row[2] if len(row) > 2 else "") or date(year, month, 1)
-            cash_a = _parse_int_cell(row[3] if len(row) > 3 else "0", default=0)
-            inv_a = max(0, _parse_int_cell(row[4] if len(row) > 4 else "0", default=0))
-            fix_a = max(0, _parse_int_cell(row[5] if len(row) > 5 else "0", default=0))
-            st_l = max(0, _parse_int_cell(row[7] if len(row) > 7 else "0", default=0))
-            lt_l = max(0, _parse_int_cell(row[8] if len(row) > 8 else "0", default=0))
+            cash_a = _parse_amount_cell(row[3] if len(row) > 3 else "0", default=0)
+            inv_a = max(0, _parse_amount_cell(row[4] if len(row) > 4 else "0", default=0))
+            fix_a = max(0, _parse_amount_cell(row[5] if len(row) > 5 else "0", default=0))
+            st_l = max(0, _parse_amount_cell(row[7] if len(row) > 7 else "0", default=0))
+            lt_l = max(0, _parse_amount_cell(row[8] if len(row) > 8 else "0", default=0))
             notes = _clean_text(row[11] if len(row) > 11 else "")
             snapshots.append(
                 {
@@ -1407,8 +1460,31 @@ def _parse_wealth_sheet(
                     "notes": notes,
                 }
             )
+        elif section == "goals":
+            name = _clean_text(first)
+            if not name:
+                continue
+            cat = _clean_text(row[1] if len(row) > 1 else "") or "Tabungan Khusus"
+            target_amt = max(0, _parse_amount_cell(row[2] if len(row) > 2 else "0", default=0))
+            if target_amt <= 0:
+                continue
+            curr_amt = max(0, _parse_amount_cell(row[3] if len(row) > 3 else "0", default=0))
+            monthly_contrib = max(0, _parse_amount_cell(row[4] if len(row) > 4 else "0", default=0))
+            target_dt = _parse_date_cell(row[5] if len(row) > 5 else "")
+            notes = _clean_text(row[6] if len(row) > 6 else "")
+            goals.append(
+                {
+                    "name": name,
+                    "category": cat,
+                    "target_amount": target_amt,
+                    "current_amount": curr_amt,
+                    "monthly_contribution": monthly_contrib,
+                    "target_date": target_dt,
+                    "notes": notes,
+                }
+            )
 
-    return assets, liabilities, snapshots
+    return assets, liabilities, snapshots, goals
 
 
 
@@ -1426,7 +1502,7 @@ def _parse_accounts_sheet(rows: list[list[str]]) -> list[dict[str, Any]]:
             continue
         seen.add(name.lower())
         acc_type = _normalize_account_type(row[1] if len(row) > 1 else "bank")
-        init_bal = max(0, _parse_int_cell(row[2] if len(row) > 2 else "0", default=0))
+        init_bal = max(0, _parse_amount_cell(row[2] if len(row) > 2 else "0", default=0))
         status_raw = (row[4] if len(row) > 4 else "Aktif").lower()
         is_active = status_raw not in ("nonaktif", "tidak aktif", "inactive", "false", "0")
         accounts.append(
@@ -1454,10 +1530,10 @@ def _parse_transactions_sheet(rows: list[list[str]]) -> list[dict[str, Any]]:
         kind = _normalize_tx_kind(row[1] if len(row) > 1 else "Pengeluaran")
         category = _clean_text(row[2] if len(row) > 2 else "")
         description = _clean_text(row[3] if len(row) > 3 else "")
-        amount = _parse_int_cell(row[4] if len(row) > 4 else "0", default=0)
+        amount = _parse_amount_cell(row[4] if len(row) > 4 else "0", default=0)
         primary_acc = _clean_text(row[5] if len(row) > 5 else "")
         target_acc = _clean_text(row[6] if len(row) > 6 else "")
-        fee_amount = max(0, _parse_int_cell(row[7] if len(row) > 7 else "0", default=0))
+        fee_amount = max(0, _parse_amount_cell(row[7] if len(row) > 7 else "0", default=0))
         is_reward = _parse_bool_cell(row[8] if len(row) > 8 else "Tidak")
 
         if kind != "reconciliation" and amount <= 0:
@@ -1494,6 +1570,7 @@ def _is_spreadsheet_uninitialized(spreadsheet: Any) -> bool:
 def _clear_sqlite_operational_tables(db_path: Path) -> None:
     cm = SQLiteConnectionManager(db_path)
     with cm.connection() as conn:
+        conn.execute("DELETE FROM financial_goals;")
         conn.execute("DELETE FROM net_worth_snapshots;")
         conn.execute("DELETE FROM wealth_liabilities;")
         conn.execute("DELETE FROM wealth_assets;")
@@ -1673,7 +1750,7 @@ def pull_from_sheets(
             parsed_txs = _parse_transactions_sheet(raw_txs)
             parsed_allocs, parsed_sources = _parse_budget_alloc_sheet(raw_allocs)
             parsed_reimbs = _parse_reimbursements_sheet(raw_reimbs)
-            parsed_assets, parsed_liabilities, parsed_snapshots = _parse_wealth_sheet(raw_wealth)
+            parsed_assets, parsed_liabilities, parsed_snapshots, parsed_goals = _parse_wealth_sheet(raw_wealth)
 
             # Bersihkan tabel operasional SQLite sebelum menerapkan snapshot dari Sheets
             if resolved_db is not None:
@@ -1905,10 +1982,11 @@ def pull_from_sheets(
                     except Exception as row_exc:
                         skipped_rows.append(f"Talangan {r_entry['date'].isoformat()}: {row_exc}")
 
-            # 4d. Sinkronisasi Aset, Utang, dan Snapshot Net Worth
+            # 4d. Sinkronisasi Aset, Utang, Snapshot Net Worth, dan Target Finansial
             assets_imported = 0
             liabilities_imported = 0
             snapshots_imported = 0
+            goals_imported = 0
             if svc.wealth_repo is not None:
                 for a_entry in parsed_assets:
                     try:
@@ -1928,21 +2006,27 @@ def pull_from_sheets(
                         snapshots_imported += 1
                     except Exception as row_exc:
                         skipped_rows.append(f"Snapshot {s_entry['year']}-{s_entry['month']:02d}: {row_exc}")
+                for g_entry in parsed_goals:
+                    try:
+                        svc.create_financial_goal(**g_entry)
+                        goals_imported += 1
+                    except Exception as row_exc:
+                        skipped_rows.append(f"Target {g_entry['name']}: {row_exc}")
 
             # 4e. Sinkronisasi Override Asumsi Financial Checkup dari Meta Pengaturan
-            def _opt_meta_int(key: str) -> int | None:
+            def _opt_meta_amount(key: str) -> int | float | None:
                 raw = meta_map.get(key, "").strip()
                 if not raw:
                     return None
-                val = _parse_int_cell(raw, default=-1)
+                val = _parse_amount_cell(raw, default=-1)
                 return val if val >= 0 else None
 
             if any(k.startswith("checkup_") for k in meta_map):
                 svc.save_checkup_assumptions(
-                    emergency_fund_override=_opt_meta_int("checkup_emergency_fund_override"),
-                    monthly_income_override=_opt_meta_int("checkup_monthly_income_override"),
-                    monthly_saving_override=_opt_meta_int("checkup_monthly_saving_override"),
-                    monthly_expense_override=_opt_meta_int("checkup_monthly_expense_override"),
+                    emergency_fund_override=_opt_meta_amount("checkup_emergency_fund_override"),
+                    monthly_income_override=_opt_meta_amount("checkup_monthly_income_override"),
+                    monthly_saving_override=_opt_meta_amount("checkup_monthly_saving_override"),
+                    monthly_expense_override=_opt_meta_amount("checkup_monthly_expense_override"),
                 )
 
             # 5. Kembalikan status nonaktif akun & status periode tertutup
@@ -1969,6 +2053,7 @@ def pull_from_sheets(
                         and reimb_imported == 0
                         and assets_imported == 0
                         and liabilities_imported == 0
+                        and goals_imported == 0
                     )
                     else SANDBOX_MODE_DEMO
                 )
@@ -1991,6 +2076,7 @@ def pull_from_sheets(
                 "wealth_assets": assets_imported,
                 "wealth_liabilities": liabilities_imported,
                 "net_worth_snapshots": snapshots_imported,
+                "financial_goals": goals_imported,
                 "skipped": len(skipped_rows),
             }
             msg = (

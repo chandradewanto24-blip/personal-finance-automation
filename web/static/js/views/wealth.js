@@ -1,8 +1,15 @@
-/* Mode Kekayaan & Financial Checkup (1. Kekayaan Bersih | 2. Progress Bulanan | 3. 6 Rasio Checkup) */
+/* Mode Kekayaan & Financial Checkup (1. Kekayaan Bersih | 2. Arus Kas | 3. Progress Bulanan | 4. 6 Rasio Checkup) */
 
 import { api } from "../api.js";
-import { renderCheckupScoreGauge, renderNetWorthTrendChart } from "../charts.js";
-import { closeDrawer, confirmDialog, escapeHtml, openDrawer, showToast } from "../utils.js";
+import {
+  renderAssetCompositionDonut,
+  renderCashFlowDiagram,
+  renderCheckupScoreGauge,
+  renderNetWorthTrendChart,
+} from "../charts.js";
+import { closeDrawer, confirmDialog, escapeHtml, formatNominalInputValue, openDrawer, showToast } from "../utils.js";
+
+const GOAL_CATEGORIES = ["Dana Darurat", "Net Worth", "DP Rumah", "Liburan", "Kendaraan", "Pendidikan", "Target Lainnya"];
 
 const MONTHS_ID = [
   "Januari", "Februari", "Maret", "April", "Mei", "Juni",
@@ -33,8 +40,9 @@ export async function renderWealthView(container, app) {
           Evaluasi kekayaan bersih, tren pertumbuhan bulanan, dan 6 rasio kesehatan keuangan (${escapeHtml(data.month_label)}).
         </p>
       </div>
-      <div class="tabs-bar" role="tablist" aria-label="Submenu Mode Kekayaan">
+      <div class="tabs-bar wealth-subtabs" role="tablist" aria-label="Submenu Mode Kekayaan">
         <button type="button" class="tab-btn ${activeTab === "networth" ? "is-active" : ""}" data-wsub="networth" id="tab-wealth-networth">Kekayaan Bersih</button>
+        <button type="button" class="tab-btn ${activeTab === "cashflow" ? "is-active" : ""}" data-wsub="cashflow" id="tab-wealth-cashflow">Arus Kas</button>
         <button type="button" class="tab-btn ${activeTab === "progress" ? "is-active" : ""}" data-wsub="progress" id="tab-wealth-progress">Progress Bulanan</button>
         <button type="button" class="tab-btn ${activeTab === "checkup" ? "is-active" : ""}" data-wsub="checkup" id="tab-wealth-checkup">Financial Checkup</button>
       </div>
@@ -50,13 +58,122 @@ export async function renderWealthView(container, app) {
   });
 
   const body = container.querySelector("#wealth-tab-body");
-  if (activeTab === "progress") {
+  if (activeTab === "cashflow") {
+    renderCashFlowTab(body, data, app);
+  } else if (activeTab === "progress") {
     renderProgressTab(body, data, app);
   } else if (activeTab === "checkup") {
     renderCheckupTab(body, data, app);
   } else {
     renderNetWorthTab(body, data, app);
   }
+}
+
+function renderGoalsList(goals) {
+  if (!goals.length) {
+    return `<div class="empty-state" style="padding:20px 12px;">
+      <h3>Belum ada target finansial</h3>
+      <p style="margin-bottom:0;">Mulai dari Dana Darurat 6x, DP rumah, liburan, atau target Net Worth. Tekan <b>+ Tambah Target</b>.</p>
+    </div>`;
+  }
+  return `<div class="goal-grid">
+    ${goals
+      .map((g) => {
+        const tone = g.is_completed ? "badge-green" : g.eta_tone === "green" ? "badge-green" : g.eta_tone === "yellow" ? "badge-yellow" : "badge-neutral";
+        return `
+        <article class="goal-card ${g.is_completed ? "is-done" : ""}" data-goal-row="${g.id}">
+          <div class="goal-head">
+            <div class="goal-name">${escapeHtml(g.name)}</div>
+            <span class="badge badge-neutral">${escapeHtml(g.category)}</span>
+          </div>
+          <div class="goal-amounts">
+            <strong class="num">${escapeHtml(g.current_amount_formatted)}</strong>
+            <span class="text-muted">dari ${escapeHtml(g.target_amount_formatted)}</span>
+          </div>
+          <div class="progress-track" role="progressbar" aria-valuenow="${g.progress_pct}" aria-valuemin="0" aria-valuemax="100">
+            <div class="progress-fill" style="width:${Math.max(2, Math.min(100, g.progress_pct))}%"></div>
+          </div>
+          <div class="goal-meta">
+            <span class="num" style="font-weight:700;">${Number(g.progress_pct).toLocaleString("id-ID", { maximumFractionDigits: 1 })}%</span>
+            <span class="text-muted">Sisa ${escapeHtml(g.remaining_amount_formatted)}</span>
+          </div>
+          <div class="goal-eta">
+            <span class="badge ${tone}">Estimasi tercapai: ${escapeHtml(g.estimated_completion_label)}</span>
+            <span class="text-muted goal-eta-sub">${escapeHtml(g.duration_label)}${g.rate_source !== "none" ? ` | ${escapeHtml(g.rate_source_label)}` : ""}</span>
+          </div>
+          ${g.notes ? `<div class="text-muted goal-eta-sub">${escapeHtml(g.notes)}</div>` : ""}
+          <div class="row-actions" style="margin-top:8px;">
+            <button type="button" class="btn btn-subtle btn-xs" data-edit-goal="${g.id}">Edit</button>
+            <button type="button" class="btn btn-danger-soft btn-xs" data-del-goal="${g.id}">Hapus</button>
+          </div>
+        </article>`;
+      })
+      .join("")}
+  </div>`;
+}
+
+function renderCashFlowTab(body, data, app) {
+  const cf = data.cash_flow || {};
+  const toneBadge = cf.status_tone === "green" ? "badge-green" : cf.status_tone === "red" ? "badge-red" : cf.status_tone === "yellow" ? "badge-yellow" : "badge-neutral";
+  const netCls = Number(cf.net_surplus || 0) < 0 ? "text-neg" : "text-pos";
+  const rows = (cf.flow_segments || []).filter((seg) => seg.key !== "surplus");
+
+  body.innerHTML = `
+    <section class="grid-3" id="cashflow-summary">
+      <div class="metric-card">
+        <div class="metric-label">Total Kas Masuk</div>
+        <div class="kpi-value">${escapeHtml(cf.total_inflow_formatted || "Rp0")}</div>
+        <div class="metric-sub">${escapeHtml(cf.income_source_note || "Pemasukan bulanan")}</div>
+      </div>
+      <div class="metric-card">
+        <div class="metric-label">Total Keluar & Alokasi</div>
+        <div class="kpi-value">${escapeHtml(cf.total_outflow_and_allocations_formatted || "Rp0")}</div>
+        <div class="metric-sub">Cicilan + masa depan + biaya hidup</div>
+      </div>
+      <div class="metric-card">
+        <div class="metric-label">Surplus / Defisit Bersih</div>
+        <div class="kpi-value ${netCls}">${escapeHtml(cf.net_surplus_formatted || "Rp0")}</div>
+        <div class="metric-sub"><span class="badge ${toneBadge}">${escapeHtml(cf.status_label || "")}</span></div>
+      </div>
+    </section>
+
+    <section class="section-block card" id="cashflow-diagram-card">
+      <div class="card-title-row">
+        <div>
+          <h2>Diagram Aliran Uang</h2>
+          <p class="text-muted" style="font-size:0.78rem;margin-top:2px;">${escapeHtml(cf.summary_note || "")}</p>
+        </div>
+        <button type="button" class="btn btn-subtle btn-sm" id="btn-cf-assumptions">Atur Asumsi Bulanan</button>
+      </div>
+      <div id="cashflow-diagram-slot"></div>
+    </section>
+
+    <section class="section-block card">
+      <div class="card-title-row"><h3>Rincian 3 Pos Utama</h3></div>
+      <div class="table-wrap">
+        <table class="data-table" id="cashflow-table">
+          <thead><tr><th>Pos</th><th class="num-col">Nominal</th><th class="num-col">% Kas Masuk</th><th>Acuan</th></tr></thead>
+          <tbody>
+            <tr class="cf-row-total"><td><b>Total Kas Masuk</b></td><td class="num-col"><b>${escapeHtml(cf.total_inflow_formatted || "Rp0")}</b></td><td class="num-col">100%</td><td>-</td></tr>
+            ${rows
+              .map(
+                (seg) => `<tr>
+              <td><span class="slider-swatch" style="background:${seg.color}"></span> ${escapeHtml(seg.label)}</td>
+              <td class="num-col">${escapeHtml(seg.amount_formatted)}</td>
+              <td class="num-col">${Number(seg.pct_of_inflow).toLocaleString("id-ID", { maximumFractionDigits: 1 })}%</td>
+              <td class="text-muted">${escapeHtml(seg.target_hint || "")}</td>
+            </tr>`
+              )
+              .join("")}
+            <tr class="cf-row-total"><td><b>Surplus / Defisit Bersih</b></td><td class="num-col ${netCls}"><b>${escapeHtml(cf.net_surplus_formatted || "Rp0")}</b></td><td class="num-col">${Number(cf.net_surplus || 0) < 0 ? "-" : ""}${Number(Number(cf.net_surplus || 0) < 0 ? cf.deficit_pct : cf.surplus_pct || 0).toLocaleString("id-ID", { maximumFractionDigits: 1 })}%</td><td class="text-muted">${escapeHtml(cf.saving_source_note || "")}</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  `;
+
+  renderCashFlowDiagram(body.querySelector("#cashflow-diagram-slot"), cf);
+  body.querySelector("#btn-cf-assumptions")?.addEventListener("click", () => app.setWealthTab("checkup"));
 }
 
 function renderNetWorthTab(body, data, app) {
@@ -166,6 +283,29 @@ function renderNetWorthTab(body, data, app) {
       </div>
     </section>
 
+    <!-- Komposisi Aset, Aset vs Utang, Insight -->
+    <section class="section-block card" id="wealth-composition-card">
+      <div class="card-title-row">
+        <div>
+          <h2>Komposisi Aset</h2>
+          <p class="text-muted" style="font-size:0.78rem;margin-top:2px;">Seberapa besar porsi kas, investasi produktif, dan aset tetapmu.</p>
+        </div>
+      </div>
+      <div id="wealth-composition-slot"></div>
+    </section>
+
+    <!-- Target Finansial -->
+    <section class="section-block card" id="wealth-goals-card">
+      <div class="card-title-row">
+        <div>
+          <h2>Target Finansial</h2>
+          <p class="text-muted" style="font-size:0.78rem;margin-top:2px;">Estimasi kapan tercapai dihitung otomatis dari setoran rutin per target, atau rata-rata surplus bulananmu.</p>
+        </div>
+        <button type="button" class="btn btn-primary btn-xs" id="btn-add-goal">+ Tambah Target</button>
+      </div>
+      ${renderGoalsList(data.goals || [])}
+    </section>
+
     <!-- 1. Aset Kas (Otomatis dari Dompet + Piutang Talangan) -->
     <section class="section-block card">
       <div class="card-title-row">
@@ -252,6 +392,38 @@ function renderNetWorthTab(body, data, app) {
       </div>
     </section>
   `;
+
+  renderAssetCompositionDonut(body.querySelector("#wealth-composition-slot"), data.asset_composition);
+
+  // CRUD Target Finansial
+  body.querySelector("#btn-add-goal")?.addEventListener("click", () =>
+    openGoalEditorDrawer(null, { state, data, onSaved: () => app.refreshAll() })
+  );
+  body.querySelectorAll("[data-edit-goal]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const item = (data.goals || []).find((g) => g.id === Number(btn.dataset.editGoal));
+      if (!item) return;
+      openGoalEditorDrawer(item, { state, data, onSaved: () => app.refreshAll() });
+    });
+  });
+  body.querySelectorAll("[data-del-goal]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const ok = await confirmDialog({
+        title: "Hapus target finansial ini?",
+        message: "Target akan dihapus dari daftar. Aset dan saldo kamu tidak berubah.",
+        okLabel: "Hapus Target",
+        danger: true,
+      });
+      if (!ok) return;
+      try {
+        const res = await api.deleteFinancialGoal(Number(btn.dataset.delGoal));
+        showToast(res.message, { type: "success" });
+        await app.refreshAll();
+      } catch (err) {
+        showToast(err.message, { type: "error" });
+      }
+    });
+  });
 
   // Handlers navigasi cepat ke Mode Harian
   body.querySelector("#btn-wealth-go-wallets")?.addEventListener("click", () => {
@@ -382,8 +554,8 @@ function renderProgressTab(body, data, app) {
     <section class="section-block card">
       <div class="card-title-row">
         <div>
-          <h2>Grafik Tren Pertumbuhan Net Worth</h2>
-          <p class="text-muted" style="font-size:0.78rem;margin-top:2px;">Arahkan kursor atau sentuh titik bulan untuk melihat detail aset, utang, dan % growth.</p>
+          <h2>Aset, Utang & Net Worth per Bulan</h2>
+          <p class="text-muted" style="font-size:0.78rem;margin-top:2px;">Bandingkan total aset, total utang, dan garis net worth setiap bulan.</p>
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
           <button type="button" class="btn btn-primary btn-sm" id="btn-prog-capture">Simpan Snapshot ${escapeHtml(data.month_label)}</button>
@@ -395,36 +567,35 @@ function renderProgressTab(body, data, app) {
 
     <section class="section-block card">
       <div class="card-title-row">
-        <h3>Riwayat Snapshot Bulanan (${snaps.length})</h3>
+        <h3>Ringkasan Bulanan (${snaps.length})</h3>
       </div>
       ${
         snaps.length
-          ? `<div class="list-stack">
-              ${[...snaps]
-                .reverse()
-                .map(
-                  (s) => `
-                <div class="list-row" style="padding:11px 13px;">
-                  <div class="list-row-main">
-                    <div class="list-row-title">
-                      <span>${escapeHtml(s.label)}</span>
-                      <span class="badge ${s.mom_growth_pct === null ? "badge-neutral" : s.mom_growth_pct >= 0 ? "badge-green" : "badge-red"}">${escapeHtml(s.mom_growth_formatted)}</span>
-                    </div>
-                    <div class="list-row-sub">
-                      Aset ${escapeHtml(s.total_assets_formatted)} (Kas ${escapeHtml(s.cash_assets_formatted)}, Invest ${escapeHtml(s.investment_assets_formatted)}, Tetap ${escapeHtml(s.fixed_assets_formatted)}) | Utang ${escapeHtml(s.total_liabilities_formatted)}
-                    </div>
-                  </div>
-                  <div class="list-row-right">
-                    <div style="text-align:right;">
-                      <div class="tx-amount">${escapeHtml(s.net_worth_formatted)}</div>
-                      <div class="text-muted" style="font-size:0.72rem;">${escapeHtml(s.mom_delta_formatted)}</div>
-                    </div>
-                    <button type="button" class="btn btn-danger-soft btn-xs" data-del-snap="${s.year}-${s.month}">Hapus</button>
-                  </div>
-                </div>
-              `
-                )
-                .join("")}
+          ? `<div class="table-wrap">
+              <table class="data-table" id="progress-summary-table">
+                <thead><tr>
+                  <th>Bulan</th><th class="num-col">Kas</th><th class="num-col">Investasi</th><th class="num-col">Aset Tetap</th>
+                  <th class="num-col">Total Aset</th><th class="num-col">Utang</th><th class="num-col">Net Worth</th><th class="num-col">% Growth</th><th></th>
+                </tr></thead>
+                <tbody>
+                  ${[...snaps]
+                    .reverse()
+                    .map(
+                      (s) => `<tr>
+                    <td><b>${escapeHtml(s.label)}</b></td>
+                    <td class="num-col">${escapeHtml(s.cash_assets_formatted)}</td>
+                    <td class="num-col">${escapeHtml(s.investment_assets_formatted)}</td>
+                    <td class="num-col">${escapeHtml(s.fixed_assets_formatted)}</td>
+                    <td class="num-col">${escapeHtml(s.total_assets_formatted)}</td>
+                    <td class="num-col text-neg">${escapeHtml(s.total_liabilities_formatted)}</td>
+                    <td class="num-col"><b>${escapeHtml(s.net_worth_formatted)}</b></td>
+                    <td class="num-col"><span class="badge ${s.mom_growth_pct === null ? "badge-neutral" : s.mom_growth_pct >= 0 ? "badge-green" : "badge-red"}">${escapeHtml(s.mom_growth_formatted)}</span></td>
+                    <td><button type="button" class="btn btn-danger-soft btn-xs" data-del-snap="${s.year}-${s.month}">Hapus</button></td>
+                  </tr>`
+                    )
+                    .join("")}
+                </tbody>
+              </table>
             </div>`
           : `<p class="text-muted" style="font-size:0.84rem;">Belum ada snapshot tersimpan.</p>`
       }
@@ -529,19 +700,19 @@ function renderCheckupTab(body, data, app) {
           <div class="form-grid">
             <div class="field">
               <label for="asm-ef">Dana Darurat Khusus (Rp, kosong = otomatis)</label>
-              <input id="asm-ef" name="emergency_fund_override" type="text" class="input num" inputmode="numeric" value="${asm.emergency_fund_override ?? ""}" placeholder="Otomatis: ${escapeHtml(ck.emergency_fund_formatted)}" />
+              <input id="asm-ef" name="emergency_fund_override" type="text" class="input num" inputmode="decimal" data-nominal value="${formatNominalInputValue(asm.emergency_fund_override)}" placeholder="Otomatis: ${escapeHtml(ck.emergency_fund_formatted)}" />
             </div>
             <div class="field">
               <label for="asm-inc">Pendapatan Bulanan (Rp, kosong = otomatis)</label>
-              <input id="asm-inc" name="monthly_income_override" type="text" class="input num" inputmode="numeric" value="${asm.monthly_income_override ?? ""}" placeholder="Otomatis: ${escapeHtml(ck.monthly_income_formatted)}" />
+              <input id="asm-inc" name="monthly_income_override" type="text" class="input num" inputmode="decimal" data-nominal value="${formatNominalInputValue(asm.monthly_income_override)}" placeholder="Otomatis: ${escapeHtml(ck.monthly_income_formatted)}" />
             </div>
             <div class="field">
               <label for="asm-sav">Setoran Investasi & Tabungan / Bulan (Rp)</label>
-              <input id="asm-sav" name="monthly_saving_override" type="text" class="input num" inputmode="numeric" value="${asm.monthly_saving_override ?? ""}" placeholder="Otomatis: ${escapeHtml(ck.monthly_saving_investment_formatted)}" />
+              <input id="asm-sav" name="monthly_saving_override" type="text" class="input num" inputmode="decimal" data-nominal value="${formatNominalInputValue(asm.monthly_saving_override)}" placeholder="Otomatis: ${escapeHtml(ck.monthly_saving_investment_formatted)}" />
             </div>
             <div class="field">
               <label for="asm-exp">Biaya Hidup Bulanan (Rp, opsional)</label>
-              <input id="asm-exp" name="monthly_expense_override" type="text" class="input num" inputmode="numeric" value="${asm.monthly_expense_override ?? ""}" placeholder="Otomatis: ${escapeHtml(ck.monthly_expense_formatted)}" />
+              <input id="asm-exp" name="monthly_expense_override" type="text" class="input num" inputmode="decimal" data-nominal value="${formatNominalInputValue(asm.monthly_expense_override)}" placeholder="Otomatis: ${escapeHtml(ck.monthly_expense_formatted)}" />
             </div>
           </div>
           <div class="form-actions">
@@ -653,11 +824,11 @@ function openAssetEditorDrawer(item, defaultGroup, { state, categories, onSaved 
           </div>
           <div class="field">
             <label for="as-val">Nilai Saat Ini (Rp)</label>
-            <input id="as-val" name="current_value" type="text" class="input num" inputmode="numeric" value="${item ? item.current_value : ""}" placeholder="Contoh: 7500000" required />
+            <input id="as-val" name="current_value" type="text" class="input num" inputmode="decimal" data-nominal value="${item ? formatNominalInputValue(item.current_value) : ""}" placeholder="Contoh: 7.500.000" required />
           </div>
           <div class="field">
             <label for="as-acq">Modal / Harga Beli (Rp, opsional)</label>
-            <input id="as-acq" name="acquisition_value" type="text" class="input num" inputmode="numeric" value="${item ? item.acquisition_value : "0"}" />
+            <input id="as-acq" name="acquisition_value" type="text" class="input num" inputmode="decimal" data-nominal value="${item ? formatNominalInputValue(item.acquisition_value, { keepZero: false }) : ""}" placeholder="Contoh: 7.000.000" />
           </div>
           <div class="field">
             <label for="as-date">Tanggal Pembaruan</label>
@@ -734,11 +905,11 @@ function openLiabilityEditorDrawer(item, defaultGroup, { state, categories, onSa
           </div>
           <div class="field">
             <label for="lb-rem">Sisa Pokok Utang (Rp)</label>
-            <input id="lb-rem" name="remaining_amount" type="text" class="input num" inputmode="numeric" value="${item ? item.remaining_amount : ""}" placeholder="Contoh: 5000000" required />
+            <input id="lb-rem" name="remaining_amount" type="text" class="input num" inputmode="decimal" data-nominal value="${item ? formatNominalInputValue(item.remaining_amount) : ""}" placeholder="Contoh: 5.000.000" required />
           </div>
           <div class="field">
             <label for="lb-inst">Cicilan per Bulan (Rp)</label>
-            <input id="lb-inst" name="monthly_installment" type="text" class="input num" inputmode="numeric" value="${item ? item.monthly_installment : "0"}" />
+            <input id="lb-inst" name="monthly_installment" type="text" class="input num" inputmode="decimal" data-nominal value="${item ? formatNominalInputValue(item.monthly_installment, { keepZero: false }) : ""}" placeholder="Contoh: 450.000" />
           </div>
           <div class="field">
             <label for="lb-due">Jatuh Tempo (Opsional)</label>
@@ -806,23 +977,23 @@ function openManualSnapshotDrawer(data, { state, onSaved }) {
           </div>
           <div class="field">
             <label for="sn-cash">Aset Kas (Rp)</label>
-            <input id="sn-cash" name="cash_assets" type="text" class="input num" inputmode="numeric" value="${nw.cash_assets}" required />
+            <input id="sn-cash" name="cash_assets" type="text" class="input num" inputmode="decimal" data-nominal data-allow-negative="true" value="${formatNominalInputValue(nw.cash_assets)}" placeholder="Contoh: 1.500.000" required />
           </div>
           <div class="field">
             <label for="sn-inv">Aset Investasi (Rp)</label>
-            <input id="sn-inv" name="investment_assets" type="text" class="input num" inputmode="numeric" value="${nw.investment_assets}" required />
+            <input id="sn-inv" name="investment_assets" type="text" class="input num" inputmode="decimal" data-nominal value="${formatNominalInputValue(nw.investment_assets)}" placeholder="Contoh: 1.500.000" required />
           </div>
           <div class="field">
             <label for="sn-fix">Aset Tetap (Rp)</label>
-            <input id="sn-fix" name="fixed_assets" type="text" class="input num" inputmode="numeric" value="${nw.fixed_assets}" required />
+            <input id="sn-fix" name="fixed_assets" type="text" class="input num" inputmode="decimal" data-nominal value="${formatNominalInputValue(nw.fixed_assets)}" placeholder="Contoh: 1.500.000" required />
           </div>
           <div class="field">
             <label for="sn-st">Utang Jangka Pendek (Rp)</label>
-            <input id="sn-st" name="short_term_liabilities" type="text" class="input num" inputmode="numeric" value="${nw.short_term_liabilities}" required />
+            <input id="sn-st" name="short_term_liabilities" type="text" class="input num" inputmode="decimal" data-nominal value="${formatNominalInputValue(nw.short_term_liabilities)}" placeholder="Contoh: 1.500.000" required />
           </div>
           <div class="field">
             <label for="sn-lt">Utang Jangka Panjang (Rp)</label>
-            <input id="sn-lt" name="long_term_liabilities" type="text" class="input num" inputmode="numeric" value="${nw.long_term_liabilities}" required />
+            <input id="sn-lt" name="long_term_liabilities" type="text" class="input num" inputmode="decimal" data-nominal value="${formatNominalInputValue(nw.long_term_liabilities)}" placeholder="Contoh: 1.500.000" required />
           </div>
           <div class="field">
             <label for="sn-notes">Catatan</label>
@@ -852,6 +1023,103 @@ function openManualSnapshotDrawer(data, { state, onSaved }) {
             long_term_liabilities: String(fd.get("long_term_liabilities") || "0"),
             notes: String(fd.get("notes") || ""),
           });
+          showToast(res.message, { type: "success" });
+          closeDrawer();
+          if (typeof onSaved === "function") await onSaved();
+        } catch (err) {
+          showToast(err.message, { type: "error" });
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    },
+  });
+}
+
+function openGoalEditorDrawer(item, { state, data, onSaved }) {
+  const isEdit = Boolean(item);
+  const monthlyExpense = Number(data?.checkup?.monthly_expense || 0);
+  const presets = [
+    { label: "Dana Darurat 6x", name: "Dana Darurat 6x", category: "Dana Darurat", target: monthlyExpense > 0 ? monthlyExpense * 6 : null },
+    { label: "Net Worth Rp100 Juta", name: "Net Worth Rp100 Juta", category: "Net Worth", target: 100_000_000 },
+    { label: "DP Rumah", name: "DP Rumah", category: "DP Rumah", target: null },
+    { label: "Liburan", name: "Liburan", category: "Liburan", target: null },
+  ];
+  openDrawer({
+    title: isEdit ? `Edit Target: ${item.name}` : "Tambah Target Finansial",
+    subtitle: "Isi setoran rutin per bulan kalau ada. Kosongkan untuk pakai rata-rata surplus bulananmu.",
+    html: `
+      <form id="drawer-goal-form">
+        ${
+          isEdit
+            ? ""
+            : `<div class="goal-presets" id="goal-presets">
+                ${presets.map((pr, i) => `<button type="button" class="chip-btn" data-goal-preset="${i}">${escapeHtml(pr.label)}</button>`).join("")}
+              </div>`
+        }
+        <div class="form-grid">
+          <div class="field field-full">
+            <label for="gl-name">Nama Target</label>
+            <input id="gl-name" name="name" type="text" class="input" value="${escapeHtml(item?.name || "")}" placeholder="Misal: Dana Darurat 6x" required />
+          </div>
+          <div class="field">
+            <label for="gl-cat">Kategori</label>
+            <input id="gl-cat" name="category" type="text" class="input" list="gl-cat-list" value="${escapeHtml(item?.category || "")}" placeholder="Misal: Dana Darurat" />
+            <datalist id="gl-cat-list">${GOAL_CATEGORIES.map((c) => `<option value="${escapeHtml(c)}"></option>`).join("")}</datalist>
+          </div>
+          <div class="field">
+            <label for="gl-target">Target Akhir (Rp)</label>
+            <input id="gl-target" name="target_amount" type="text" class="input num" inputmode="decimal" data-nominal value="${item ? formatNominalInputValue(item.target_amount) : ""}" placeholder="Contoh: 30.000.000" required />
+          </div>
+          <div class="field">
+            <label for="gl-current">Sudah Terkumpul (Rp)</label>
+            <input id="gl-current" name="current_amount" type="text" class="input num" inputmode="decimal" data-nominal value="${item ? formatNominalInputValue(item.current_amount, { keepZero: false }) : ""}" placeholder="Contoh: 5.000.000" />
+          </div>
+          <div class="field">
+            <label for="gl-monthly">Setoran Rutin / Bulan (Rp, opsional)</label>
+            <input id="gl-monthly" name="monthly_contribution" type="text" class="input num" inputmode="decimal" data-nominal value="${item ? formatNominalInputValue(item.monthly_contribution, { keepZero: false }) : ""}" placeholder="Contoh: 1.000.000" />
+          </div>
+          <div class="field">
+            <label for="gl-date">Tenggat (opsional)</label>
+            <input id="gl-date" name="target_date" type="date" class="input" value="${escapeHtml(item?.target_date || "")}" />
+          </div>
+          <div class="field field-full">
+            <label for="gl-notes">Catatan (opsional)</label>
+            <input id="gl-notes" name="notes" type="text" class="input" value="${escapeHtml(item?.notes || "")}" placeholder="Misal: Disimpan di reksa dana pasar uang" />
+          </div>
+        </div>
+        <div class="form-actions">
+          <button type="submit" class="btn btn-primary btn-block">${isEdit ? "Simpan Perubahan" : "Tambah Target"}</button>
+        </div>
+      </form>
+    `,
+    onMount(bodyEl) {
+      bodyEl.querySelectorAll("[data-goal-preset]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const pr = presets[Number(btn.dataset.goalPreset)];
+          bodyEl.querySelector("#gl-name").value = pr.name;
+          bodyEl.querySelector("#gl-cat").value = pr.category;
+          if (pr.target) bodyEl.querySelector("#gl-target").value = formatNominalInputValue(pr.target);
+        });
+      });
+      bodyEl.querySelector("#drawer-goal-form").addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        const fd = new FormData(ev.currentTarget);
+        const btn = ev.currentTarget.querySelector('button[type="submit"]');
+        btn.disabled = true;
+        try {
+          const payload = {
+            name: String(fd.get("name") || "").trim(),
+            category: String(fd.get("category") || "").trim() || "Target Lainnya",
+            target_amount: String(fd.get("target_amount") || ""),
+            current_amount: String(fd.get("current_amount") || "0") || "0",
+            monthly_contribution: String(fd.get("monthly_contribution") || "0") || "0",
+            target_date: String(fd.get("target_date") || "").trim() || null,
+            notes: String(fd.get("notes") || ""),
+          };
+          const res = isEdit
+            ? await api.updateFinancialGoal(item.id, payload)
+            : await api.createFinancialGoal(payload);
           showToast(res.message, { type: "success" });
           closeDrawer();
           if (typeof onSaved === "function") await onSaved();

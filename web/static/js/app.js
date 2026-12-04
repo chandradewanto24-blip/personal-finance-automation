@@ -2,7 +2,18 @@
 
 import { api } from "./api.js";
 import { hidePinLockOverlay, showPinLockOverlay } from "./components/pinLock.js";
-import { closeDrawer, confirmDialog, escapeHtml, initTheme, isDrawerOpen, showToast, toggleTheme } from "./utils.js";
+import { openQuickAddModal } from "./components/quickAddModal.js";
+import {
+  applyTheme,
+  closeDrawer,
+  confirmDialog,
+  escapeHtml,
+  initGlobalNominalFormatter,
+  initTheme,
+  isDrawerOpen,
+  showToast,
+  toggleTheme,
+} from "./utils.js";
 import { renderCalendarView } from "./views/calendar.js";
 import { renderDashboardView } from "./views/dashboard.js";
 import { renderSettingsView } from "./views/settings.js";
@@ -20,6 +31,7 @@ const MENU_TITLES = {
 
 const WEALTH_TITLES = {
   networth: "Kekayaan Bersih",
+  cashflow: "Arus Kas",
   progress: "Progress Bulanan",
   checkup: "Financial Checkup",
 };
@@ -29,7 +41,7 @@ const MENU_ORDER = ["dashboard", "calendar", "transactions", "wallets", "setting
 const state = {
   appMode: "daily", // "daily" | "wealth"
   activeMenu: "dashboard",
-  wealthTab: "networth", // "networth" | "progress" | "checkup"
+  wealthTab: "networth", // "networth" | "cashflow" | "progress" | "checkup"
   dashboardTab: "summary",
   txSubTab: "history",
   talanganFilter: "open",
@@ -387,7 +399,7 @@ const app = {
   },
 
   async setWealthTab(tab) {
-    if (!["networth", "progress", "checkup"].includes(tab)) return;
+    if (!["networth", "cashflow", "progress", "checkup"].includes(tab)) return;
     state.appMode = "wealth";
     state.wealthTab = tab;
     closeDrawer();
@@ -404,19 +416,20 @@ const app = {
     window.scrollTo({ top: 0, behavior: "instant" });
   },
 
+  setTheme(theme) {
+    applyTheme(theme);
+    showToast(theme === "dark" ? "Tema Gelap aktif." : "Tema Terang aktif.", {
+      type: "success",
+      duration: 2000,
+    });
+  },
+
+  openQuickAdd(options = {}) {
+    openQuickAddModal(app, options);
+  },
+
   async focusQuickInput() {
-    state.appMode = "daily";
-    if (state.activeMenu === "dashboard" && state.dashboardTab === "summary") {
-      document.getElementById("quick-input-box")?.focus();
-      return;
-    }
-    if (state.activeMenu === "transactions" && state.txSubTab === "history") {
-      document.getElementById("quick-input-box")?.focus();
-      return;
-    }
-    state.dashboardTab = "summary";
-    await app.navigate("dashboard");
-    setTimeout(() => document.getElementById("quick-input-box")?.focus(), 40);
+    app.openQuickAdd();
   },
 
   async handleLockNow() {
@@ -437,7 +450,7 @@ const app = {
     const ok = await confirmDialog({
       title: "Reset semua angka ke 0?",
       message:
-        "Seluruh akun, saldo awal, transaksi, talangan, aset kekayaan, dan target budget akan dikosongkan ke 0. Halaman tetap kosong walau di-refresh.",
+        "Seluruh akun, saldo awal, transaksi, talangan, aset kekayaan, target finansial, dan target budget akan dikosongkan ke 0. Halaman tetap kosong walau di-refresh.",
       okLabel: "Ya, Reset ke 0",
       danger: true,
     });
@@ -456,7 +469,7 @@ const app = {
     const ok = await confirmDialog({
       title: "Isi data contoh simulasi?",
       message:
-        "Database lokal akan diisi 4 bulan data contoh lengkap (budget, alokasi kategori, talangan, dompet, aset kekayaan, utang, dan snapshot Net Worth).",
+        "Database lokal akan diisi 4 bulan data contoh lengkap (budget, alokasi kategori, talangan, dompet, aset kekayaan, utang, target finansial, dan snapshot Net Worth).",
       okLabel: "Isi Data Contoh",
       danger: false,
     });
@@ -512,14 +525,15 @@ function bindGlobalEvents() {
   // Theme toggle
   document.getElementById("btn-theme-toggle")?.addEventListener("click", () => {
     const next = toggleTheme();
-    showToast(next === "dark" ? "Tema TradingView Gelap aktif." : "Tema Bank Indonesia Terang aktif.", {
+    showToast(next === "dark" ? "Tema Gelap aktif." : "Tema Terang aktif.", {
       type: "success",
       duration: 2000,
     });
   });
 
-  // Topbar Catat Cepat & Kunci PIN
-  document.getElementById("btn-topbar-quick")?.addEventListener("click", () => app.focusQuickInput());
+  // Topbar Catat Cepat (Desktop & Mobile) & Kunci PIN
+  document.getElementById("btn-topbar-quick")?.addEventListener("click", () => app.openQuickAdd());
+  document.getElementById("btn-mobile-quick")?.addEventListener("click", () => app.openQuickAdd());
   document.getElementById("btn-lock-app")?.addEventListener("click", () => app.handleLockNow());
 
   // Drawer Close
@@ -560,7 +574,7 @@ function bindGlobalEvents() {
 
     if (ev.key === "/") {
       ev.preventDefault();
-      app.focusQuickInput();
+      app.openQuickAdd();
       return;
     }
 
@@ -574,6 +588,7 @@ function bindGlobalEvents() {
 
 async function bootstrap() {
   initTheme();
+  initGlobalNominalFormatter();
   bindGlobalEvents();
   try {
     const authStatus = await api.getAuthStatus();

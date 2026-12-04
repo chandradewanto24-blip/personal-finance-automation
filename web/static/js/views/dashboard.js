@@ -408,13 +408,13 @@ function renderSummaryTab(tabBody, data, app) {
   tabBody.querySelector("#btn-onboard-period")?.addEventListener("click", openPlannerTab);
   tabBody.querySelector("#btn-edit-allocations")?.addEventListener("click", openPlannerTab);
   tabBody.querySelector("#btn-hero-edit-period")?.addEventListener("click", () => {
-    openBudgetPeriodEditor(period, { onSaved: () => app.refreshAll() });
+    openBudgetPeriodEditor({ ...period, exists: Boolean(data.period_exists) }, { onSaved: () => app.refreshAll() });
   });
   tabBody.querySelector("#btn-onboard-account")?.addEventListener("click", () => {
     openAccountEditor(null, { state, onSaved: () => app.refreshAll() });
   });
   tabBody.querySelector("#btn-onboard-quick")?.addEventListener("click", () => {
-    tabBody.querySelector("#quick-input-box")?.focus();
+    app.openQuickAdd();
   });
   tabBody.querySelector("#btn-onboard-demo")?.addEventListener("click", () => app.handleLoadDemo());
   tabBody.querySelector("#btn-go-wallets")?.addEventListener("click", () => app.navigate("wallets"));

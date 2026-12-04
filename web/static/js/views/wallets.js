@@ -2,7 +2,7 @@
 
 import { api } from "../api.js";
 import { openAccountEditor } from "../components/editors.js";
-import { confirmDialog, escapeHtml, showToast } from "../utils.js";
+import { confirmDialog, escapeHtml, parseNominal, showToast } from "../utils.js";
 
 export async function renderWalletsView(container, app) {
   const { state } = app;
@@ -189,7 +189,7 @@ function renderIncomesSubTab(slot, data, activeAccounts, incomeSources, app) {
               </div>
               <div class="field">
                 <label for="inc-amount">Nominal (Rp)</label>
-                <input id="inc-amount" name="amount" type="text" class="input num" placeholder="Contoh: 8500000" inputmode="numeric" required />
+                <input id="inc-amount" name="amount" type="text" class="input num" placeholder="Contoh: 8.500.000" inputmode="decimal" data-nominal required />
               </div>
               <div class="field">
                 <label for="inc-acc">Masuk ke Akun</label>
@@ -330,11 +330,11 @@ function renderTransfersSubTab(slot, data, activeAccounts, app) {
               </div>
               <div class="field">
                 <label for="tr-amount">Nominal Transfer (Rp)</label>
-                <input id="tr-amount" name="amount" type="text" class="input num" placeholder="Contoh: 250000" inputmode="numeric" required />
+                <input id="tr-amount" name="amount" type="text" class="input num" placeholder="Contoh: 250.000" inputmode="decimal" data-nominal required />
               </div>
               <div class="field">
                 <label for="tr-fee">Biaya Admin (Rp)</label>
-                <input id="tr-fee" name="fee_amount" type="text" class="input num" value="0" inputmode="numeric" />
+                <input id="tr-fee" name="fee_amount" type="text" class="input num" value="" placeholder="Contoh: 2.500 (opsional)" inputmode="decimal" data-nominal />
               </div>
               <div class="field">
                 <label for="tr-notes">Catatan</label>
@@ -434,7 +434,7 @@ function renderReconcileSubTab(slot, data, activeAccounts, app) {
               </div>
               <div class="field">
                 <label for="rec-actual">Saldo Asli Sekarang (Rp)</label>
-                <input id="rec-actual" name="actual_balance" type="text" class="input num" placeholder="Contoh: 1250000" inputmode="numeric" required />
+                <input id="rec-actual" name="actual_balance" type="text" class="input num" placeholder="Contoh: 1.250.000,50" inputmode="decimal" data-nominal data-allow-negative="true" required />
               </div>
               <div class="field field-full">
                 <label for="rec-notes">Catatan (Opsional)</label>

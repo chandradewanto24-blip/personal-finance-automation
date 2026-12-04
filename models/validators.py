@@ -1,12 +1,13 @@
 """Validasi ketat input pengguna dengan pesan error Bahasa Indonesia.
 
 Aturan utama:
-- Seluruh nominal uang wajib berupa integer rupiah (menolak float, boolean, atau teks desimal).
+- Seluruh nominal uang mendukung presisi hingga 2 angka desimal/sen (menolak boolean, NaN, atau >2 angka sen).
 - Transaksi wajib memiliki nominal > 0, kategori valid, tanggal valid, dan deskripsi wajar.
 """
 
 from __future__ import annotations
 
+from decimal import Decimal
 from datetime import date, datetime
 from typing import Any
 
@@ -17,7 +18,12 @@ from config.settings import (
     ALLOWED_REIMBURSEMENT_DIRECTIONS,
     VALIDATION_LIMITS,
 )
-
+from utils.formatting import (
+    MoneyAmount,
+    parse_nominal_decimal,
+    to_money_decimal,
+    to_money_number,
+)
 
 
 class ValidationError(ValueError):
@@ -29,50 +35,29 @@ def validate_rupiah_amount(
     field_label: str = "Nominal",
     *,
     allow_zero: bool = False,
-) -> int:
-    """Memvalidasi nominal uang agar murni integer rupiah (bukan float/bool)."""
+    allow_negative: bool = False,
+) -> MoneyAmount:
+    """Memvalidasi nominal uang mendukung hingga 2 angka sen (contoh: 745.142,89 atau 3.000.000)."""
     if value is None or isinstance(value, bool):
-        raise ValidationError(f"{field_label} wajib diisi berupa bilangan bulat rupiah.")
+        raise ValidationError(f"{field_label} wajib diisi berupa angka nominal rupiah.")
 
-    if isinstance(value, float):
-        raise ValidationError(
-            f"{field_label} tidak boleh menggunakan angka desimal (float). Gunakan bilangan bulat rupiah."
+    try:
+        parsed = parse_nominal_decimal(
+            value,
+            field_label=field_label,
+            allow_zero=allow_zero,
+            allow_negative=allow_negative,
         )
+    except ValueError as exc:
+        raise ValidationError(str(exc)) from exc
 
-    if isinstance(value, str):
-        cleaned = value.strip().replace(".", "").replace(",", "")
-        if "." in value or "," in value:
-            # Cek apakah tanda titik/koma digunakan sebagai desimal (misal "10000.5" atau "100,5")
-            parts_dot = value.strip().split(".")
-            parts_comma = value.strip().split(",")
-            if (len(parts_dot) == 2 and len(parts_dot[1]) != 3) or (
-                len(parts_comma) == 2 and len(parts_comma[1]) != 3
-            ):
-                raise ValidationError(
-                    f"{field_label} tidak boleh menggunakan desimal. Masukkan bilangan bulat rupiah (contoh: 100000)."
-                )
-        if not cleaned or not (cleaned.isdigit() or (cleaned.startswith("-") and cleaned[1:].isdigit())):
-            raise ValidationError(
-                f"{field_label} harus berupa angka bulat rupiah yang valid (contoh: 100000)."
-            )
-        parsed = int(cleaned)
-    elif isinstance(value, int):
-        parsed = value
-    else:
-        raise ValidationError(f"{field_label} harus berupa bilangan bulat rupiah.")
-
-    min_allowed = 0 if allow_zero else VALIDATION_LIMITS.min_amount_rupiah
-    if parsed < min_allowed:
-        if allow_zero:
-            raise ValidationError(f"{field_label} tidak boleh bernilai negatif.")
-        raise ValidationError(f"{field_label} wajib lebih besar dari Rp0.")
-
-    if parsed > VALIDATION_LIMITS.max_amount_rupiah:
+    max_limit = Decimal(VALIDATION_LIMITS.max_amount_rupiah)
+    if abs(parsed) > max_limit:
         raise ValidationError(
             f"{field_label} melebihi batas maksimum yang wajar (Rp1.000.000.000.000)."
         )
 
-    return parsed
+    return to_money_number(parsed)
 
 
 def validate_date_value(value: Any, field_label: str = "Tanggal") -> date:
@@ -490,14 +475,14 @@ def validate_reimbursement_input(
         raise ValidationError("Jumlah orang untuk bagi rata harus bilangan bulat antara 1 sampai 100.")
 
     if clean_dir == "receivable":
-        if clean_personal >= clean_total:
+        if to_money_decimal(clean_personal) >= to_money_decimal(clean_total):
             raise ValidationError(
                 "Untuk 'Saya Talangin', porsi pribadi harus lebih kecil dari total tagihan agar ada nominal piutang."
             )
-        derived_reimb = clean_total - clean_personal
+        derived_reimb = to_money_number(to_money_decimal(clean_total) - to_money_decimal(clean_personal))
         if reimbursable_amount is not None:
             clean_reimb = validate_rupiah_amount(reimbursable_amount, "Nominal piutang talangan", allow_zero=False)
-            if clean_reimb != derived_reimb:
+            if to_money_decimal(clean_reimb) != to_money_decimal(derived_reimb):
                 clean_reimb = derived_reimb
         else:
             clean_reimb = derived_reimb
@@ -506,10 +491,10 @@ def validate_reimbursement_input(
         if reimbursable_amount is not None:
             clean_reimb = validate_rupiah_amount(reimbursable_amount, "Nominal utang ke teman", allow_zero=False)
         else:
-            clean_reimb = clean_personal if clean_personal > 0 else clean_total
-        if clean_reimb > clean_total:
+            clean_reimb = clean_personal if to_money_decimal(clean_personal) > Decimal("0.00") else clean_total
+        if to_money_decimal(clean_reimb) > to_money_decimal(clean_total):
             raise ValidationError("Nominal utang ke teman tidak boleh melebihi total tagihan.")
-        if clean_personal > clean_reimb:
+        if to_money_decimal(clean_personal) > to_money_decimal(clean_reimb):
             raise ValidationError("Porsi pribadi yang memotong budget tidak boleh melebihi nominal utang ke teman.")
 
     clean_cat_id: int | None
@@ -650,16 +635,15 @@ def validate_net_worth_snapshot_input(
 
     clean_date = validate_date_value(snapshot_date, "Tanggal snapshot")
     # Aset kas boleh negatif apabila akun utama mengalami overdraft, sedangkan lainnya >= 0.
-    if isinstance(cash_assets, bool) or isinstance(cash_assets, float):
-        raise ValidationError("Aset kas harus berupa bilangan bulat rupiah.")
-    clean_cash = int(cash_assets)
+    clean_cash = validate_rupiah_amount(cash_assets, "Aset kas", allow_zero=True, allow_negative=True)
     clean_inv = validate_rupiah_amount(investment_assets, "Aset investasi", allow_zero=True)
     clean_fix = validate_rupiah_amount(fixed_assets, "Aset tetap", allow_zero=True)
     clean_st = validate_rupiah_amount(short_term_liabilities, "Utang jangka pendek", allow_zero=True)
     clean_lt = validate_rupiah_amount(long_term_liabilities, "Utang jangka panjang", allow_zero=True)
-    total_assets = clean_cash + clean_inv + clean_fix
-    total_liabilities = clean_st + clean_lt
-    net_worth = total_assets - total_liabilities
+
+    total_assets_d = to_money_decimal(clean_cash) + to_money_decimal(clean_inv) + to_money_decimal(clean_fix)
+    total_liab_d = to_money_decimal(clean_st) + to_money_decimal(clean_lt)
+    net_worth_d = total_assets_d - total_liab_d
     clean_notes = validate_description(notes)
 
     return {
@@ -669,11 +653,53 @@ def validate_net_worth_snapshot_input(
         "cash_assets": clean_cash,
         "investment_assets": clean_inv,
         "fixed_assets": clean_fix,
-        "total_assets": total_assets,
+        "total_assets": to_money_number(total_assets_d),
         "short_term_liabilities": clean_st,
         "long_term_liabilities": clean_lt,
-        "total_liabilities": total_liabilities,
-        "net_worth": net_worth,
+        "total_liabilities": to_money_number(total_liab_d),
+        "net_worth": to_money_number(net_worth_d),
+        "notes": clean_notes,
+    }
+
+
+def validate_financial_goal_input(
+    *,
+    name: Any,
+    category: Any = "Target Lainnya",
+    target_amount: Any,
+    current_amount: Any = 0,
+    monthly_contribution: Any = 0,
+    target_date: Any = None,
+    notes: Any = "",
+) -> dict[str, Any]:
+    """Memvalidasi input Target Finansial (Financial Goals)."""
+    if not isinstance(name, str) or not name.strip():
+        raise ValidationError("Nama target finansial wajib diisi.")
+    clean_name = name.strip()
+    if len(clean_name) > 80:
+        raise ValidationError("Nama target finansial maksimal 80 karakter.")
+
+    clean_cat = category.strip() if isinstance(category, str) and category.strip() else "Target Lainnya"
+    if len(clean_cat) > 60:
+        raise ValidationError("Kategori target maksimal 60 karakter.")
+
+    clean_target = validate_rupiah_amount(target_amount, "Target nominal", allow_zero=False)
+    clean_current = validate_rupiah_amount(current_amount, "Dana terkumpul", allow_zero=True)
+    clean_monthly = validate_rupiah_amount(monthly_contribution, "Target setoran bulanan", allow_zero=True)
+    clean_due = (
+        validate_date_value(target_date, "Target tanggal tercapai")
+        if target_date is not None and str(target_date).strip()
+        else None
+    )
+    clean_notes = validate_description(notes)
+
+    return {
+        "name": clean_name,
+        "category": clean_cat,
+        "target_amount": clean_target,
+        "current_amount": clean_current,
+        "monthly_contribution": clean_monthly,
+        "target_date": clean_due,
         "notes": clean_notes,
     }
 

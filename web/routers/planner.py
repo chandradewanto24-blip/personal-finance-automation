@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, Query
 
 from config.settings import ACCOUNT_TYPE_LABELS
 from services.budget_service import BudgetControlService, _KEEP_EXISTING
-from utils.formatting import format_month_year, format_rupiah, format_signed_rupiah
+from utils.formatting import format_month_year, format_rupiah, format_signed_rupiah, sum_money, to_money_number
 from web.deps import (
     get_service,
     parse_rupiah_input,
@@ -36,27 +36,38 @@ def _serialize_planner_payload(
 
     funding_sources = []
     for src in state["funding_sources"]:
+        curr_b = to_money_number(src["current_balance"])
+        drawn_a = to_money_number(src["drawn_amount"])
+        rem_b = to_money_number(src["remaining_safe_balance"])
         funding_sources.append(
             {
                 **src,
+                "current_balance": curr_b,
+                "drawn_amount": drawn_a,
+                "remaining_safe_balance": rem_b,
                 "account_type_label": ACCOUNT_TYPE_LABELS.get(src["account_type"], src["account_type"]),
-                "current_balance_formatted": format_rupiah(int(src["current_balance"])),
-                "drawn_amount_formatted": format_rupiah(int(src["drawn_amount"])),
-                "remaining_safe_balance_formatted": format_rupiah(int(src["remaining_safe_balance"])),
+                "current_balance_formatted": format_rupiah(curr_b),
+                "drawn_amount_formatted": format_rupiah(drawn_a),
+                "remaining_safe_balance_formatted": format_rupiah(rem_b),
             }
         )
 
     category_allocations = []
     for row in state["category_allocations"]:
-        alloc_amt = int(row["allocated_amount"])
-        spent_amt = int(row["spent_amount"])
-        rem_amt = int(row["remaining_amount"])
-        used_pct = round((spent_amt / alloc_amt) * 100.0, 1) if alloc_amt > 0 else 0.0
+        alloc_amt = to_money_number(row["allocated_amount"])
+        daily_amt = to_money_number(row["daily_amount"])
+        spent_amt = to_money_number(row["spent_amount"])
+        rem_amt = to_money_number(row["remaining_amount"])
+        used_pct = round((float(spent_amt) / float(alloc_amt)) * 100.0, 1) if alloc_amt > 0 else 0.0
         category_allocations.append(
             {
                 **row,
+                "allocated_amount": alloc_amt,
+                "daily_amount": daily_amt,
+                "spent_amount": spent_amt,
+                "remaining_amount": rem_amt,
                 "allocated_amount_formatted": format_rupiah(alloc_amt),
-                "daily_amount_formatted": format_rupiah(int(row["daily_amount"])),
+                "daily_amount_formatted": format_rupiah(daily_amt),
                 "spent_amount_formatted": format_rupiah(spent_amt),
                 "remaining_amount_formatted": format_signed_rupiah(rem_amt),
                 "used_pct": used_pct,
@@ -65,6 +76,7 @@ def _serialize_planner_payload(
         )
 
     projection = service.get_projection_insights(year, month, as_of_date=ref_date)
+    total_from_accounts = sum_money(s["drawn_amount"] for s in funding_sources)
 
     return sanitize_payload(
         {
@@ -76,10 +88,8 @@ def _serialize_planner_payload(
             "funding_mode": state["funding_mode"],
             "period": serialize_period(period, exists=period_exists),
             "funding_sources": funding_sources,
-            "total_from_accounts": sum(int(s["drawn_amount"]) for s in funding_sources),
-            "total_from_accounts_formatted": format_rupiah(
-                sum(int(s["drawn_amount"]) for s in funding_sources)
-            ),
+            "total_from_accounts": total_from_accounts,
+            "total_from_accounts_formatted": format_rupiah(total_from_accounts),
             "category_allocations": category_allocations,
             "total_allocated_pct": int(state["total_allocated_pct"]),
             "presets": state["presets"],

@@ -1,13 +1,15 @@
-"""Definisi dataclass domain dan hasil perhitungan budgeting Phase 1.
+"""Definisi dataclass domain dan hasil perhitungan budgeting serta kekayaan.
 
-Seluruh nilai moneter menggunakan tipe `int` (integer rupiah), bukan `float`,
-untuk menghindari kesalahan pembulatan floating-point.
+Seluruh nilai moneter mendukung presisi 2 angka desimal (sen) yang dihitung
+dengan `Decimal` dan disimpan sebagai `int | float` bersih tanpa error floating-point.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import date, datetime
+
+MoneyAmount = int | float
 
 
 @dataclass
@@ -17,22 +19,21 @@ class BudgetPeriod:
     id: int | None
     year: int
     month: int
-    monthly_budget: int
-    default_daily_budget: int
+    monthly_budget: MoneyAmount
+    default_daily_budget: MoneyAmount
     savings_percentage: int = 80
     reward_percentage: int = 10
     next_month_buffer_percentage: int = 10
-    maximum_reward: int = 100_000
+    maximum_reward: MoneyAmount = 100_000
     period_closed: bool = False
     closed_at: datetime | None = None
     rollover_release_percentage: int = 100
-    max_daily_rollover_cap: int | None = None
-    protected_savings_buffer: int = 0
+    max_daily_rollover_cap: MoneyAmount | None = None
+    protected_savings_buffer: MoneyAmount = 0
     reward_disbursed_at: datetime | None = None
     funding_mode: str = "manual"  # "manual" | "accounts"
     created_at: datetime | None = None
     updated_at: datetime | None = None
-
 
 
 @dataclass
@@ -54,7 +55,7 @@ class Transaction:
     id: int | None
     transaction_date: date
     transaction_type: str
-    amount: int
+    amount: MoneyAmount
     category_id: int | None
     description: str = ""
     is_reward: bool = False
@@ -83,28 +84,28 @@ class DailyBudgetSummary:
     """Ringkasan perhitungan budget untuk satu hari kalender."""
 
     target_date: date
-    daily_base_budget: int
-    opening_rollover: int
-    available_before_monthly_cap: int
-    monthly_remaining_before_today: int
-    effective_available_today: int
-    actual_today: int
-    reward_spending_today: int
-    closing_rollover: int
+    daily_base_budget: MoneyAmount
+    opening_rollover: MoneyAmount
+    available_before_monthly_cap: MoneyAmount
+    monthly_remaining_before_today: MoneyAmount
+    effective_available_today: MoneyAmount
+    actual_today: MoneyAmount
+    reward_spending_today: MoneyAmount
+    closing_rollover: MoneyAmount
     is_monthly_cap_applied: bool
     guardrail_message: str | None
     is_elapsed: bool
     is_adherent: bool | None
     status_label: str
     status_tone: str  # "green" | "yellow" | "red" | "neutral"
-    total_cash_outflow_today: int = 0
-    usable_opening_rollover: int = 0
+    total_cash_outflow_today: MoneyAmount = 0
+    usable_opening_rollover: MoneyAmount = 0
     rollover_guardrail_applied: bool = False
 
 
 @dataclass(frozen=True)
 class WeeklyBudgetSummary:
-    """Ringkasan agregasi mingguan berdasarkan minggu kalender Senin–Minggu."""
+    """Ringkasan agregasi mingguan berdasarkan minggu kalender Senin sampai Minggu."""
 
     week_number: int
     start_date: date
@@ -113,17 +114,17 @@ class WeeklyBudgetSummary:
     is_partial_week: bool
     completed_days_count: int
     adherent_days_count: int
-    planned_base_budget: int
-    opening_rollover: int
-    total_available: int
-    actual_expenses: int
-    closing_rollover: int
-    variance: int
+    planned_base_budget: MoneyAmount
+    opening_rollover: MoneyAmount
+    total_available: MoneyAmount
+    actual_expenses: MoneyAmount
+    closing_rollover: MoneyAmount
+    variance: MoneyAmount
     adherence_percentage: float | None
     status_label: str
     status_tone: str
-    reward_expenses: int = 0
-    total_cash_outflow: int = 0
+    reward_expenses: MoneyAmount = 0
+    total_cash_outflow: MoneyAmount = 0
 
 
 @dataclass(frozen=True)
@@ -135,10 +136,10 @@ class ForecastSummary:
     total_days_in_month: int
     elapsed_days: int
     remaining_days: int
-    actual_to_date: int
-    average_daily_spending: int
-    projected_end_of_month_spending: int
-    projected_surplus_or_deficit: int
+    actual_to_date: MoneyAmount
+    average_daily_spending: MoneyAmount
+    projected_end_of_month_spending: MoneyAmount
+    projected_surplus_or_deficit: MoneyAmount
     is_projected_deficit: bool
     status_label: str
     status_tone: str
@@ -153,11 +154,11 @@ class MonthlyBudgetSummary:
     month: int
     reference_date: date
     period_status: str
-    monthly_budget: int
-    default_daily_budget: int
-    expenses_to_date: int
-    reward_expenses_to_date: int
-    remaining_budget: int
+    monthly_budget: MoneyAmount
+    default_daily_budget: MoneyAmount
+    expenses_to_date: MoneyAmount
+    reward_expenses_to_date: MoneyAmount
+    remaining_budget: MoneyAmount
     budget_utilization_pct: float
     total_days_in_month: int
     elapsed_days: int
@@ -166,11 +167,11 @@ class MonthlyBudgetSummary:
     pacing_index: float | None
     pacing_status_label: str
     pacing_status_tone: str
-    average_daily_spending: int
-    required_daily_spending_limit: int | None
-    projected_end_of_month_spending: int
-    projected_surplus_or_deficit: int
-    accumulated_rollover: int
+    average_daily_spending: MoneyAmount
+    required_daily_spending_limit: MoneyAmount | None
+    projected_end_of_month_spending: MoneyAmount
+    projected_surplus_or_deficit: MoneyAmount
+    accumulated_rollover: MoneyAmount
     adherent_days_count: int
     daily_adherence_pct: float | None
     daily_adherence_status_label: str
@@ -179,11 +180,11 @@ class MonthlyBudgetSummary:
     weekly_adherence_status_label: str
     weekly_adherence_status_tone: str
     active_transaction_count: int
-    core_budget_expense: int = 0
-    reward_expense: int = 0
-    total_cash_outflow: int = 0
-    total_cash_inflow: int = 0
-    net_cash_flow: int = 0
+    core_budget_expense: MoneyAmount = 0
+    reward_expense: MoneyAmount = 0
+    total_cash_outflow: MoneyAmount = 0
+    total_cash_inflow: MoneyAmount = 0
+    net_cash_flow: MoneyAmount = 0
 
 
 @dataclass
@@ -193,8 +194,8 @@ class Account:
     id: int | None
     name: str
     account_type: str  # "bank" | "ewallet" | "cash" | "savings" | "reward_wallet"
-    initial_balance: int = 0
-    current_balance: int = 0
+    initial_balance: MoneyAmount = 0
+    current_balance: MoneyAmount = 0
     is_active: bool = True
     created_at: datetime | None = None
     updated_at: datetime | None = None
@@ -208,7 +209,7 @@ class IncomeEntry:
     period_id: int | None
     account_id: int
     entry_date: date
-    amount: int
+    amount: MoneyAmount
     source: str
     notes: str = ""
     is_deleted: bool = False
@@ -225,8 +226,8 @@ class AccountTransfer:
     from_account_id: int
     to_account_id: int
     transfer_date: date
-    amount: int
-    fee_amount: int = 0
+    amount: MoneyAmount
+    fee_amount: MoneyAmount = 0
     notes: str = ""
     fee_transaction_id: int | None = None
     created_at: datetime | None = None
@@ -241,9 +242,9 @@ class BalanceReconciliation:
     id: int | None
     account_id: int
     reconciliation_date: date
-    system_balance: int
-    actual_balance: int
-    discrepancy_amount: int
+    system_balance: MoneyAmount
+    actual_balance: MoneyAmount
+    discrepancy_amount: MoneyAmount
     notes: str = ""
     created_at: datetime | None = None
     account_name: str | None = None
@@ -253,10 +254,10 @@ class BalanceReconciliation:
 class LedgerSummary:
     """Ringkasan agregat seluruh akun personal ledger."""
 
-    total_net_worth: int
-    liquid_balance: int  # bank + ewallet + cash
-    savings_balance: int  # savings
-    reward_wallet_balance: int  # reward_wallet
+    total_net_worth: MoneyAmount
+    liquid_balance: MoneyAmount  # bank + ewallet + cash
+    savings_balance: MoneyAmount  # savings
+    reward_wallet_balance: MoneyAmount  # reward_wallet
     active_account_count: int
     accounts: list[Account] = field(default_factory=list)
 
@@ -266,8 +267,8 @@ class RewardDisbursementResult:
     """Hasil penyaluran alokasi tabungan dan reward periode tertutup ke akun tujuan."""
 
     period: BudgetPeriod
-    savings_amount: int
-    reward_amount: int
+    savings_amount: MoneyAmount
+    reward_amount: MoneyAmount
     savings_transfer: AccountTransfer | None
     reward_transfer: AccountTransfer | None
 
@@ -322,14 +323,14 @@ class RewardEvaluation:
     is_unlocked: bool
     status_label: str
     status_tone: str
-    verified_monthly_savings: int
-    savings_allocation: int
-    reward_allowance: int
-    next_month_buffer: int
-    projected_savings_allocation: int
-    projected_reward_allowance: int
-    projected_next_month_buffer: int
-    maximum_reward: int
+    verified_monthly_savings: MoneyAmount
+    savings_allocation: MoneyAmount
+    reward_allowance: MoneyAmount
+    next_month_buffer: MoneyAmount
+    projected_savings_allocation: MoneyAmount
+    projected_reward_allowance: MoneyAmount
+    projected_next_month_buffer: MoneyAmount
+    maximum_reward: MoneyAmount
     savings_percentage: int
     reward_percentage: int
     next_month_buffer_percentage: int
@@ -351,7 +352,7 @@ class CategoryBreakdownItem:
 
     category_id: int | None
     category_name: str
-    total_amount: int
+    total_amount: MoneyAmount
     transaction_count: int
     percentage_of_expenses: float
 
@@ -384,7 +385,7 @@ class BudgetAllocation:
     month: int
     category_id: int
     percentage: int
-    allocated_amount: int = 0
+    allocated_amount: MoneyAmount = 0
     category_name: str | None = None
     updated_at: datetime | None = None
 
@@ -398,7 +399,7 @@ class BudgetFundingSource:
     month: int
     account_id: int
     percentage: int
-    drawn_amount: int = 0
+    drawn_amount: MoneyAmount = 0
     account_name: str | None = None
     updated_at: datetime | None = None
 
@@ -409,16 +410,16 @@ class ProjectionInsights:
 
     period_status: str
     remaining_days: int
-    adaptive_daily_safe_limit: int
-    delta_vs_base_daily: int
-    burn_rate_daily: int
+    adaptive_daily_safe_limit: MoneyAmount
+    delta_vs_base_daily: MoneyAmount
+    burn_rate_daily: MoneyAmount
     burn_rate_pct_of_base: float
     outcome_status: str  # "surplus" | "depleting" | "depleted" | "not_started" | "completed"
     outcome_tone: str  # "green" | "yellow" | "red" | "neutral"
     outcome_label: str
     estimated_depletion_date: date | None
     days_until_depleted: int | None
-    projected_end_balance: int
+    projected_end_balance: MoneyAmount
     headline: str
     detail: str
 
@@ -433,9 +434,9 @@ class ReimbursementEntry:
     counterparty: str
     description: str
     category_id: int | None
-    total_amount: int
-    personal_share: int
-    reimbursable_amount: int
+    total_amount: MoneyAmount
+    personal_share: MoneyAmount
+    reimbursable_amount: MoneyAmount
     split_count: int = 1
     account_id: int | None = None
     linked_transaction_id: int | None = None
@@ -459,8 +460,8 @@ class WealthAsset:
     asset_group: str  # "investment" | "fixed"
     category: str
     name: str
-    current_value: int
-    acquisition_value: int = 0
+    current_value: MoneyAmount
+    acquisition_value: MoneyAmount = 0
     updated_date: date | None = None
     notes: str = ""
     created_at: datetime | None = None
@@ -475,8 +476,8 @@ class WealthLiability:
     liability_group: str  # "short_term" | "long_term"
     category: str
     name: str
-    remaining_amount: int
-    monthly_installment: int = 0
+    remaining_amount: MoneyAmount
+    monthly_installment: MoneyAmount = 0
     due_date: date | None = None
     notes: str = ""
     created_at: datetime | None = None
@@ -491,14 +492,30 @@ class NetWorthSnapshot:
     year: int
     month: int
     snapshot_date: date
-    cash_assets: int
-    investment_assets: int
-    fixed_assets: int
-    total_assets: int
-    short_term_liabilities: int
-    long_term_liabilities: int
-    total_liabilities: int
-    net_worth: int
+    cash_assets: MoneyAmount
+    investment_assets: MoneyAmount
+    fixed_assets: MoneyAmount
+    total_assets: MoneyAmount
+    short_term_liabilities: MoneyAmount
+    long_term_liabilities: MoneyAmount
+    total_liabilities: MoneyAmount
+    net_worth: MoneyAmount
+    notes: str = ""
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+
+
+@dataclass
+class FinancialGoal:
+    """Target finansial (Dana Darurat, Target Net Worth, DP Rumah, Liburan, dll.)."""
+
+    id: int | None
+    name: str
+    category: str
+    target_amount: MoneyAmount
+    current_amount: MoneyAmount = 0
+    monthly_contribution: MoneyAmount = 0
+    target_date: date | None = None
     notes: str = ""
     created_at: datetime | None = None
     updated_at: datetime | None = None
@@ -528,15 +545,15 @@ class FinancialCheckupReport:
     overall_score: int
     overall_status_label: str
     overall_status_tone: str
-    monthly_income: int
-    monthly_living_expense: int
-    monthly_debt_payment: int
-    monthly_saving_investment: int
-    net_cash_flow: int
-    emergency_fund_balance: int
-    emergency_expense_basis: int
-    total_assets: int
-    total_liabilities: int
+    monthly_income: MoneyAmount
+    monthly_living_expense: MoneyAmount
+    monthly_debt_payment: MoneyAmount
+    monthly_saving_investment: MoneyAmount
+    net_cash_flow: MoneyAmount
+    emergency_fund_balance: MoneyAmount
+    emergency_expense_basis: MoneyAmount
+    total_assets: MoneyAmount
+    total_liabilities: MoneyAmount
     income_source_note: str
     saving_source_note: str
     emergency_source_note: str

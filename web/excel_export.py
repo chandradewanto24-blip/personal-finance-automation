@@ -23,7 +23,7 @@ from config.settings import ACCOUNT_TYPE_LABELS
 from services.budget_service import BudgetControlService
 from utils.budget_calendar import classify_calendar_day_status
 from utils.date_utils import INDONESIAN_WEEKDAYS, get_month_date_range
-from utils.formatting import format_month_year
+from utils.formatting import format_month_year, to_money_decimal, to_money_number
 from web.deps import KPI_FRIENDLY_LABELS, sanitize_copy
 
 SHEET_NAMES: tuple[str, ...] = (
@@ -36,8 +36,20 @@ SHEET_NAMES: tuple[str, ...] = (
 )
 
 RUPIAH_FMT = '"Rp"#,##0;-"Rp"#,##0;"Rp"0'
+RUPIAH_DEC_FMT = '"Rp"#,##0.00;-"Rp"#,##0.00;"Rp"0'
 SIGNED_RUPIAH_FMT = '+"Rp"#,##0;-"Rp"#,##0;"Rp"0'
+SIGNED_RUPIAH_DEC_FMT = '+"Rp"#,##0.00;-"Rp"#,##0.00;"Rp"0'
 PCT_FMT = "0.0%"
+
+
+def _apply_money_format(cell: Any, value: Any, *, signed: bool = False) -> None:
+    dec = to_money_decimal(value)
+    has_cents = dec != dec.to_integral_value()
+    if signed:
+        cell.number_format = SIGNED_RUPIAH_DEC_FMT if has_cents else SIGNED_RUPIAH_FMT
+    else:
+        cell.number_format = RUPIAH_DEC_FMT if has_cents else RUPIAH_FMT
+
 
 _NAVY_FILL = PatternFill("solid", fgColor="0B2A4A")
 _SUBHEADER_FILL = PatternFill("solid", fgColor="EBF1F6")
@@ -241,9 +253,9 @@ def build_excel_workbook_bytes(
         ms = snap.monthly_summary
         rw = snap.reward_evaluation
 
-        target_monthly = int(ms.monthly_budget) if exists else 0
-        target_daily = int(ms.default_daily_budget) if exists else 0
-        remaining_bgt = int(ms.remaining_budget) if exists else 0
+        target_monthly = to_money_number(ms.monthly_budget) if exists else 0
+        target_daily = to_money_number(ms.default_daily_budget) if exists else 0
+        remaining_bgt = to_money_number(ms.remaining_budget) if exists else 0
         status_p = (
             "Belum Diatur"
             if not exists
@@ -255,23 +267,23 @@ def build_excel_workbook_bytes(
             status_p,
             target_monthly,
             target_daily,
-            int(ms.core_budget_expense),
-            int(ms.reward_expense),
-            int(ms.total_cash_outflow),
-            int(ms.total_cash_inflow),
-            int(ms.net_cash_flow),
+            to_money_number(ms.core_budget_expense),
+            to_money_number(ms.reward_expense),
+            to_money_number(ms.total_cash_outflow),
+            to_money_number(ms.total_cash_inflow),
+            to_money_number(ms.net_cash_flow),
             remaining_bgt,
             (ms.daily_adherence_pct / 100.0) if (exists and ms.daily_adherence_pct is not None) else 0.0,
             (ms.weekly_adherence_pct / 100.0) if (exists and ms.weekly_adherence_pct is not None) else 0.0,
             "Belum Diatur" if not exists else sanitize_copy(rw.status_label),
-            int(rw.savings_allocation) if exists else 0,
-            int(rw.reward_allowance) if exists else 0,
-            int(rw.next_month_buffer) if exists else 0,
+            to_money_number(rw.savings_allocation) if exists else 0,
+            to_money_number(rw.reward_allowance) if exists else 0,
+            to_money_number(rw.next_month_buffer) if exists else 0,
         ]
         for col_i, val in enumerate(values, start=1):
             cell = ws_summary.cell(row=sum_row, column=col_i, value=val)
             if col_i in (3, 4, 5, 6, 7, 8, 9, 10, 14, 15, 16):
-                cell.number_format = RUPIAH_FMT
+                _apply_money_format(cell, val)
             elif col_i in (11, 12):
                 cell.number_format = PCT_FMT
         _style_data_row(ws_summary, sum_row, len(sum_headers), zebra=(sum_row % 2 == 1))
@@ -286,20 +298,20 @@ def build_excel_workbook_bytes(
                 day.target_date.isoformat(),
                 weekday_name,
                 "Belum Diatur" if not exists else st_label,
-                int(day.daily_base_budget) if exists else 0,
-                int(day.usable_opening_rollover) if (exists and day.is_elapsed) else 0,
-                int(day.effective_available_today) if (exists and day.is_elapsed) else 0,
-                int(day.actual_today),
-                int(day.reward_spending_today),
-                int(day.total_cash_outflow_today),
-                int(day.closing_rollover) if (exists and day.is_elapsed) else 0,
+                to_money_number(day.daily_base_budget) if exists else 0,
+                to_money_number(day.usable_opening_rollover) if (exists and day.is_elapsed) else 0,
+                to_money_number(day.effective_available_today) if (exists and day.is_elapsed) else 0,
+                to_money_number(day.actual_today),
+                to_money_number(day.reward_spending_today),
+                to_money_number(day.total_cash_outflow_today),
+                to_money_number(day.closing_rollover) if (exists and day.is_elapsed) else 0,
             ]
             for col_i, val in enumerate(d_vals, start=1):
                 cell = ws_daily.cell(row=daily_row, column=col_i, value=val)
                 if col_i in (5, 7, 8, 9, 10):
-                    cell.number_format = RUPIAH_FMT
+                    _apply_money_format(cell, val)
                 elif col_i in (6, 11):
-                    cell.number_format = SIGNED_RUPIAH_FMT
+                    _apply_money_format(cell, val, signed=True)
             _style_data_row(ws_daily, daily_row, len(daily_headers), zebra=(daily_row % 2 == 1))
             daily_row += 1
 
@@ -313,12 +325,12 @@ def build_excel_workbook_bytes(
                 sanitize_copy(tx.category_name or "Tanpa Kategori"),
                 sanitize_copy(tx.account_name or "Tanpa Akun"),
                 "Reward" if tx.is_reward else "Budget Harian",
-                int(tx.amount),
+                to_money_number(tx.amount),
             ]
             for col_i, val in enumerate(e_vals, start=1):
                 cell = ws_expenses.cell(row=exp_row, column=col_i, value=val)
                 if col_i == 8:
-                    cell.number_format = RUPIAH_FMT
+                    _apply_money_format(cell, val)
             _style_data_row(ws_expenses, exp_row, len(exp_headers), zebra=(exp_row % 2 == 1))
             exp_row += 1
 
@@ -331,12 +343,12 @@ def build_excel_workbook_bytes(
                 sanitize_copy(inc.source),
                 sanitize_copy(inc.account_name or "Tanpa Akun"),
                 sanitize_copy(inc.notes or "-"),
-                int(inc.amount),
+                to_money_number(inc.amount),
             ]
             for col_i, val in enumerate(i_vals, start=1):
                 cell = ws_incomes.cell(row=inc_row, column=col_i, value=val)
                 if col_i == 7:
-                    cell.number_format = RUPIAH_FMT
+                    _apply_money_format(cell, val)
             _style_data_row(ws_incomes, inc_row, len(inc_headers), zebra=(inc_row % 2 == 1))
             inc_row += 1
 
@@ -389,14 +401,14 @@ def build_excel_workbook_bytes(
             tr.transfer_date.isoformat(),
             sanitize_copy(tr.from_account_name or f"Akun #{tr.from_account_id}"),
             sanitize_copy(tr.to_account_name or f"Akun #{tr.to_account_id}"),
-            int(tr.amount),
-            int(tr.fee_amount),
+            to_money_number(tr.amount),
+            to_money_number(tr.fee_amount),
             sanitize_copy(tr.notes or "-"),
         ]
         for col_i, val in enumerate(t_vals, start=1):
             cell = ws_transfers.cell(row=tr_row, column=col_i, value=val)
             if col_i in (5, 6):
-                cell.number_format = RUPIAH_FMT
+                _apply_money_format(cell, val)
         _style_data_row(ws_transfers, tr_row, len(tr_headers), zebra=(tr_row % 2 == 1))
         tr_row += 1
 
@@ -411,10 +423,10 @@ def build_excel_workbook_bytes(
     ws_wallets["A1"].font = _TITLE_FONT
 
     summary_pairs = [
-        ("Total Kekayaan Bersih", int(ledger.total_net_worth)),
-        ("Dana Cair (Bank, E-Wallet, Tunai)", int(ledger.liquid_balance)),
-        ("Saldo Tabungan", int(ledger.savings_balance)),
-        ("Dompet Reward", int(ledger.reward_wallet_balance)),
+        ("Total Kekayaan Bersih", to_money_number(ledger.total_net_worth)),
+        ("Dana Cair (Bank, E-Wallet, Tunai)", to_money_number(ledger.liquid_balance)),
+        ("Saldo Tabungan", to_money_number(ledger.savings_balance)),
+        ("Dompet Reward", to_money_number(ledger.reward_wallet_balance)),
     ]
     ws_wallets.cell(row=3, column=1, value="Ringkasan").font = _HEADER_FONT
     ws_wallets.cell(row=3, column=2, value="Total Saldo").font = _HEADER_FONT
@@ -422,7 +434,7 @@ def build_excel_workbook_bytes(
     for offset, (lbl, val) in enumerate(summary_pairs, start=4):
         ws_wallets.cell(row=offset, column=1, value=lbl)
         c_val = ws_wallets.cell(row=offset, column=2, value=val)
-        c_val.number_format = RUPIAH_FMT
+        _apply_money_format(c_val, val)
         _style_data_row(ws_wallets, offset, 2, zebra=(offset % 2 == 1))
 
     acc_start = 10
@@ -439,13 +451,13 @@ def build_excel_workbook_bytes(
             sanitize_copy(acc.name),
             ACCOUNT_TYPE_LABELS.get(acc.account_type, acc.account_type),
             "Aktif" if acc.is_active else "Nonaktif",
-            int(acc.initial_balance),
-            int(acc.current_balance),
+            to_money_number(acc.initial_balance),
+            to_money_number(acc.current_balance),
         ]
         for col_i, val in enumerate(a_vals, start=1):
             cell = ws_wallets.cell(row=ar, column=col_i, value=val)
             if col_i in (5, 6):
-                cell.number_format = RUPIAH_FMT
+                _apply_money_format(cell, val)
         _style_data_row(ws_wallets, ar, len(acc_headers), zebra=(ar % 2 == 1))
         ar += 1
 
@@ -461,17 +473,17 @@ def build_excel_workbook_bytes(
             r_vals = [
                 rec.reconciliation_date.isoformat(),
                 sanitize_copy(rec.account_name or f"Akun #{rec.account_id}"),
-                int(rec.system_balance),
-                int(rec.actual_balance),
-                int(rec.discrepancy_amount),
+                to_money_number(rec.system_balance),
+                to_money_number(rec.actual_balance),
+                to_money_number(rec.discrepancy_amount),
                 sanitize_copy(rec.notes or "-"),
             ]
             for col_i, val in enumerate(r_vals, start=1):
                 cell = ws_wallets.cell(row=rr, column=col_i, value=val)
                 if col_i in (3, 4):
-                    cell.number_format = RUPIAH_FMT
+                    _apply_money_format(cell, val)
                 elif col_i == 5:
-                    cell.number_format = SIGNED_RUPIAH_FMT
+                    _apply_money_format(cell, val, signed=True)
             _style_data_row(ws_wallets, rr, len(rec_headers), zebra=(rr % 2 == 1))
             rr += 1
 

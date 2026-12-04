@@ -5,7 +5,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, Query
 
 from services.budget_service import BudgetControlService
-from utils.formatting import format_rupiah, format_signed_rupiah
+from utils.formatting import format_rupiah, format_signed_rupiah, sum_money, to_money_decimal, to_money_number
 from web.deps import (
     get_service,
     parse_iso_date,
@@ -29,9 +29,9 @@ def _build_reimbursement_summary(service: BudgetControlService) -> dict:
     all_items = service.list_reimbursements()
     open_items = [r for r in all_items if r.status == "open"]
     settled_items = [r for r in all_items if r.status == "settled"]
-    rec_open = sum(int(r.reimbursable_amount) for r in open_items if r.direction == "receivable")
-    pay_open = sum(int(r.reimbursable_amount) for r in open_items if r.direction == "payable")
-    net_open = rec_open - pay_open
+    rec_open = sum_money(r.reimbursable_amount for r in open_items if r.direction == "receivable")
+    pay_open = sum_money(r.reimbursable_amount for r in open_items if r.direction == "payable")
+    net_open = to_money_number(to_money_decimal(rec_open) - to_money_decimal(pay_open))
     return {
         "total_count": len(all_items),
         "open_count": len(open_items),

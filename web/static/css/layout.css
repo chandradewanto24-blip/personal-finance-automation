@@ -422,7 +422,8 @@
   flex-shrink: 0;
 }
 
-.topbar-storage-badge {
+.topbar-storage-badge,
+.mobile-quick-btn {
   display: none !important;
 }
 
@@ -601,11 +602,19 @@
     min-width: 0;
   }
 
+  .mobile-brand-mark {
+    display: none;
+  }
+
+  .mobile-brand-title {
+    font-size: 0.88rem;
+  }
+
   .topbar-right {
     grid-column: 2;
     grid-row: 1;
     position: static;
-    gap: 6px;
+    gap: 5px;
   }
 
   .mode-switcher-mobile {
@@ -615,8 +624,18 @@
   }
 
   .mode-switcher-mobile .mode-btn {
-    font-size: 0.72rem;
-    padding: 6px 9px;
+    font-size: 0.7rem;
+    padding: 5px 7px;
+  }
+
+  .mobile-quick-btn {
+    display: inline-flex !important;
+    min-height: 32px !important;
+    height: 32px;
+    padding: 0 9px !important;
+    font-size: 0.74rem !important;
+    border-radius: 8px;
+    white-space: nowrap;
   }
 
   .topbar-controls {

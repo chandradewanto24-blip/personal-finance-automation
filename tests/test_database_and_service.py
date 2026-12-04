@@ -136,20 +136,29 @@ def test_validation_rejects_float_zero_negative_and_missing_category(
     service: BudgetControlService,
     default_category_id: int,
 ) -> None:
-    """Validasi ketat: menolak float, nominal <= 0, kategori kosong, dan deskripsi terlalu panjang."""
-    with pytest.raises(ValidationError, match="float|desimal"):
+    """Validasi ketat: menolak >2 desimal, nominal <= 0, kategori kosong, dan deskripsi terlalu panjang."""
+    with pytest.raises(ValidationError, match="2 angka di belakang koma|desimal"):
         service.record_expense(
             transaction_date=date(2026, 11, 5),
-            amount=50_000.5,  # type: ignore[arg-type]
+            amount=50_000.555,
             category_id=default_category_id,
         )
 
-    with pytest.raises(ValidationError, match="desimal"):
+    with pytest.raises(ValidationError, match="2 angka|sen|desimal"):
         service.record_expense(
             transaction_date=date(2026, 11, 5),
-            amount="50000.25",  # type: ignore[arg-type]
+            amount="50000.259",  # type: ignore[arg-type]
             category_id=default_category_id,
         )
+
+    # Nominal dengan 2 desimal (sen) wajib diterima dan disimpan presisi
+    tx_cent = service.record_expense(
+        transaction_date=date(2026, 11, 5),
+        amount=50_000.5,
+        category_id=default_category_id,
+    )
+    assert tx_cent.amount == 50_000.5
+    service.soft_delete_transaction(tx_cent.id)  # type: ignore[arg-type]
 
     with pytest.raises(ValidationError, match="lebih besar dari Rp0"):
         service.record_expense(

@@ -23,7 +23,9 @@ from models.domain import (
     BudgetFundingSource,
     BudgetPeriod,
     Category,
+    FinancialGoal,
     IncomeEntry,
+    MoneyAmount,
     NetWorthSnapshot,
     ReimbursementEntry,
     Transaction,
@@ -43,7 +45,7 @@ from repositories.interfaces import (
     TransferRepository,
     WealthRepository,
 )
-
+from utils.formatting import to_money_number
 
 
 def _utc_now() -> datetime:
@@ -138,17 +140,17 @@ class PostgresBudgetPeriodRepository(BudgetPeriodRepository):
             id=int(row["id"]),
             year=int(row["year"]),
             month=int(row["month"]),
-            monthly_budget=int(row["monthly_budget"]),
-            default_daily_budget=int(row["default_daily_budget"]),
+            monthly_budget=to_money_number(row["monthly_budget"]),
+            default_daily_budget=to_money_number(row["default_daily_budget"]),
             savings_percentage=int(row["savings_percentage"]),
             reward_percentage=int(row["reward_percentage"]),
             next_month_buffer_percentage=int(row["next_month_buffer_percentage"]),
-            maximum_reward=int(row["maximum_reward"]),
+            maximum_reward=to_money_number(row["maximum_reward"]),
             period_closed=bool(row.get("period_closed", False)),
             closed_at=_as_dt(row.get("closed_at")),
             rollover_release_percentage=int(row.get("rollover_release_percentage", 100)),
-            max_daily_rollover_cap=int(raw_cap) if raw_cap is not None else None,
-            protected_savings_buffer=int(row.get("protected_savings_buffer", 0)),
+            max_daily_rollover_cap=to_money_number(raw_cap) if raw_cap is not None else None,
+            protected_savings_buffer=to_money_number(row.get("protected_savings_buffer", 0)),
             reward_disbursed_at=_as_dt(row.get("reward_disbursed_at")),
             funding_mode=(
                 str(row["funding_mode"])
@@ -391,7 +393,7 @@ class PostgresTransactionRepository(TransactionRepository):
             id=int(row["id"]),
             transaction_date=_as_date(row["transaction_date"]),
             transaction_type=str(row["transaction_type"]),
-            amount=int(row["amount"]),
+            amount=to_money_number(row["amount"]),
             category_id=int(row["category_id"]) if row.get("category_id") is not None else None,
             description=str(row["description"]),
             is_reward=bool(row["is_reward"]),
@@ -423,7 +425,7 @@ class PostgresTransactionRepository(TransactionRepository):
                 (
                     transaction.transaction_date,
                     transaction.transaction_type,
-                    transaction.amount,
+                    to_money_number(transaction.amount),
                     transaction.category_id,
                     transaction.account_id,
                     transaction.description,
@@ -487,7 +489,7 @@ class PostgresTransactionRepository(TransactionRepository):
                 (
                     transaction.transaction_date,
                     transaction.transaction_type,
-                    transaction.amount,
+                    to_money_number(transaction.amount),
                     transaction.category_id,
                     transaction.account_id,
                     transaction.description,
@@ -591,8 +593,8 @@ class PostgresAccountRepository(AccountRepository):
             id=int(row["id"]),
             name=str(row["name"]),
             account_type=str(row["account_type"]),
-            initial_balance=int(row["initial_balance"]),
-            current_balance=int(row["current_balance"]),
+            initial_balance=to_money_number(row["initial_balance"]),
+            current_balance=to_money_number(row["current_balance"]),
             is_active=bool(row["is_active"]),
             created_at=_as_dt(row.get("created_at")),
             updated_at=_as_dt(row.get("updated_at")),
@@ -625,6 +627,7 @@ class PostgresAccountRepository(AccountRepository):
 
     def create(self, account: Account) -> Account:
         now = _utc_now()
+        init_bal = to_money_number(account.initial_balance)
         with self._cm.cursor() as cur:
             cur.execute(
                 """
@@ -638,8 +641,8 @@ class PostgresAccountRepository(AccountRepository):
                 (
                     account.name.strip(),
                     account.account_type,
-                    account.initial_balance,
-                    account.initial_balance,
+                    init_bal,
+                    init_bal,
                     account.is_active,
                     now,
                     now,
@@ -655,7 +658,7 @@ class PostgresAccountRepository(AccountRepository):
         *,
         name: str,
         account_type: str,
-        initial_balance: int,
+        initial_balance: MoneyAmount,
         is_active: bool,
     ) -> Account:
         with self._cm.cursor() as cur:
@@ -666,7 +669,7 @@ class PostgresAccountRepository(AccountRepository):
                 WHERE id = %s
                 RETURNING id;
                 """,
-                (name.strip(), account_type, int(initial_balance), is_active, _utc_now(), account_id),
+                (name.strip(), account_type, to_money_number(initial_balance), is_active, _utc_now(), account_id),
             )
             row = cur.fetchone()
         if row is None:
@@ -723,7 +726,7 @@ class PostgresAccountRepository(AccountRepository):
             cur.execute(
                 """
                 UPDATE public.accounts a
-                SET current_balance = (
+                SET current_balance = ROUND((
                     a.initial_balance
                     + COALESCE((SELECT SUM(amount) FROM public.income_entries WHERE account_id = a.id AND is_deleted = FALSE), 0)
                     - COALESCE((SELECT SUM(amount) FROM public.transactions WHERE account_id = a.id AND deleted_at IS NULL AND transaction_type = 'expense'), 0)
@@ -733,7 +736,7 @@ class PostgresAccountRepository(AccountRepository):
                     - COALESCE((SELECT SUM(reimbursable_amount) FROM public.reimbursements WHERE account_id = a.id AND direction = 'receivable' AND deleted_at IS NULL), 0)
                     + COALESCE((SELECT SUM(reimbursable_amount) FROM public.reimbursements WHERE settlement_account_id = a.id AND direction = 'receivable' AND status = 'settled' AND deleted_at IS NULL), 0)
                     - COALESCE((SELECT SUM(reimbursable_amount) FROM public.reimbursements WHERE settlement_account_id = a.id AND direction = 'payable' AND status = 'settled' AND deleted_at IS NULL), 0)
-                ),
+                )::NUMERIC, 2),
                 updated_at = %s
                 WHERE a.id = %s
                 RETURNING *;
@@ -744,7 +747,6 @@ class PostgresAccountRepository(AccountRepository):
         if row is None:
             raise LookupError(f"Akun ID {account_id} tidak ditemukan.")
         return self._row_to_model(row)
-
 
     def recalculate_all_balances(self) -> list[Account]:
         accounts = self.list_all(active_only=False)
@@ -770,7 +772,7 @@ class PostgresIncomeRepository(IncomeRepository):
             period_id=int(row["period_id"]) if row.get("period_id") is not None else None,
             account_id=int(row["account_id"]),
             entry_date=_as_date(row["date"]),
-            amount=int(row["amount"]),
+            amount=to_money_number(row["amount"]),
             source=str(row["source"]),
             notes=str(row["notes"]),
             is_deleted=bool(row["is_deleted"]),
@@ -796,7 +798,7 @@ class PostgresIncomeRepository(IncomeRepository):
                     income.period_id,
                     income.account_id,
                     income.entry_date,
-                    income.amount,
+                    to_money_number(income.amount),
                     income.source,
                     income.notes,
                     income.idempotency_hash,
@@ -880,8 +882,8 @@ class PostgresTransferRepository(TransferRepository):
             from_account_id=int(row["from_account_id"]),
             to_account_id=int(row["to_account_id"]),
             transfer_date=_as_date(row["date"]),
-            amount=int(row["amount"]),
-            fee_amount=int(row["fee_amount"]),
+            amount=to_money_number(row["amount"]),
+            fee_amount=to_money_number(row["fee_amount"]),
             notes=str(row["notes"]),
             fee_transaction_id=(
                 int(row["fee_transaction_id"]) if row.get("fee_transaction_id") is not None else None
@@ -910,8 +912,8 @@ class PostgresTransferRepository(TransferRepository):
                     transfer.from_account_id,
                     transfer.to_account_id,
                     transfer.transfer_date,
-                    transfer.amount,
-                    transfer.fee_amount,
+                    to_money_number(transfer.amount),
+                    to_money_number(transfer.fee_amount),
                     transfer.fee_transaction_id,
                     transfer.notes,
                     _utc_now(),
@@ -965,9 +967,9 @@ class PostgresReconciliationRepository(ReconciliationRepository):
             id=int(row["id"]),
             account_id=int(row["account_id"]),
             reconciliation_date=_as_date(row["date"]),
-            system_balance=int(row["system_balance"]),
-            actual_balance=int(row["actual_balance"]),
-            discrepancy_amount=int(row["discrepancy_amount"]),
+            system_balance=to_money_number(row["system_balance"]),
+            actual_balance=to_money_number(row["actual_balance"]),
+            discrepancy_amount=to_money_number(row["discrepancy_amount"]),
             notes=str(row["notes"]),
             created_at=_as_dt(row.get("created_at")),
             account_name=str(row["account_name"]) if row.get("account_name") is not None else None,
@@ -987,9 +989,9 @@ class PostgresReconciliationRepository(ReconciliationRepository):
                 (
                     reconciliation.account_id,
                     reconciliation.reconciliation_date,
-                    reconciliation.system_balance,
-                    reconciliation.actual_balance,
-                    reconciliation.discrepancy_amount,
+                    to_money_number(reconciliation.system_balance),
+                    to_money_number(reconciliation.actual_balance),
+                    to_money_number(reconciliation.discrepancy_amount),
                     reconciliation.notes,
                     _utc_now(),
                 ),
@@ -1027,7 +1029,7 @@ class PostgresBudgetPlannerRepository(BudgetPlannerRepository):
             month=int(row["month"]),
             category_id=int(row["category_id"]),
             percentage=int(row["percentage"]),
-            allocated_amount=int(row["allocated_amount"]),
+            allocated_amount=to_money_number(row["allocated_amount"]),
             category_name=str(row["category_name"]) if row.get("category_name") is not None else None,
             updated_at=_as_dt(row.get("updated_at")),
         )
@@ -1040,7 +1042,7 @@ class PostgresBudgetPlannerRepository(BudgetPlannerRepository):
             month=int(row["month"]),
             account_id=int(row["account_id"]),
             percentage=int(row["percentage"]),
-            drawn_amount=int(row["drawn_amount"]),
+            drawn_amount=to_money_number(row["drawn_amount"]),
             account_name=str(row["account_name"]) if row.get("account_name") is not None else None,
             updated_at=_as_dt(row.get("updated_at")),
         )
@@ -1094,7 +1096,7 @@ class PostgresBudgetPlannerRepository(BudgetPlannerRepository):
                         allocated_amount = EXCLUDED.allocated_amount,
                         updated_at = EXCLUDED.updated_at;
                     """,
-                    (year, month, int(item.category_id), int(item.percentage), int(item.allocated_amount), now),
+                    (year, month, int(item.category_id), int(item.percentage), to_money_number(item.allocated_amount), now),
                 )
         return self.list_allocations(year, month)
 
@@ -1147,7 +1149,7 @@ class PostgresBudgetPlannerRepository(BudgetPlannerRepository):
                         drawn_amount = EXCLUDED.drawn_amount,
                         updated_at = EXCLUDED.updated_at;
                     """,
-                    (year, month, int(item.account_id), int(item.percentage), int(item.drawn_amount), now),
+                    (year, month, int(item.account_id), int(item.percentage), to_money_number(item.drawn_amount), now),
                 )
         return self.list_funding_sources(year, month)
 
@@ -1175,9 +1177,9 @@ class PostgresReimbursementRepository(ReimbursementRepository):
             counterparty=str(row["counterparty"]),
             description=str(row["description"]),
             category_id=int(row["category_id"]) if row.get("category_id") is not None else None,
-            total_amount=int(row["total_amount"]),
-            personal_share=int(row["personal_share"]),
-            reimbursable_amount=int(row["reimbursable_amount"]),
+            total_amount=to_money_number(row["total_amount"]),
+            personal_share=to_money_number(row["personal_share"]),
+            reimbursable_amount=to_money_number(row["reimbursable_amount"]),
             split_count=int(row["split_count"]),
             account_id=int(row["account_id"]) if row.get("account_id") is not None else None,
             linked_transaction_id=int(row["linked_transaction_id"]) if row.get("linked_transaction_id") is not None else None,
@@ -1234,7 +1236,7 @@ class PostgresReimbursementRepository(ReimbursementRepository):
                 """,
                 (
                     entry.direction, entry.transaction_date, entry.counterparty, entry.description, entry.category_id,
-                    int(entry.total_amount), int(entry.personal_share), int(entry.reimbursable_amount), int(entry.split_count),
+                    to_money_number(entry.total_amount), to_money_number(entry.personal_share), to_money_number(entry.reimbursable_amount), int(entry.split_count),
                     entry.account_id, entry.linked_transaction_id, entry.status,
                     entry.settlement_account_id, entry.settlement_date, entry.settled_at, now, now,
                 ),
@@ -1260,7 +1262,7 @@ class PostgresReimbursementRepository(ReimbursementRepository):
                 """,
                 (
                     entry.direction, entry.transaction_date, entry.counterparty, entry.description,
-                    entry.category_id, int(entry.total_amount), int(entry.personal_share), int(entry.reimbursable_amount),
+                    entry.category_id, to_money_number(entry.total_amount), to_money_number(entry.personal_share), to_money_number(entry.reimbursable_amount),
                     int(entry.split_count), entry.account_id, entry.linked_transaction_id, _utc_now(), entry.id,
                 ),
             )
@@ -1318,7 +1320,7 @@ class PostgresReimbursementRepository(ReimbursementRepository):
 
 
 class PostgresWealthRepository(WealthRepository):
-    """Implementasi PostgreSQL untuk `wealth_assets`, `wealth_liabilities`, dan `net_worth_snapshots`."""
+    """Implementasi PostgreSQL untuk `wealth_assets`, `wealth_liabilities`, `net_worth_snapshots`, dan `financial_goals`."""
 
     def __init__(self, cm: PostgresConnectionManager) -> None:
         self._cm = cm
@@ -1327,7 +1329,7 @@ class PostgresWealthRepository(WealthRepository):
     def _row_to_asset(row: dict[str, Any]) -> WealthAsset:
         return WealthAsset(
             id=int(row["id"]), asset_group=str(row["asset_group"]), category=str(row["category"]),
-            name=str(row["name"]), current_value=int(row["current_value"]), acquisition_value=int(row["acquisition_value"]),
+            name=str(row["name"]), current_value=to_money_number(row["current_value"]), acquisition_value=to_money_number(row["acquisition_value"]),
             updated_date=_as_date(row["updated_date"]), notes=str(row["notes"]),
             created_at=_as_dt(row.get("created_at")), updated_at=_as_dt(row.get("updated_at")),
         )
@@ -1336,7 +1338,7 @@ class PostgresWealthRepository(WealthRepository):
     def _row_to_liability(row: dict[str, Any]) -> WealthLiability:
         return WealthLiability(
             id=int(row["id"]), liability_group=str(row["liability_group"]), category=str(row["category"]),
-            name=str(row["name"]), remaining_amount=int(row["remaining_amount"]), monthly_installment=int(row["monthly_installment"]),
+            name=str(row["name"]), remaining_amount=to_money_number(row["remaining_amount"]), monthly_installment=to_money_number(row["monthly_installment"]),
             due_date=_as_date(row["due_date"]) if row.get("due_date") is not None else None, notes=str(row["notes"]),
             created_at=_as_dt(row.get("created_at")), updated_at=_as_dt(row.get("updated_at")),
         )
@@ -1345,11 +1347,26 @@ class PostgresWealthRepository(WealthRepository):
     def _row_to_snapshot(row: dict[str, Any]) -> NetWorthSnapshot:
         return NetWorthSnapshot(
             id=int(row["id"]), year=int(row["year"]), month=int(row["month"]), snapshot_date=_as_date(row["snapshot_date"]),
-            cash_assets=int(row["cash_assets"]), investment_assets=int(row["investment_assets"]), fixed_assets=int(row["fixed_assets"]),
-            total_assets=int(row["total_assets"]), short_term_liabilities=int(row["short_term_liabilities"]),
-            long_term_liabilities=int(row["long_term_liabilities"]), total_liabilities=int(row["total_liabilities"]),
-            net_worth=int(row["net_worth"]), notes=str(row["notes"]),
+            cash_assets=to_money_number(row["cash_assets"]), investment_assets=to_money_number(row["investment_assets"]), fixed_assets=to_money_number(row["fixed_assets"]),
+            total_assets=to_money_number(row["total_assets"]), short_term_liabilities=to_money_number(row["short_term_liabilities"]),
+            long_term_liabilities=to_money_number(row["long_term_liabilities"]), total_liabilities=to_money_number(row["total_liabilities"]),
+            net_worth=to_money_number(row["net_worth"]), notes=str(row["notes"]),
             created_at=_as_dt(row.get("created_at")), updated_at=_as_dt(row.get("updated_at")),
+        )
+
+    @staticmethod
+    def _row_to_goal(row: dict[str, Any]) -> FinancialGoal:
+        return FinancialGoal(
+            id=int(row["id"]),
+            name=str(row["name"]),
+            category=str(row["category"]),
+            target_amount=to_money_number(row["target_amount"]),
+            current_amount=to_money_number(row["current_amount"]),
+            monthly_contribution=to_money_number(row["monthly_contribution"]),
+            target_date=_as_date(row["target_date"]) if row.get("target_date") is not None else None,
+            notes=str(row["notes"]),
+            created_at=_as_dt(row.get("created_at")),
+            updated_at=_as_dt(row.get("updated_at")),
         )
 
     def list_assets(self, *, asset_group: str | None = None) -> list[WealthAsset]:
@@ -1378,7 +1395,7 @@ class PostgresWealthRepository(WealthRepository):
                 INSERT INTO public.wealth_assets (asset_group, category, name, current_value, acquisition_value, updated_date, notes, created_at, updated_at)
                 VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING *;
                 """,
-                (asset.asset_group, asset.category, asset.name, int(asset.current_value), int(asset.acquisition_value), asset.updated_date or date.today(), asset.notes, now, now),
+                (asset.asset_group, asset.category, asset.name, to_money_number(asset.current_value), to_money_number(asset.acquisition_value), asset.updated_date or date.today(), asset.notes, now, now),
             )
             row = cur.fetchone()
         assert row is not None
@@ -1394,7 +1411,7 @@ class PostgresWealthRepository(WealthRepository):
                 SET asset_group = %s, category = %s, name = %s, current_value = %s, acquisition_value = %s, updated_date = %s, notes = %s, updated_at = %s
                 WHERE id = %s RETURNING *;
                 """,
-                (asset.asset_group, asset.category, asset.name, int(asset.current_value), int(asset.acquisition_value), asset.updated_date or date.today(), asset.notes, _utc_now(), asset.id),
+                (asset.asset_group, asset.category, asset.name, to_money_number(asset.current_value), to_money_number(asset.acquisition_value), asset.updated_date or date.today(), asset.notes, _utc_now(), asset.id),
             )
             row = cur.fetchone()
         if row is None:
@@ -1432,7 +1449,7 @@ class PostgresWealthRepository(WealthRepository):
                 INSERT INTO public.wealth_liabilities (liability_group, category, name, remaining_amount, monthly_installment, due_date, notes, created_at, updated_at)
                 VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING *;
                 """,
-                (liability.liability_group, liability.category, liability.name, int(liability.remaining_amount), int(liability.monthly_installment), liability.due_date, liability.notes, now, now),
+                (liability.liability_group, liability.category, liability.name, to_money_number(liability.remaining_amount), to_money_number(liability.monthly_installment), liability.due_date, liability.notes, now, now),
             )
             row = cur.fetchone()
         assert row is not None
@@ -1448,7 +1465,7 @@ class PostgresWealthRepository(WealthRepository):
                 SET liability_group = %s, category = %s, name = %s, remaining_amount = %s, monthly_installment = %s, due_date = %s, notes = %s, updated_at = %s
                 WHERE id = %s RETURNING *;
                 """,
-                (liability.liability_group, liability.category, liability.name, int(liability.remaining_amount), int(liability.monthly_installment), liability.due_date, liability.notes, _utc_now(), liability.id),
+                (liability.liability_group, liability.category, liability.name, to_money_number(liability.remaining_amount), to_money_number(liability.monthly_installment), liability.due_date, liability.notes, _utc_now(), liability.id),
             )
             row = cur.fetchone()
         if row is None:
@@ -1491,10 +1508,10 @@ class PostgresWealthRepository(WealthRepository):
                 RETURNING *;
                 """,
                 (
-                    snapshot.year, snapshot.month, snapshot.snapshot_date, int(snapshot.cash_assets),
-                    int(snapshot.investment_assets), int(snapshot.fixed_assets), int(snapshot.total_assets),
-                    int(snapshot.short_term_liabilities), int(snapshot.long_term_liabilities),
-                    int(snapshot.total_liabilities), int(snapshot.net_worth), snapshot.notes, now, now,
+                    snapshot.year, snapshot.month, snapshot.snapshot_date, to_money_number(snapshot.cash_assets),
+                    to_money_number(snapshot.investment_assets), to_money_number(snapshot.fixed_assets), to_money_number(snapshot.total_assets),
+                    to_money_number(snapshot.short_term_liabilities), to_money_number(snapshot.long_term_liabilities),
+                    to_money_number(snapshot.total_liabilities), to_money_number(snapshot.net_worth), snapshot.notes, now, now,
                 ),
             )
             row = cur.fetchone()
@@ -1504,5 +1521,77 @@ class PostgresWealthRepository(WealthRepository):
     def delete_snapshot(self, year: int, month: int) -> bool:
         with self._cm.cursor() as cur:
             cur.execute("DELETE FROM public.net_worth_snapshots WHERE year = %s AND month = %s;", (year, month))
+            return bool(cur.rowcount > 0)
+
+    def list_goals(self) -> list[FinancialGoal]:
+        with self._cm.cursor() as cur:
+            cur.execute("SELECT * FROM public.financial_goals ORDER BY id ASC;")
+            rows = cur.fetchall()
+        return [self._row_to_goal(r) for r in rows]
+
+    def get_goal(self, goal_id: int) -> FinancialGoal | None:
+        with self._cm.cursor() as cur:
+            cur.execute("SELECT * FROM public.financial_goals WHERE id = %s;", (goal_id,))
+            row = cur.fetchone()
+        return self._row_to_goal(row) if row else None
+
+    def create_goal(self, goal: FinancialGoal) -> FinancialGoal:
+        now = _utc_now()
+        with self._cm.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO public.financial_goals (
+                    name, category, target_amount, current_amount, monthly_contribution,
+                    target_date, notes, created_at, updated_at
+                )
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING *;
+                """,
+                (
+                    goal.name,
+                    goal.category,
+                    to_money_number(goal.target_amount),
+                    to_money_number(goal.current_amount),
+                    to_money_number(goal.monthly_contribution),
+                    goal.target_date,
+                    goal.notes,
+                    now,
+                    now,
+                ),
+            )
+            row = cur.fetchone()
+        assert row is not None
+        return self._row_to_goal(row)
+
+    def update_goal(self, goal: FinancialGoal) -> FinancialGoal:
+        if goal.id is None:
+            raise ValueError("ID target finansial wajib tersedia.")
+        with self._cm.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE public.financial_goals
+                SET name = %s, category = %s, target_amount = %s, current_amount = %s,
+                    monthly_contribution = %s, target_date = %s, notes = %s, updated_at = %s
+                WHERE id = %s RETURNING *;
+                """,
+                (
+                    goal.name,
+                    goal.category,
+                    to_money_number(goal.target_amount),
+                    to_money_number(goal.current_amount),
+                    to_money_number(goal.monthly_contribution),
+                    goal.target_date,
+                    goal.notes,
+                    _utc_now(),
+                    goal.id,
+                ),
+            )
+            row = cur.fetchone()
+        if row is None:
+            raise LookupError(f"Target finansial ID {goal.id} tidak ditemukan.")
+        return self._row_to_goal(row)
+
+    def delete_goal(self, goal_id: int) -> bool:
+        with self._cm.cursor() as cur:
+            cur.execute("DELETE FROM public.financial_goals WHERE id = %s;", (goal_id,))
             return bool(cur.rowcount > 0)
 

@@ -25,3 +25,9 @@ services:
       # Opsional: database PostgreSQL / Supabase jika ingin memakai backend SQL cloud
       - key: DATABASE_URL
         sync: false
+      # Opsional: kunci Gemini Vision untuk fitur Scan Struk / Screenshot Pintar di + Catat Cepat
+      - key: GEMINI_API_KEY
+        sync: false
+      # Opsional: model Gemini untuk Scan Struk (bawaan: gemini-2.5-flash)
+      - key: GEMINI_MODEL
+        sync: false

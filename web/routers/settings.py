@@ -14,10 +14,11 @@ from config.settings import (
 from database.bootstrap import load_demo_sandbox, reset_to_clean_zero
 from services.budget_service import BudgetControlService
 from services.google_sheets_sync import get_sync_status_payload
-from utils.formatting import format_month_year
+from utils.formatting import format_month_year, parse_nominal_decimal, to_money_number
 from web.deps import (
     SANDBOX_LOCK,
     build_meta_payload,
+    get_receipt_scanner_info,
     get_service,
     get_storage_info,
     parse_iso_date,
@@ -41,6 +42,17 @@ from web.schemas import (
 router = APIRouter(prefix="/api/settings", tags=["settings"])
 
 
+def _safe_money_setting(raw: str | None, fallback: int | float) -> int | float:
+    if raw is None or not str(raw).strip():
+        return to_money_number(fallback)
+    try:
+        return to_money_number(
+            parse_nominal_decimal(raw, allow_zero=True, allow_negative=False, round_extra_decimals=True)
+        )
+    except ValueError:
+        return to_money_number(fallback)
+
+
 @router.get("")
 def get_settings(
     request: Request,
@@ -61,8 +73,12 @@ def get_settings(
     raw_settings = service.list_settings()
     smap = {s.key: s.value for s in raw_settings}
     defaults = {
-        "default_monthly_budget": int(smap.get("default_monthly_budget", DEFAULT_BUDGET_CONFIG.monthly_budget)),
-        "default_daily_budget": int(smap.get("default_daily_budget", DEFAULT_BUDGET_CONFIG.default_daily_budget)),
+        "default_monthly_budget": _safe_money_setting(
+            smap.get("default_monthly_budget"), DEFAULT_BUDGET_CONFIG.monthly_budget
+        ),
+        "default_daily_budget": _safe_money_setting(
+            smap.get("default_daily_budget"), DEFAULT_BUDGET_CONFIG.default_daily_budget
+        ),
         "default_savings_percentage": int(
             smap.get("default_savings_percentage", DEFAULT_BUDGET_CONFIG.savings_percentage)
         ),
@@ -72,18 +88,20 @@ def get_settings(
         "default_next_month_buffer_percentage": int(
             smap.get("default_next_month_buffer_percentage", DEFAULT_BUDGET_CONFIG.next_month_buffer_percentage)
         ),
-        "default_maximum_reward": int(smap.get("default_maximum_reward", DEFAULT_BUDGET_CONFIG.maximum_reward)),
+        "default_maximum_reward": _safe_money_setting(
+            smap.get("default_maximum_reward"), DEFAULT_BUDGET_CONFIG.maximum_reward
+        ),
         "reward_min_adherence_pct": float(
             smap.get("reward_min_adherence_pct", str(REWARD_POLICY.min_daily_adherence_pct))
         ),
         "default_rollover_release_percentage": int(
             smap.get("default_rollover_release_percentage", DEFAULT_BUDGET_CONFIG.rollover_release_percentage)
         ),
-        "default_max_daily_rollover_cap": int(
-            smap.get("default_max_daily_rollover_cap", DEFAULT_BUDGET_CONFIG.max_daily_rollover_cap)
+        "default_max_daily_rollover_cap": _safe_money_setting(
+            smap.get("default_max_daily_rollover_cap"), DEFAULT_BUDGET_CONFIG.max_daily_rollover_cap
         ),
-        "default_protected_savings_buffer": int(
-            smap.get("default_protected_savings_buffer", DEFAULT_BUDGET_CONFIG.protected_savings_buffer)
+        "default_protected_savings_buffer": _safe_money_setting(
+            smap.get("default_protected_savings_buffer"), DEFAULT_BUDGET_CONFIG.protected_savings_buffer
         ),
     }
 
@@ -110,6 +128,7 @@ def get_settings(
             "categories": categories_payload,
             "storage": get_storage_info(service),
             "sync_status": get_sync_status_payload(base_url=base_url),
+            "receipt_scanner": get_receipt_scanner_info(),
             "pin_enabled": bool(get_app_pin()),
             "raw_settings": [
                 {

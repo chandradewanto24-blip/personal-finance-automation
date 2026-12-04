@@ -6,6 +6,11 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Respon
 
 from models.validators import ValidationError
 from services.budget_service import BudgetControlService
+from services.receipt_scanner import (
+    ReceiptScannerError,
+    ReceiptScannerNotConfiguredError,
+    scan_receipt_image,
+)
 from services.smart_parser import parse_quick_input
 from services.statement_importer import (
     CsvColumnMapping,
@@ -13,7 +18,7 @@ from services.statement_importer import (
     generate_sample_statement_csv,
     preview_csv_import,
 )
-from utils.formatting import format_indonesian_date, format_rupiah
+from utils.formatting import format_indonesian_date, format_rupiah, sum_money, to_money_number
 from web.deps import (
     get_service,
     parse_iso_date,
@@ -37,6 +42,59 @@ from web.schemas import (
 router = APIRouter(prefix="/api", tags=["transactions"])
 
 
+@router.post("/transactions/parse-screenshot")
+async def parse_receipt_screenshot(
+    file: UploadFile = File(...),
+    reference_date: str | None = Form(default=None),
+    service: BudgetControlService = Depends(get_service),
+) -> dict:
+    """Membaca struk belanja / QRIS / screenshot m-Banking via Gemini Vision dan memetakan ke akun & kategori aktif."""
+    ref_dt = (
+        parse_iso_date(reference_date, fallback=None, field_name="Tanggal acuan")
+        if reference_date
+        else None
+    )
+    image_bytes = await file.read()
+    mime_type = (file.content_type or "").strip().lower()
+    if not mime_type and file.filename:
+        lower_name = file.filename.lower()
+        if lower_name.endswith(".png"):
+            mime_type = "image/png"
+        elif lower_name.endswith(".webp"):
+            mime_type = "image/webp"
+        elif lower_name.endswith(".heic"):
+            mime_type = "image/heic"
+        elif lower_name.endswith(".heif"):
+            mime_type = "image/heif"
+        elif lower_name.endswith(".gif"):
+            mime_type = "image/gif"
+        else:
+            mime_type = "image/jpeg"
+
+    accounts = service.list_accounts(active_only=True)
+    categories = service.list_categories(active_only=True)
+    try:
+        result = scan_receipt_image(
+            image_bytes,
+            mime_type,
+            accounts=accounts,
+            categories=categories,
+            reference_date=ref_dt,
+        )
+    except ReceiptScannerNotConfiguredError as exc:
+        return sanitize_payload(
+            {
+                "ok": False,
+                "configured": False,
+                "message": str(exc),
+            }
+        )
+    except ReceiptScannerError as exc:
+        raise ValidationError(str(exc)) from exc
+
+    return sanitize_payload(result)
+
+
 @router.post("/quick-input/parse")
 def quick_input_parse(
     body: QuickInputParseRequest,
@@ -55,14 +113,16 @@ def quick_input_parse(
         accounts=accounts,
         reference_date=ref_date,
     )
+    parsed_amt = to_money_number(parsed.amount) if parsed.amount is not None else None
+    parsed_fee = to_money_number(parsed.fee_amount)
     return sanitize_payload(
         {
             "raw_text": parsed.raw_text,
             "kind": parsed.kind,
             "entry_date": parsed.entry_date.isoformat(),
-            "amount": int(parsed.amount) if parsed.amount is not None else None,
-            "amount_formatted": format_rupiah(int(parsed.amount)) if parsed.amount is not None else "Rp0",
-            "fee_amount": int(parsed.fee_amount),
+            "amount": parsed_amt,
+            "amount_formatted": format_rupiah(parsed_amt) if parsed_amt is not None else "Rp0",
+            "fee_amount": parsed_fee,
             "description": parsed.description,
             "category_id": parsed.category_id,
             "category_name": parsed.category_name,
@@ -197,9 +257,9 @@ def list_transactions(
     filtered.sort(key=lambda t: (t.transaction_date, t.id or 0), reverse=True)
 
     active_filtered = [t for t in filtered if t.deleted_at is None]
-    core_sum = sum(int(t.amount) for t in active_filtered if not t.is_reward)
-    reward_sum = sum(int(t.amount) for t in active_filtered if t.is_reward)
-    total_sum = core_sum + reward_sum
+    core_sum = sum_money(t.amount for t in active_filtered if not t.is_reward)
+    reward_sum = sum_money(t.amount for t in active_filtered if t.is_reward)
+    total_sum = sum_money((core_sum, reward_sum))
 
     return sanitize_payload(
         {
@@ -390,10 +450,10 @@ async def preview_csv(
                 "duplicate_count": preview.duplicate_count,
                 "closed_period_count": preview.closed_period_count,
                 "error_count": preview.error_count,
-                "total_ready_expense": int(preview.total_ready_expense),
-                "total_ready_expense_formatted": format_rupiah(int(preview.total_ready_expense)),
-                "total_ready_income": int(preview.total_ready_income),
-                "total_ready_income_formatted": format_rupiah(int(preview.total_ready_income)),
+                "total_ready_expense": to_money_number(preview.total_ready_expense),
+                "total_ready_expense_formatted": format_rupiah(preview.total_ready_expense),
+                "total_ready_income": to_money_number(preview.total_ready_income),
+                "total_ready_income_formatted": format_rupiah(preview.total_ready_income),
             },
             "rows": [
                 {
@@ -401,8 +461,8 @@ async def preview_csv(
                     "status": r.status,
                     "kind": r.kind,
                     "entry_date": r.entry_date.isoformat() if r.entry_date else None,
-                    "amount": int(r.amount) if r.amount is not None else None,
-                    "amount_formatted": format_rupiah(int(r.amount)) if r.amount is not None else "-",
+                    "amount": to_money_number(r.amount) if r.amount is not None else None,
+                    "amount_formatted": format_rupiah(r.amount) if r.amount is not None else "-",
                     "description": r.description,
                     "category_id": r.category_id,
                     "category_name": r.category_name,

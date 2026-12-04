@@ -41,6 +41,7 @@ from utils.date_utils import (
     resolve_elapsed_days,
 )
 from utils.formatting import (
+    MoneyAmount,
     format_indonesian_date,
     format_pacing_index,
     format_percentage,
@@ -48,8 +49,9 @@ from utils.formatting import (
     format_signed_rupiah,
     round_rupiah_half_up,
     safe_float,
+    to_money_decimal,
+    to_money_number,
 )
-
 
 
 def classify_pacing_index(
@@ -112,7 +114,7 @@ def _filter_active_month_expenses(
     transactions: list[Transaction],
     year: int,
     month: int,
-) -> tuple[dict[date, int], dict[date, int], list[Transaction]]:
+) -> tuple[dict[date, Decimal], dict[date, Decimal], list[Transaction]]:
     """Mengelompokkan transaksi aktif bulan berjalan menjadi eligible dan reward expenses.
 
     Aturan:
@@ -123,8 +125,8 @@ def _filter_active_month_expenses(
       penggunaan budget reguler.
     """
     month_start, month_end = get_month_date_range(year, month)
-    eligible_by_day: dict[date, int] = defaultdict(int)
-    reward_by_day: dict[date, int] = defaultdict(int)
+    eligible_by_day: dict[date, Decimal] = defaultdict(lambda: Decimal("0.00"))
+    reward_by_day: dict[date, Decimal] = defaultdict(lambda: Decimal("0.00"))
     active_month_txs: list[Transaction] = []
 
     for tx in transactions:
@@ -136,10 +138,11 @@ def _filter_active_month_expenses(
             continue
 
         active_month_txs.append(tx)
+        amt = to_money_decimal(tx.amount)
         if tx.is_reward:
-            reward_by_day[tx.transaction_date] += int(tx.amount)
+            reward_by_day[tx.transaction_date] += amt
         else:
-            eligible_by_day[tx.transaction_date] += int(tx.amount)
+            eligible_by_day[tx.transaction_date] += amt
 
     return eligible_by_day, reward_by_day, active_month_txs
 
@@ -167,105 +170,114 @@ def calculate_daily_summaries(
     _, period_status = resolve_elapsed_days(period.year, period.month, as_of_date)
 
     summaries: list[DailyBudgetSummary] = []
-    opening_rollover = 0
-    cumulative_eligible_before_today = 0
+    opening_rollover_d = Decimal("0.00")
+    cumulative_eligible_d = Decimal("0.00")
 
+    monthly_budget_d = to_money_decimal(period.monthly_budget)
+    daily_base_d = to_money_decimal(period.default_daily_budget)
     release_pct = int(getattr(period, "rollover_release_percentage", 100))
     raw_cap = getattr(period, "max_daily_rollover_cap", None)
-    daily_rollover_cap = int(raw_cap) if raw_cap is not None and int(raw_cap) > 0 else None
-    protected_buffer = max(0, int(getattr(period, "protected_savings_buffer", 0)))
+    daily_rollover_cap_d = (
+        to_money_decimal(raw_cap)
+        if raw_cap is not None and to_money_decimal(raw_cap) > Decimal("0.00")
+        else None
+    )
+    protected_buffer_d = max(
+        Decimal("0.00"),
+        to_money_decimal(getattr(period, "protected_savings_buffer", 0)),
+    )
 
     for day_date in get_month_dates(period.year, period.month):
         is_elapsed = period_status == "past" or (
             period_status == "current" and day_date <= as_of_date
         )
 
-        daily_base = int(period.default_daily_budget)
-        available_before_cap = daily_base + opening_rollover
-        monthly_remaining_before = int(period.monthly_budget) - cumulative_eligible_before_today
+        available_before_cap_d = daily_base_d + opening_rollover_d
+        monthly_remaining_before_d = monthly_budget_d - cumulative_eligible_d
 
         # Phase 2 Rollover Guardrails (hanya membatasi rollover POSITIF; defisit selalu penuh!)
         guardrail_notes: list[str] = []
-        if opening_rollover > 0:
-            after_protected = max(0, opening_rollover - protected_buffer)
-            released_rollover = (after_protected * release_pct) // 100
-            if daily_rollover_cap is not None:
-                usable_opening = min(released_rollover, daily_rollover_cap)
+        if opening_rollover_d > Decimal("0.00"):
+            after_protected_d = max(Decimal("0.00"), opening_rollover_d - protected_buffer_d)
+            unit = Decimal("1") if after_protected_d == after_protected_d.to_integral_value() else Decimal("0.01")
+            released_rollover_d = (
+                (after_protected_d * Decimal(release_pct)) / Decimal(100)
+            ).quantize(unit, rounding=ROUND_FLOOR)
+            if daily_rollover_cap_d is not None:
+                usable_opening_d = min(released_rollover_d, daily_rollover_cap_d)
             else:
-                usable_opening = released_rollover
+                usable_opening_d = released_rollover_d
 
-            if usable_opening < opening_rollover:
+            if usable_opening_d < opening_rollover_d:
                 parts: list[str] = []
-                if protected_buffer > 0:
-                    parts.append(f"protected savings buffer {format_rupiah(protected_buffer)}")
+                if protected_buffer_d > Decimal("0.00"):
+                    parts.append(f"protected savings buffer {format_rupiah(protected_buffer_d)}")
                 if release_pct < 100:
                     parts.append(f"release {release_pct}%")
-                if daily_rollover_cap is not None and released_rollover > daily_rollover_cap:
-                    parts.append(f"cap harian {format_rupiah(daily_rollover_cap)}")
+                if daily_rollover_cap_d is not None and released_rollover_d > daily_rollover_cap_d:
+                    parts.append(f"cap harian {format_rupiah(daily_rollover_cap_d)}")
                 guardrail_notes.append(
                     f"Kontrol Rollover Aktif ({', '.join(parts)}): rollover positif "
-                    f"{format_rupiah(opening_rollover)} dilepas menjadi {format_rupiah(usable_opening)}."
+                    f"{format_rupiah(opening_rollover_d)} dilepas menjadi {format_rupiah(usable_opening_d)}."
                 )
         else:
-            usable_opening = opening_rollover
+            usable_opening_d = opening_rollover_d
 
-        usable_available_before_monthly = daily_base + usable_opening
-        rollover_guardrail_applied = usable_opening < opening_rollover
+        usable_available_before_monthly_d = daily_base_d + usable_opening_d
+        rollover_guardrail_applied = usable_opening_d < opening_rollover_d
 
         # Guardrail bulanan + protected savings buffer:
-        # effective_available_today tidak pernah melebihi max(0, monthly_remaining_before - protected_buffer)
-        # dan otomatis selalu <= max(0, monthly_remaining_before).
-        spendable_monthly_remaining = monthly_remaining_before - protected_buffer
-        monthly_cap_ceiling = max(0, spendable_monthly_remaining)
-        effective_available = min(usable_available_before_monthly, monthly_cap_ceiling)
-        is_monthly_cap_applied = usable_available_before_monthly > spendable_monthly_remaining
-        if protected_buffer > 0 and usable_available_before_monthly > monthly_cap_ceiling:
+        spendable_monthly_remaining_d = monthly_remaining_before_d - protected_buffer_d
+        monthly_cap_ceiling_d = max(Decimal("0.00"), spendable_monthly_remaining_d)
+        effective_available_d = min(usable_available_before_monthly_d, monthly_cap_ceiling_d)
+        is_monthly_cap_applied = usable_available_before_monthly_d > spendable_monthly_remaining_d
+        if protected_buffer_d > Decimal("0.00") and usable_available_before_monthly_d > monthly_cap_ceiling_d:
             rollover_guardrail_applied = True
 
         if is_monthly_cap_applied:
-            if monthly_remaining_before <= 0:
+            if monthly_remaining_before_d <= Decimal("0.00"):
                 guardrail_notes.append(
                     f"Guardrail Batas Bulanan Aktif: Budget bulanan telah terlampaui sebesar "
-                    f"{format_rupiah(abs(monthly_remaining_before))}. Available budget hari ini "
-                    f"dibatasi menjadi {format_rupiah(effective_available)} "
-                    f"(nilai rollover sebelum batas: {format_rupiah(available_before_cap)})."
+                    f"{format_rupiah(abs(monthly_remaining_before_d))}. Available budget hari ini "
+                    f"dibatasi menjadi {format_rupiah(effective_available_d)} "
+                    f"(nilai rollover sebelum batas: {format_rupiah(available_before_cap_d)})."
                 )
-            elif protected_buffer > 0 and spendable_monthly_remaining < monthly_remaining_before:
+            elif protected_buffer_d > Decimal("0.00") and spendable_monthly_remaining_d < monthly_remaining_before_d:
                 guardrail_notes.append(
                     f"Guardrail Batas Bulanan & Protected Savings Aktif: Sisa bulanan "
-                    f"{format_rupiah(monthly_remaining_before)} dikurangi protected buffer "
-                    f"{format_rupiah(protected_buffer)} menyisakan kapasitas bulanan "
-                    f"{format_rupiah(monthly_cap_ceiling)}. Available hari ini dibatasi menjadi "
-                    f"{format_rupiah(effective_available)}."
+                    f"{format_rupiah(monthly_remaining_before_d)} dikurangi protected buffer "
+                    f"{format_rupiah(protected_buffer_d)} menyisakan kapasitas bulanan "
+                    f"{format_rupiah(monthly_cap_ceiling_d)}. Available hari ini dibatasi menjadi "
+                    f"{format_rupiah(effective_available_d)}."
                 )
             else:
                 guardrail_notes.append(
                     f"Guardrail Batas Bulanan Aktif: Perhitungan rollover "
-                    f"({format_rupiah(available_before_cap)}) melebihi sisa budget bulanan "
-                    f"({format_rupiah(monthly_remaining_before)}). Available budget hari ini "
-                    f"dibatasi menjadi {format_rupiah(effective_available)}."
+                    f"({format_rupiah(available_before_cap_d)}) melebihi sisa budget bulanan "
+                    f"({format_rupiah(monthly_remaining_before_d)}). Available budget hari ini "
+                    f"dibatasi menjadi {format_rupiah(effective_available_d)}."
                 )
 
         guardrail_message = " ".join(guardrail_notes) if guardrail_notes else None
 
-        actual_today = int(eligible_by_day.get(day_date, 0))
-        reward_today = int(reward_by_day.get(day_date, 0))
-        total_outflow_today = actual_today + reward_today
-        closing_rollover = available_before_cap - actual_today
+        actual_today_d = eligible_by_day.get(day_date, Decimal("0.00"))
+        reward_today_d = reward_by_day.get(day_date, Decimal("0.00"))
+        total_outflow_today_d = actual_today_d + reward_today_d
+        closing_rollover_d = available_before_cap_d - actual_today_d
 
         if not is_elapsed:
             is_adherent: bool | None = None
             status_label = "Belum Berjalan"
             status_tone = "neutral"
         else:
-            is_adherent = actual_today <= effective_available
-            if actual_today == 0 and is_adherent:
+            is_adherent = actual_today_d <= effective_available_d
+            if actual_today_d == Decimal("0.00") and is_adherent:
                 status_label = "Tanpa Pengeluaran"
                 status_tone = "green"
-            elif is_adherent and closing_rollover >= 0:
+            elif is_adherent and closing_rollover_d >= Decimal("0.00"):
                 status_label = "Sesuai Budget"
                 status_tone = "green"
-            elif is_adherent and closing_rollover < 0:
+            elif is_adherent and closing_rollover_d < Decimal("0.00"):
                 status_label = "Pemulihan Defisit"
                 status_tone = "yellow"
             else:
@@ -275,28 +287,28 @@ def calculate_daily_summaries(
         summaries.append(
             DailyBudgetSummary(
                 target_date=day_date,
-                daily_base_budget=daily_base,
-                opening_rollover=opening_rollover,
-                available_before_monthly_cap=available_before_cap,
-                monthly_remaining_before_today=monthly_remaining_before,
-                effective_available_today=effective_available,
-                actual_today=actual_today,
-                reward_spending_today=reward_today,
-                closing_rollover=closing_rollover,
+                daily_base_budget=to_money_number(daily_base_d),
+                opening_rollover=to_money_number(opening_rollover_d),
+                available_before_monthly_cap=to_money_number(available_before_cap_d),
+                monthly_remaining_before_today=to_money_number(monthly_remaining_before_d),
+                effective_available_today=to_money_number(effective_available_d),
+                actual_today=to_money_number(actual_today_d),
+                reward_spending_today=to_money_number(reward_today_d),
+                closing_rollover=to_money_number(closing_rollover_d),
                 is_monthly_cap_applied=is_monthly_cap_applied,
                 guardrail_message=guardrail_message,
                 is_elapsed=is_elapsed,
                 is_adherent=is_adherent,
                 status_label=status_label,
                 status_tone=status_tone,
-                total_cash_outflow_today=total_outflow_today,
-                usable_opening_rollover=usable_opening,
+                total_cash_outflow_today=to_money_number(total_outflow_today_d),
+                usable_opening_rollover=to_money_number(usable_opening_d),
                 rollover_guardrail_applied=rollover_guardrail_applied,
             )
         )
 
-        opening_rollover = closing_rollover
-        cumulative_eligible_before_today += actual_today
+        opening_rollover_d = closing_rollover_d
+        cumulative_eligible_d += actual_today_d
 
     return summaries
 
@@ -307,7 +319,7 @@ def calculate_weekly_summaries(
     daily_summaries: list[DailyBudgetSummary],
     adherence_thresholds: AdherenceThresholds = ADHERENCE_THRESHOLDS,
 ) -> list[WeeklyBudgetSummary]:
-    """Mengagregasi ringkasan harian ke minggu kalender Senin–Minggu dalam bulan aktif.
+    """Mengagregasi ringkasan harian ke minggu kalender Senin sampai Minggu dalam bulan aktif.
 
     Partial week di awal dan akhir bulan dipotong mengikuti batas bulan aktif.
     `closing_rollover` mingguan adalah closing rollover pada hari berjalan terakhir
@@ -332,16 +344,16 @@ def calculate_weekly_summaries(
         completed_days_count = len(elapsed_days)
         adherent_days_count = sum(1 for d in elapsed_days if d.is_adherent is True)
 
-        planned_base_budget = sum(d.daily_base_budget for d in week_days)
-        opening_rollover = week_days[0].opening_rollover
-        total_available = planned_base_budget + opening_rollover
-        actual_expenses = sum(d.actual_today for d in elapsed_days)
-        reward_expenses = sum(d.reward_spending_today for d in elapsed_days)
-        total_cash_outflow = actual_expenses + reward_expenses
-        closing_rollover = (
-            elapsed_days[-1].closing_rollover if elapsed_days else opening_rollover
+        planned_base_d = sum((to_money_decimal(d.daily_base_budget) for d in week_days), Decimal("0.00"))
+        opening_rollover_d = to_money_decimal(week_days[0].opening_rollover)
+        total_available_d = planned_base_d + opening_rollover_d
+        actual_expenses_d = sum((to_money_decimal(d.actual_today) for d in elapsed_days), Decimal("0.00"))
+        reward_expenses_d = sum((to_money_decimal(d.reward_spending_today) for d in elapsed_days), Decimal("0.00"))
+        total_cash_outflow_d = actual_expenses_d + reward_expenses_d
+        closing_rollover_d = (
+            to_money_decimal(elapsed_days[-1].closing_rollover) if elapsed_days else opening_rollover_d
         )
-        variance = total_available - actual_expenses
+        variance_d = total_available_d - actual_expenses_d
 
         if completed_days_count == 0:
             adherence_pct: float | None = None
@@ -352,7 +364,7 @@ def calculate_weekly_summaries(
                 Decimal(adherent_days_count) * Decimal(100)
             ) / Decimal(completed_days_count)
             adherence_pct = safe_float(round(adherence_decimal, 2))
-            if variance < 0:
+            if variance_d < Decimal("0.00"):
                 status_label = "Melebihi Budget"
                 status_tone = "red"
             else:
@@ -369,17 +381,17 @@ def calculate_weekly_summaries(
                 is_partial_week=is_partial_week,
                 completed_days_count=completed_days_count,
                 adherent_days_count=adherent_days_count,
-                planned_base_budget=planned_base_budget,
-                opening_rollover=opening_rollover,
-                total_available=total_available,
-                actual_expenses=actual_expenses,
-                closing_rollover=closing_rollover,
-                variance=variance,
+                planned_base_budget=to_money_number(planned_base_d),
+                opening_rollover=to_money_number(opening_rollover_d),
+                total_available=to_money_number(total_available_d),
+                actual_expenses=to_money_number(actual_expenses_d),
+                closing_rollover=to_money_number(closing_rollover_d),
+                variance=to_money_number(variance_d),
                 adherence_percentage=adherence_pct,
                 status_label=status_label,
                 status_tone=status_tone,
-                reward_expenses=reward_expenses,
-                total_cash_outflow=total_cash_outflow,
+                reward_expenses=to_money_number(reward_expenses_d),
+                total_cash_outflow=to_money_number(total_cash_outflow_d),
             )
         )
 
@@ -391,18 +403,17 @@ def calculate_forecast(
     daily_summaries: list[DailyBudgetSummary],
     as_of_date: date,
 ) -> ForecastSummary:
-    """Menghitung proyeksi pengeluaran akhir bulan secara deterministik dan aman.
-
-    Formula Phase 1:
-    projected_end_of_month_spending = (actual_to_date / elapsed_days) * total_days_in_month
-    (dibulatkan ke integer rupiah dengan ROUND_HALF_UP; untuk bulan selesai sama
-    dengan actual_to_date; untuk bulan masa depan bernilai 0 tanpa division by zero).
-    """
+    """Menghitung proyeksi pengeluaran akhir bulan secara deterministik dan aman."""
     total_days = get_days_in_month(period.year, period.month)
     elapsed_days, period_status = resolve_elapsed_days(period.year, period.month, as_of_date)
     remaining_days = total_days - elapsed_days
 
-    actual_to_date = sum(d.actual_today for d in daily_summaries if d.is_elapsed)
+    monthly_budget_d = to_money_decimal(period.monthly_budget)
+    actual_to_date_d = sum(
+        (to_money_decimal(d.actual_today) for d in daily_summaries if d.is_elapsed),
+        Decimal("0.00"),
+    )
+    actual_to_date = to_money_number(actual_to_date_d)
 
     if elapsed_days == 0:
         return ForecastSummary(
@@ -414,7 +425,7 @@ def calculate_forecast(
             actual_to_date=0,
             average_daily_spending=0,
             projected_end_of_month_spending=0,
-            projected_surplus_or_deficit=period.monthly_budget,
+            projected_surplus_or_deficit=to_money_number(monthly_budget_d),
             is_projected_deficit=False,
             status_label="Belum Dimulai",
             status_tone="neutral",
@@ -424,27 +435,32 @@ def calculate_forecast(
             ),
         )
 
-    avg_exact = Decimal(actual_to_date) / Decimal(elapsed_days)
-    average_daily = round_rupiah_half_up(avg_exact)
+    avg_exact = actual_to_date_d / Decimal(elapsed_days)
+    is_whole_inputs = actual_to_date_d == actual_to_date_d.to_integral_value() and monthly_budget_d == monthly_budget_d.to_integral_value()
+    average_daily = round_rupiah_half_up(avg_exact) if is_whole_inputs else to_money_number(avg_exact)
 
     if period_status == "past":
-        projected_eom = actual_to_date
+        projected_eom_d = actual_to_date_d
+    elif is_whole_inputs:
+        projected_eom_d = Decimal(round_rupiah_half_up(avg_exact * Decimal(total_days)))
     else:
-        projected_eom = round_rupiah_half_up(avg_exact * Decimal(total_days))
+        projected_eom_d = to_money_decimal(avg_exact * Decimal(total_days))
 
-    projected_variance = period.monthly_budget - projected_eom
-    is_deficit = projected_variance < 0
+    projected_eom = to_money_number(projected_eom_d)
+    projected_variance_d = monthly_budget_d - projected_eom_d
+    projected_variance = to_money_number(projected_variance_d)
+    is_deficit = projected_variance_d < Decimal("0.00")
 
-    if actual_to_date == 0:
+    if actual_to_date_d == Decimal("0.00"):
         status_label = "Belum Ada Pengeluaran"
         status_tone = "green"
         explanation = (
             f"Belum terdapat pengeluaran hingga hari ke-{elapsed_days}. "
             f"Proyeksi akhir bulan saat ini Rp0 dengan proyeksi surplus "
-            f"{format_rupiah(period.monthly_budget)}."
+            f"{format_rupiah(monthly_budget_d)}."
         )
     elif not is_deficit:
-        utilization_projected = Decimal(projected_eom) / Decimal(period.monthly_budget)
+        utilization_projected = projected_eom_d / monthly_budget_d
         if utilization_projected <= Decimal("0.90"):
             status_label = "Proyeksi Surplus Sehat"
         else:
@@ -456,7 +472,7 @@ def calculate_forecast(
             f"{format_rupiah(projected_eom)} (proyeksi surplus {format_rupiah(projected_variance)})."
         )
     else:
-        deficit_ratio = Decimal(abs(projected_variance)) / Decimal(period.monthly_budget)
+        deficit_ratio = abs(projected_variance_d) / monthly_budget_d
         if deficit_ratio <= Decimal("0.10"):
             status_label = "Proyeksi Defisit (Berisiko)"
             status_tone = "yellow"
@@ -466,7 +482,7 @@ def calculate_forecast(
         explanation = (
             f"Dengan laju belanja rata-rata {format_rupiah(average_daily)}/hari, "
             f"pengeluaran akhir bulan diproyeksikan {format_rupiah(projected_eom)} "
-            f"(proyeksi defisit {format_rupiah(abs(projected_variance))})."
+            f"(proyeksi defisit {format_rupiah(abs(projected_variance_d))})."
         )
 
     return ForecastSummary(
@@ -496,21 +512,22 @@ def calculate_monthly_summary(
     *,
     pacing_thresholds: PacingThresholds = PACING_THRESHOLDS,
     adherence_thresholds: AdherenceThresholds = ADHERENCE_THRESHOLDS,
-    total_cash_inflow: int = 0,
+    total_cash_inflow: MoneyAmount = 0,
 ) -> MonthlyBudgetSummary:
     """Menghitung seluruh agregasi bulanan, pacing index, required daily limit, dan adherence."""
     total_days = get_days_in_month(period.year, period.month)
     elapsed_days, period_status = resolve_elapsed_days(period.year, period.month, as_of_date)
     remaining_days = total_days - elapsed_days
 
+    monthly_budget_d = to_money_decimal(period.monthly_budget)
     elapsed_daily = [d for d in daily_summaries if d.is_elapsed]
-    expenses_to_date = sum(d.actual_today for d in elapsed_daily)
-    reward_expenses_to_date = sum(d.reward_spending_today for d in elapsed_daily)
-    remaining_budget = period.monthly_budget - expenses_to_date
+    expenses_to_date_d = sum((to_money_decimal(d.actual_today) for d in elapsed_daily), Decimal("0.00"))
+    reward_expenses_to_date_d = sum((to_money_decimal(d.reward_spending_today) for d in elapsed_daily), Decimal("0.00"))
+    remaining_budget_d = monthly_budget_d - expenses_to_date_d
 
     budget_utilization_dec = (
-        (Decimal(expenses_to_date) * Decimal(100)) / Decimal(period.monthly_budget)
-        if period.monthly_budget > 0
+        (expenses_to_date_d * Decimal(100)) / monthly_budget_d
+        if monthly_budget_d > Decimal("0.00")
         else Decimal("0")
     )
     time_elapsed_dec = (
@@ -519,14 +536,12 @@ def calculate_monthly_summary(
         else Decimal("0")
     )
 
-    if elapsed_days == 0 or time_elapsed_dec == 0 or period.monthly_budget <= 0:
+    if elapsed_days == 0 or time_elapsed_dec == 0 or monthly_budget_d <= Decimal("0.00"):
         pacing_decimal: Decimal | None = None
         pacing_index_float: float | None = None
     else:
-        # Rasio eksak: (expenses * total_days) / (monthly_budget * elapsed_days)
-        # identik secara aljabar dengan budget_utilization_pct / time_elapsed_pct
-        pacing_decimal = (Decimal(expenses_to_date) * Decimal(total_days)) / (
-            Decimal(period.monthly_budget) * Decimal(elapsed_days)
+        pacing_decimal = (expenses_to_date_d * Decimal(total_days)) / (
+            monthly_budget_d * Decimal(elapsed_days)
         )
         pacing_index_float = safe_float(round(pacing_decimal, 4))
 
@@ -534,13 +549,17 @@ def calculate_monthly_summary(
 
     # Required daily spending limit untuk sisa bulan (pembulatan ke bawah agar konservatif)
     if remaining_days <= 0:
-        required_daily_limit: int | None = None
-    elif remaining_budget <= 0:
+        required_daily_limit: MoneyAmount | None = None
+    elif remaining_budget_d <= Decimal("0.00"):
         required_daily_limit = 0
+    elif remaining_budget_d == remaining_budget_d.to_integral_value():
+        required_daily_limit = int(remaining_budget_d) // remaining_days
     else:
-        required_daily_limit = remaining_budget // remaining_days
+        required_daily_limit = to_money_number(
+            (remaining_budget_d / Decimal(remaining_days)).quantize(Decimal("0.01"), rounding=ROUND_FLOOR)
+        )
 
-    accumulated_rollover = elapsed_daily[-1].closing_rollover if elapsed_daily else 0
+    accumulated_rollover = to_money_number(elapsed_daily[-1].closing_rollover) if elapsed_daily else 0
 
     adherent_days_count = sum(1 for d in elapsed_daily if d.is_adherent is True)
     if elapsed_days == 0:
@@ -572,20 +591,23 @@ def calculate_monthly_summary(
         weekly_adherence_dec, adherence_thresholds
     )
 
-    total_outflow = expenses_to_date + reward_expenses_to_date
-    clean_inflow = int(total_cash_inflow)
-    net_cash_flow = clean_inflow - total_outflow
+    total_outflow_d = expenses_to_date_d + reward_expenses_to_date_d
+    clean_inflow_d = to_money_decimal(total_cash_inflow)
+    net_cash_flow_d = clean_inflow_d - total_outflow_d
+
+    expenses_to_date = to_money_number(expenses_to_date_d)
+    reward_expenses_to_date = to_money_number(reward_expenses_to_date_d)
 
     return MonthlyBudgetSummary(
         year=period.year,
         month=period.month,
         reference_date=as_of_date,
         period_status=period_status,
-        monthly_budget=period.monthly_budget,
-        default_daily_budget=period.default_daily_budget,
+        monthly_budget=to_money_number(monthly_budget_d),
+        default_daily_budget=to_money_number(period.default_daily_budget),
         expenses_to_date=expenses_to_date,
         reward_expenses_to_date=reward_expenses_to_date,
-        remaining_budget=remaining_budget,
+        remaining_budget=to_money_number(remaining_budget_d),
         budget_utilization_pct=safe_float(round(budget_utilization_dec, 2)),
         total_days_in_month=total_days,
         elapsed_days=elapsed_days,
@@ -609,9 +631,9 @@ def calculate_monthly_summary(
         active_transaction_count=active_transaction_count,
         core_budget_expense=expenses_to_date,
         reward_expense=reward_expenses_to_date,
-        total_cash_outflow=total_outflow,
-        total_cash_inflow=clean_inflow,
-        net_cash_flow=net_cash_flow,
+        total_cash_outflow=to_money_number(total_outflow_d),
+        total_cash_inflow=to_money_number(clean_inflow_d),
+        net_cash_flow=to_money_number(net_cash_flow_d),
     )
 
 
@@ -708,7 +730,7 @@ def build_kpi_report(
         status_label=monthly.weekly_adherence_status_label,
         status_tone=monthly.weekly_adherence_status_tone,
         explanation=(
-            "Kepatuhan harian pada minggu aktif terbaru berdasarkan kalender Senin–Minggu."
+            "Kepatuhan harian pada minggu aktif terbaru berdasarkan kalender Senin sampai Minggu."
             if monthly.weekly_adherence_pct is not None
             else "Belum ada minggu dengan hari berjalan pada periode ini."
         ),
@@ -717,7 +739,7 @@ def build_kpi_report(
 
     # 6. Forecast variance
     fv_label = (
-        f"Proyeksi Defisit {format_rupiah(abs(forecast.projected_surplus_or_deficit))}"
+        f"Proyeksi Defisit {format_rupiah(abs(to_money_decimal(forecast.projected_surplus_or_deficit)))}"
         if forecast.is_projected_deficit
         else f"Proyeksi Surplus {format_rupiah(forecast.projected_surplus_or_deficit)}"
     )
@@ -733,11 +755,11 @@ def build_kpi_report(
     )
 
     # 7. Remaining monthly budget
-    if monthly.remaining_budget < 0:
+    rem_d = to_money_decimal(monthly.remaining_budget)
+    mb_d = to_money_decimal(monthly.monthly_budget)
+    if rem_d < Decimal("0.00"):
         rem_label, rem_tone = "Defisit Bulanan", "red"
-    elif monthly.remaining_budget <= round_rupiah_half_up(
-        Decimal(monthly.monthly_budget) * Decimal("0.15")
-    ):
+    elif rem_d <= (mb_d * Decimal("0.15")):
         rem_label, rem_tone = "Sisa Menipis", "yellow"
     else:
         rem_label, rem_tone = "Tersedia", "green"
@@ -757,9 +779,10 @@ def build_kpi_report(
     )
 
     # 8. Closing rollover
-    if monthly.accumulated_rollover > 0:
+    roll_d = to_money_decimal(monthly.accumulated_rollover)
+    if roll_d > Decimal("0.00"):
         roll_label, roll_tone = "Buffer Positif", "green"
-    elif monthly.accumulated_rollover == 0:
+    elif roll_d == Decimal("0.00"):
         roll_label, roll_tone = "Seimbang", "neutral"
     else:
         roll_label, roll_tone = "Defisit Penutupan", "red"
@@ -799,7 +822,7 @@ def calculate_category_breakdown(
     month_start, month_end = get_month_date_range(year, month)
     _, period_status = resolve_elapsed_days(year, month, as_of_date)
 
-    totals: dict[tuple[int | None, str], int] = defaultdict(int)
+    totals: dict[tuple[int | None, str], Decimal] = defaultdict(lambda: Decimal("0.00"))
     counts: dict[tuple[int | None, str], int] = defaultdict(int)
 
     for tx in transactions:
@@ -814,24 +837,24 @@ def calculate_category_breakdown(
 
         cat_label = tx.category_name if tx.category_name else "Tanpa Kategori"
         key = (tx.category_id, cat_label)
-        totals[key] += int(tx.amount)
+        totals[key] += to_money_decimal(tx.amount)
         counts[key] += 1
 
-    grand_total = sum(totals.values())
+    grand_total_d = sum(totals.values(), Decimal("0.00"))
     items: list[CategoryBreakdownItem] = []
-    for (cat_id, cat_name), amount in sorted(
+    for (cat_id, cat_name), amount_d in sorted(
         totals.items(), key=lambda kv: (-kv[1], kv[0][1])
     ):
         pct = (
-            safe_float(round((Decimal(amount) * Decimal(100)) / Decimal(grand_total), 2))
-            if grand_total > 0
+            safe_float(round((amount_d * Decimal(100)) / grand_total_d, 2))
+            if grand_total_d > Decimal("0.00")
             else 0.0
         )
         items.append(
             CategoryBreakdownItem(
                 category_id=cat_id,
                 category_name=cat_name,
-                total_amount=amount,
+                total_amount=to_money_number(amount_d),
                 transaction_count=counts[(cat_id, cat_name)],
                 percentage_of_expenses=pct,
             )
@@ -846,29 +869,26 @@ def calculate_projection_insights(
     forecast: ForecastSummary,
     as_of_date: date,
 ) -> ProjectionInsights:
-    """Menghitung analitik proyeksi otomatis bulan ini untuk Dashboard Mode Harian.
-
-    Mencakup:
-    - Jatah aman adaptif per sisa hari bulan ini (`adaptive_daily_safe_limit`)
-    - Kecepatan belanja harian (`burn_rate_daily` & % terhadap budget dasar harian)
-    - Estimasi akhir bulan: surplus RpX atau perkiraan tanggal budget habis
-    """
+    """Menghitung analitik proyeksi otomatis bulan ini untuk Dashboard Mode Harian."""
     _, month_end = get_month_date_range(period.year, period.month)
     elapsed_days, period_status = resolve_elapsed_days(period.year, period.month, as_of_date)
     total_days = monthly_summary.total_days_in_month
     remaining_days = max(0, total_days - elapsed_days)
-    base_daily = max(1, int(period.default_daily_budget))
-    remaining_budget = int(monthly_summary.remaining_budget)
-    burn_rate_daily = int(forecast.average_daily_spending)
+
+    monthly_budget_d = to_money_decimal(period.monthly_budget)
+    base_daily_d = max(Decimal("1.00"), to_money_decimal(period.default_daily_budget))
+    remaining_budget_d = to_money_decimal(monthly_summary.remaining_budget)
+    burn_rate_daily_d = to_money_decimal(forecast.average_daily_spending)
+    burn_rate_daily = to_money_number(burn_rate_daily_d)
     burn_rate_pct = safe_float(
-        round((Decimal(burn_rate_daily) * Decimal(100)) / Decimal(base_daily), 1)
+        round((burn_rate_daily_d * Decimal(100)) / base_daily_d, 1)
     )
 
     if period_status == "future" or elapsed_days == 0:
         return ProjectionInsights(
             period_status="future",
             remaining_days=total_days,
-            adaptive_daily_safe_limit=int(period.default_daily_budget),
+            adaptive_daily_safe_limit=to_money_number(period.default_daily_budget),
             delta_vs_base_daily=0,
             burn_rate_daily=0,
             burn_rate_pct_of_base=0.0,
@@ -877,22 +897,31 @@ def calculate_projection_insights(
             outcome_label="Belum Dimulai",
             estimated_depletion_date=None,
             days_until_depleted=None,
-            projected_end_balance=int(period.monthly_budget),
+            projected_end_balance=to_money_number(monthly_budget_d),
             headline="Bulan ini belum dimulai",
             detail=(
-                f"Target budget {format_rupiah(period.monthly_budget)} siap dipakai dengan "
+                f"Target budget {format_rupiah(monthly_budget_d)} siap dipakai dengan "
                 f"jatah dasar {format_rupiah(period.default_daily_budget)}/hari."
             ),
         )
 
     if remaining_days > 0:
-        adaptive_safe = max(0, remaining_budget // remaining_days)
+        if remaining_budget_d <= Decimal("0.00"):
+            adaptive_safe_d = Decimal("0.00")
+        elif remaining_budget_d == remaining_budget_d.to_integral_value():
+            adaptive_safe_d = Decimal(int(remaining_budget_d) // remaining_days)
+        else:
+            adaptive_safe_d = (remaining_budget_d / Decimal(remaining_days)).quantize(
+                Decimal("0.01"), rounding=ROUND_FLOOR
+            )
     else:
-        adaptive_safe = max(0, remaining_budget)
-    delta_vs_base = adaptive_safe - int(period.default_daily_budget)
+        adaptive_safe_d = max(Decimal("0.00"), remaining_budget_d)
+
+    adaptive_safe = to_money_number(adaptive_safe_d)
+    delta_vs_base = to_money_number(adaptive_safe_d - to_money_decimal(period.default_daily_budget))
 
     if period_status == "past":
-        if remaining_budget >= 0:
+        if remaining_budget_d >= Decimal("0.00"):
             return ProjectionInsights(
                 period_status="past",
                 remaining_days=0,
@@ -905,18 +934,18 @@ def calculate_projection_insights(
                 outcome_label="Selesai Surplus",
                 estimated_depletion_date=None,
                 days_until_depleted=None,
-                projected_end_balance=remaining_budget,
-                headline=f"Bulan selesai dengan surplus {format_rupiah(remaining_budget)}",
+                projected_end_balance=to_money_number(remaining_budget_d),
+                headline=f"Bulan selesai dengan surplus {format_rupiah(remaining_budget_d)}",
                 detail=(
                     f"Rata-rata belanja {format_rupiah(burn_rate_daily)}/hari "
-                    f"({burn_rate_pct:.0f}% dari jatah dasar {format_rupiah(base_daily)})."
+                    f"({burn_rate_pct:.0f}% dari jatah dasar {format_rupiah(base_daily_d)})."
                 ),
             )
         return ProjectionInsights(
             period_status="past",
             remaining_days=0,
             adaptive_daily_safe_limit=0,
-            delta_vs_base_daily=-base_daily,
+            delta_vs_base_daily=to_money_number(-base_daily_d),
             burn_rate_daily=burn_rate_daily,
             burn_rate_pct_of_base=burn_rate_pct,
             outcome_status="depleted",
@@ -924,31 +953,30 @@ def calculate_projection_insights(
             outcome_label="Lewat Budget",
             estimated_depletion_date=None,
             days_until_depleted=0,
-            projected_end_balance=remaining_budget,
-            headline=f"Bulan selesai lewat target {format_rupiah(abs(remaining_budget))}",
+            projected_end_balance=to_money_number(remaining_budget_d),
+            headline=f"Bulan selesai lewat target {format_rupiah(abs(remaining_budget_d))}",
             detail=(
                 f"Rata-rata belanja {format_rupiah(burn_rate_daily)}/hari melampaui "
-                f"budget bulanan {format_rupiah(period.monthly_budget)}."
+                f"budget bulanan {format_rupiah(monthly_budget_d)}."
             ),
         )
 
     # Bulan berjalan ("current")
-    if remaining_budget <= 0:
-        # Cari tanggal aktual saat pengeluaran kumulatif melewati monthly_budget
-        cum = 0
+    if remaining_budget_d <= Decimal("0.00"):
+        cum_d = Decimal("0.00")
         crossed_date = as_of_date
         for d in daily_summaries:
             if not d.is_elapsed:
                 break
-            cum += int(d.actual_today)
-            if cum >= int(period.monthly_budget):
+            cum_d += to_money_decimal(d.actual_today)
+            if cum_d >= monthly_budget_d:
                 crossed_date = d.target_date
                 break
         return ProjectionInsights(
             period_status="current",
             remaining_days=remaining_days,
             adaptive_daily_safe_limit=0,
-            delta_vs_base_daily=-base_daily,
+            delta_vs_base_daily=to_money_number(-base_daily_d),
             burn_rate_daily=burn_rate_daily,
             burn_rate_pct_of_base=burn_rate_pct,
             outcome_status="depleted",
@@ -956,21 +984,22 @@ def calculate_projection_insights(
             outcome_label="Budget Sudah Habis",
             estimated_depletion_date=crossed_date,
             days_until_depleted=0,
-            projected_end_balance=int(forecast.projected_surplus_or_deficit),
+            projected_end_balance=to_money_number(forecast.projected_surplus_or_deficit),
             headline=f"Budget habis sejak {format_indonesian_date(crossed_date)}",
             detail=(
                 f"Total belanja sudah mencapai {format_rupiah(monthly_summary.expenses_to_date)} "
-                f"dari target {format_rupiah(period.monthly_budget)}. Sisa {remaining_days} hari bulan ini perlu rem penuh."
+                f"dari target {format_rupiah(monthly_budget_d)}. Sisa {remaining_days} hari bulan ini perlu rem penuh."
             ),
         )
 
     if not forecast.is_projected_deficit:
-        proj_surplus = int(forecast.projected_surplus_or_deficit)
+        proj_surplus_d = to_money_decimal(forecast.projected_surplus_or_deficit)
+        proj_surplus = to_money_number(proj_surplus_d)
         tone = "green"
-        label = "Estimasi Surplus" if proj_surplus > 0 else "Pas Target"
+        label = "Estimasi Surplus" if proj_surplus_d > Decimal("0.00") else "Pas Target"
         headline = (
             f"Akhir bulan bakal surplus sekitar {format_rupiah(proj_surplus)}"
-            if proj_surplus > 0
+            if proj_surplus_d > Decimal("0.00")
             else "Akhir bulan diperkirakan pas sesuai target"
         )
         if remaining_days > 0:
@@ -980,7 +1009,7 @@ def calculate_projection_insights(
             )
         else:
             detail = (
-                f"Hari terakhir bulan ini, sisa amanmu masih {format_rupiah(remaining_budget)}."
+                f"Hari terakhir bulan ini, sisa amanmu masih {format_rupiah(remaining_budget_d)}."
             )
         return ProjectionInsights(
             period_status="current",
@@ -1000,17 +1029,17 @@ def calculate_projection_insights(
         )
 
     # Proyeksi defisit: hitung tanggal perkiraan budget habis dengan ritme saat ini
-    avg_exact = Decimal(monthly_summary.expenses_to_date) / Decimal(elapsed_days)
-    if avg_exact > 0:
-        runway_days = int((Decimal(remaining_budget) / avg_exact).to_integral_value(rounding=ROUND_FLOOR))
+    avg_exact = to_money_decimal(monthly_summary.expenses_to_date) / Decimal(elapsed_days)
+    if avg_exact > Decimal("0.00"):
+        runway_days = int((remaining_budget_d / avg_exact).to_integral_value(rounding=ROUND_FLOOR))
         days_left_until_zero = max(1, runway_days)
         est_date = min(month_end, as_of_date + timedelta(days=days_left_until_zero))
     else:
         days_left_until_zero = None
         est_date = None
 
-    deficit_abs = abs(int(forecast.projected_surplus_or_deficit))
-    deficit_ratio = Decimal(deficit_abs) / Decimal(max(1, int(period.monthly_budget)))
+    deficit_abs_d = abs(to_money_decimal(forecast.projected_surplus_or_deficit))
+    deficit_ratio = deficit_abs_d / max(Decimal("1.00"), monthly_budget_d)
     tone = "yellow" if deficit_ratio <= Decimal("0.12") else "red"
     date_text = format_indonesian_date(est_date) if est_date is not None else "akhir bulan"
     return ProjectionInsights(
@@ -1025,7 +1054,7 @@ def calculate_projection_insights(
         outcome_label=f"Habis sekitar tgl {est_date.day}" if est_date else "Berisiko Defisit",
         estimated_depletion_date=est_date,
         days_until_depleted=days_left_until_zero,
-        projected_end_balance=-deficit_abs,
+        projected_end_balance=to_money_number(-deficit_abs_d),
         headline=f"Dengan ritme sekarang, budget diperkirakan habis {date_text}",
         detail=(
             f"Kecepatan belanja {format_rupiah(burn_rate_daily)}/hari terlalu cepat. "

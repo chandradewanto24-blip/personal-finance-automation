@@ -44,6 +44,7 @@ async function request(method, path, body = null) {
     !path.startsWith("/api/sync/") &&
     !path.startsWith("/api/auth/") &&
     !path.endsWith("/parse") &&
+    !path.endsWith("/parse-screenshot") &&
     !path.endsWith("/preview") &&
     typeof window !== "undefined"
   ) {
@@ -98,12 +99,20 @@ export const api = {
     return request("GET", `/api/calendar/day${buildQuery(params)}`);
   },
 
-  /* Catat Cepat & Transaksi */
+  /* Catat Cepat, Scan Struk & Transaksi */
   parseQuickInput(body) {
     return request("POST", "/api/quick-input/parse", body);
   },
   commitQuickInput(body) {
     return request("POST", "/api/quick-input/commit", body);
+  },
+  parseReceiptScreenshot(file, referenceDate = null) {
+    const fd = new FormData();
+    fd.append("file", file);
+    if (referenceDate) {
+      fd.append("reference_date", referenceDate);
+    }
+    return request("POST", "/api/transactions/parse-screenshot", fd);
   },
   listTransactions(params) {
     return request("GET", `/api/transactions${buildQuery(params)}`);
@@ -179,7 +188,7 @@ export const api = {
     return request("POST", "/api/wallets/reconciliations", body);
   },
 
-  /* Mode Kekayaan & Financial Checkup */
+  /* Mode Kekayaan, Arus Kas, Target Finansial & Financial Checkup */
   getWealthOverview(params) {
     return request("GET", `/api/wealth/overview${buildQuery(params)}`);
   },
@@ -200,6 +209,15 @@ export const api = {
   },
   deleteWealthLiability(id) {
     return request("DELETE", `/api/wealth/liabilities/${id}`);
+  },
+  createFinancialGoal(body) {
+    return request("POST", "/api/wealth/goals", body);
+  },
+  updateFinancialGoal(id, body) {
+    return request("PUT", `/api/wealth/goals/${id}`, body);
+  },
+  deleteFinancialGoal(id) {
+    return request("DELETE", `/api/wealth/goals/${id}`);
   },
   captureNetWorthSnapshot(body = {}) {
     return request("POST", "/api/wealth/snapshots/capture", body);

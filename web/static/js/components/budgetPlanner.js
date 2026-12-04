@@ -2,11 +2,10 @@
 
 import { api } from "../api.js";
 import { CAT_COLORS, renderAllocationDonutChart } from "../charts.js";
-import { escapeHtml, formatRupiah, showToast } from "../utils.js";
+import { escapeHtml, formatNominalInputValue, formatRupiah, parseNominal, showToast } from "../utils.js";
 
-function parseRpDigits(raw) {
-  const cleaned = String(raw || "").replace(/[^0-9]/g, "");
-  return cleaned ? Number(cleaned) : 0;
+function round2(n) {
+  return Math.round((Number(n) || 0) * 100) / 100;
 }
 
 export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = {}) {
@@ -22,14 +21,15 @@ export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = 
   });
 
   const period = data.period;
+  const hasSavedPeriod = Boolean(data.period_exists);
   const daysInMonth = Math.max(1, Number(data.days_in_month || 30));
   const isClosed = Boolean(period.period_closed);
 
-  // State lokal interaktif agar geser slider 100% real-time tanpa kedip
+  // Jangan pre-fill angka dummy 3000000 bila periode belum diatur
   let fundingMode = data.funding_mode === "accounts" ? "accounts" : "manual";
-  let manualMonthly = Number(period.monthly_budget || 3_000_000);
-  let dailyOverride = Number(period.default_daily_budget || Math.floor(manualMonthly / daysInMonth));
-  let dailyEditedManually = false;
+  let manualMonthly = hasSavedPeriod ? Number(period.monthly_budget || 0) : 0;
+  let dailyOverride = hasSavedPeriod ? Number(period.default_daily_budget || 0) : 0;
+  let dailyEditedManually = hasSavedPeriod && dailyOverride > 0;
 
   const sources = (data.funding_sources || []).map((s) => ({
     ...s,
@@ -47,17 +47,17 @@ export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = 
 
   function getActiveMonthlyBudget() {
     if (fundingMode === "accounts") {
-      return sources.reduce((sum, s) => sum + Math.floor((Math.max(0, s.current_balance) * s.percentage) / 100), 0);
+      return round2(sources.reduce((sum, s) => sum + round2((Math.max(0, s.current_balance) * s.percentage) / 100), 0));
     }
-    return Math.max(0, manualMonthly);
+    return round2(Math.max(0, manualMonthly));
   }
 
   function getActiveDailyBudget() {
     const monthly = getActiveMonthlyBudget();
     if (dailyEditedManually && dailyOverride > 0) {
-      return Math.min(monthly, dailyOverride);
+      return round2(Math.min(monthly, dailyOverride));
     }
-    return monthly > 0 ? Math.max(1, Math.floor(monthly / daysInMonth)) : 0;
+    return monthly > 0 ? round2(Math.max(1, Math.floor((monthly / daysInMonth) * 100) / 100)) : 0;
   }
 
   function buildHtml() {
@@ -68,8 +68,8 @@ export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = 
     const accountsSlidersHtml = sources.length
       ? sources
           .map((s) => {
-            const drawn = Math.floor((Math.max(0, s.current_balance) * s.percentage) / 100);
-            const safeRem = s.current_balance - drawn;
+            const drawn = round2((Math.max(0, s.current_balance) * s.percentage) / 100);
+            const safeRem = round2(s.current_balance - drawn);
             return `
               <div class="slider-item" data-acc-slider-box="${s.account_id}">
                 <div class="slider-item-head">
@@ -102,8 +102,8 @@ export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = 
 
     const catSlidersHtml = categories
       .map((c) => {
-        const allocAmt = Math.floor((totalMonthly * c.percentage) / 100);
-        const dailyAmt = Math.floor(allocAmt / daysInMonth);
+        const allocAmt = round2((totalMonthly * c.percentage) / 100);
+        const dailyAmt = round2(allocAmt / daysInMonth);
         return `
           <div class="slider-item" data-cat-slider-box="${c.category_id}">
             <div class="slider-item-head">
@@ -164,11 +164,11 @@ export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = 
               <div class="form-grid">
                 <div class="field">
                   <label for="${idPrefix}-monthly-input">Target Budget Bulanan (Rp)</label>
-                  <input id="${idPrefix}-monthly-input" type="text" class="input num" inputmode="numeric" value="${manualMonthly}" ${isClosed ? "disabled" : ""} />
+                  <input id="${idPrefix}-monthly-input" type="text" class="input num" inputmode="decimal" data-nominal value="${manualMonthly > 0 ? formatNominalInputValue(manualMonthly) : ""}" placeholder="Contoh: 3.000.000" ${isClosed ? "disabled" : ""} />
                 </div>
                 <div class="field">
                   <label for="${idPrefix}-daily-input">Budget Dasar Harian (Rp)</label>
-                  <input id="${idPrefix}-daily-input" type="text" class="input num" inputmode="numeric" value="${activeDaily}" ${isClosed ? "disabled" : ""} />
+                  <input id="${idPrefix}-daily-input" type="text" class="input num" inputmode="decimal" data-nominal value="${activeDaily > 0 ? formatNominalInputValue(activeDaily) : ""}" placeholder="Contoh: 100.000" ${isClosed ? "disabled" : ""} />
                 </div>
               </div>
             </div>
@@ -233,15 +233,15 @@ export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = 
                 </div>
                 <div class="field">
                   <label for="${idPrefix}-max-rew">Maks Reward (Rp)</label>
-                  <input id="${idPrefix}-max-rew" type="text" class="input num" inputmode="numeric" value="${period.maximum_reward}" ${isClosed ? "disabled" : ""} />
+                  <input id="${idPrefix}-max-rew" type="text" class="input num" inputmode="decimal" data-nominal value="${hasSavedPeriod ? formatNominalInputValue(period.maximum_reward) : ""}" placeholder="Contoh: 100.000" ${isClosed ? "disabled" : ""} />
                 </div>
                 <div class="field">
                   <label for="${idPrefix}-roll-rel">Pelepasan Rollover (%)</label>
                   <input id="${idPrefix}-roll-rel" type="number" class="input num" min="0" max="100" value="${period.rollover_release_percentage}" ${isClosed ? "disabled" : ""} />
                 </div>
                 <div class="field">
-                  <label for="${idPrefix}-roll-cap">Batas Rollover Harian (0=bebas)</label>
-                  <input id="${idPrefix}-roll-cap" type="text" class="input num" inputmode="numeric" value="${period.max_daily_rollover_cap}" ${isClosed ? "disabled" : ""} />
+                  <label for="${idPrefix}-roll-cap">Batas Rollover Harian (kosong=bebas)</label>
+                  <input id="${idPrefix}-roll-cap" type="text" class="input num" inputmode="decimal" data-nominal value="${hasSavedPeriod && period.max_daily_rollover_cap ? formatNominalInputValue(period.max_daily_rollover_cap, { keepZero: false }) : ""}" placeholder="Contoh: 150.000" ${isClosed ? "disabled" : ""} />
                 </div>
               </div>
             </details>
@@ -280,13 +280,13 @@ export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = 
 
     if (!dailyEditedManually) {
       const dailyInp = container.querySelector(`#${idPrefix}-daily-input`);
-      if (dailyInp) dailyInp.value = String(activeDaily);
+      if (dailyInp) dailyInp.value = activeDaily > 0 ? formatNominalInputValue(activeDaily) : "";
     }
 
     // Update label sumber akun
     sources.forEach((s) => {
-      const drawn = Math.floor((Math.max(0, s.current_balance) * s.percentage) / 100);
-      const safeRem = s.current_balance - drawn;
+      const drawn = round2((Math.max(0, s.current_balance) * s.percentage) / 100);
+      const safeRem = round2(s.current_balance - drawn);
       const pctEl = container.querySelector(`[data-acc-pct-label="${s.account_id}"]`);
       const drEl = container.querySelector(`[data-acc-drawn="${s.account_id}"]`);
       const sfEl = container.querySelector(`[data-acc-safe="${s.account_id}"]`);
@@ -297,8 +297,8 @@ export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = 
 
     // Update label kategori
     categories.forEach((c) => {
-      const allocAmt = Math.floor((totalMonthly * c.percentage) / 100);
-      const dailyAmt = Math.floor(allocAmt / daysInMonth);
+      const allocAmt = round2((totalMonthly * c.percentage) / 100);
+      const dailyAmt = round2(allocAmt / daysInMonth);
       const pctEl = container.querySelector(`[data-cat-pct-label="${c.category_id}"]`);
       const mEl = container.querySelector(`[data-cat-monthly="${c.category_id}"]`);
       const dEl = container.querySelector(`[data-cat-daily="${c.category_id}"]`);
@@ -343,13 +343,13 @@ export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = 
 
   // Input manual bulanan & harian
   container.querySelector(`#${idPrefix}-monthly-input`)?.addEventListener("input", (ev) => {
-    manualMonthly = parseRpDigits(ev.target.value);
+    manualMonthly = parseNominal(ev.target.value) || 0;
     dailyEditedManually = false;
     syncLiveVisuals();
   });
 
   container.querySelector(`#${idPrefix}-daily-input`)?.addEventListener("input", (ev) => {
-    dailyOverride = parseRpDigits(ev.target.value);
+    dailyOverride = parseNominal(ev.target.value) || 0;
     dailyEditedManually = dailyOverride > 0;
     syncLiveVisuals();
   });
@@ -413,6 +413,9 @@ export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = 
       return;
     }
 
+    const maxRewRaw = String(container.querySelector(`#${idPrefix}-max-rew`)?.value || "").trim();
+    const rollCapRaw = String(container.querySelector(`#${idPrefix}-roll-cap`)?.value || "").trim();
+
     btn.disabled = true;
     const orig = btn.textContent;
     btn.textContent = "Menyimpan...";
@@ -428,13 +431,11 @@ export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = 
         next_month_buffer_percentage: Number(
           container.querySelector(`#${idPrefix}-buf-pct`)?.value ?? period.next_month_buffer_percentage
         ),
-        maximum_reward: String(container.querySelector(`#${idPrefix}-max-rew`)?.value ?? period.maximum_reward),
+        maximum_reward: maxRewRaw ? (parseNominal(maxRewRaw) ?? 0) : Number(period.maximum_reward || 100000),
         rollover_release_percentage: Number(
           container.querySelector(`#${idPrefix}-roll-rel`)?.value ?? period.rollover_release_percentage
         ),
-        max_daily_rollover_cap: String(
-          container.querySelector(`#${idPrefix}-roll-cap`)?.value ?? period.max_daily_rollover_cap
-        ),
+        max_daily_rollover_cap: rollCapRaw ? (parseNominal(rollCapRaw) ?? 0) : 0,
         update_rollover_cap: true,
       };
       const res = await api.saveBudgetPlanner(data.year, data.month, body);

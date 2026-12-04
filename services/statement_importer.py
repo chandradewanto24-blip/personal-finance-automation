@@ -19,9 +19,11 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 
+from models.domain import MoneyAmount
 from models.validators import ValidationError
 from services.budget_service import BudgetControlService
 from services.smart_parser import auto_categorize_description, detect_income_source
+from utils.formatting import parse_nominal_decimal, sum_money, to_money_decimal, to_money_number
 
 DATE_COL_ALIASES = ("date", "tanggal", "tgl", "transaction_date", "trx_date", "waktu")
 DESC_COL_ALIASES = (
@@ -68,7 +70,7 @@ class CsvImportPreviewRow:
     status: str  # "ready" | "duplicate" | "closed_period" | "error"
     kind: str  # "expense" | "income"
     entry_date: date | None
-    amount: int | None
+    amount: MoneyAmount | None
     description: str
     category_id: int | None
     category_name: str | None
@@ -109,14 +111,14 @@ class CsvImportPreview:
         return sum(1 for r in self.rows if r.status == "error")
 
     @property
-    def total_ready_expense(self) -> int:
-        return sum(
+    def total_ready_expense(self) -> MoneyAmount:
+        return sum_money(
             r.amount for r in self.rows if r.status == "ready" and r.kind == "expense" and r.amount
         )
 
     @property
-    def total_ready_income(self) -> int:
-        return sum(
+    def total_ready_income(self) -> MoneyAmount:
+        return sum_money(
             r.amount for r in self.rows if r.status == "ready" and r.kind == "income" and r.amount
         )
 
@@ -138,15 +140,17 @@ def compute_idempotency_hash(
     kind: str,
     account_id: int | None,
     entry_date: date,
-    amount: int,
+    amount: MoneyAmount,
     description: str,
     occurrence_index: int = 0,
 ) -> str:
     """Menghitung hash SHA-256 deterministik untuk pencegahan duplikat saat impor ulang."""
     normalized_desc = " ".join((description or "").lower().split())
+    amt_dec = to_money_decimal(amount)
+    amt_str = str(int(amt_dec)) if amt_dec == amt_dec.to_integral_value() else f"{amt_dec:.2f}"
     payload = (
         f"{kind.lower()}|{account_id or 0}|{entry_date.isoformat()}|"
-        f"{int(amount)}|{normalized_desc}|{int(occurrence_index)}"
+        f"{amt_str}|{normalized_desc}|{int(occurrence_index)}"
     )
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
@@ -205,11 +209,10 @@ def _parse_csv_date(raw: str) -> date | None:
     return None
 
 
-def _parse_csv_rupiah(raw: str) -> tuple[int | None, bool]:
-    """Mengurai nilai nominal CSV menjadi `(signed_integer_rupiah, is_valid_integer)`.
+def _parse_csv_rupiah(raw: str) -> tuple[MoneyAmount | None, bool]:
+    """Mengurai nilai nominal CSV menjadi `(signed_money_amount, is_valid)`.
 
-    Mendukung format Indonesia maupun internasional (`Rp 45.000`, `-35,000`, `45.000,00`, `45000.00`).
-    Menolak angka desimal non-nol (misal `45000.55`) demi integritas integer rupiah.
+    Mendukung format Indonesia maupun m-Banking (`Rp 45.000`, `-35,000`, `45.000,89`, `745142.89`, `745,142.89`).
     """
     text = (raw or "").strip()
     if not text or text in ("-", "--"):
@@ -219,52 +222,17 @@ def _parse_csv_rupiah(raw: str) -> tuple[int | None, bool]:
     if text.startswith("(") and text.endswith(")"):
         negative = True
         text = text[1:-1].strip()
-    if text.startswith("-"):
-        negative = True
-        text = text[1:].strip()
-    elif text.startswith("+"):
-        text = text[1:].strip()
-
-    text = re.sub(r"(?i)^rp\.?\s*", "", text).replace(" ", "")
     if not text:
         return None, True
 
-    # Deteksi pola desimal vs ribuan:
-    # 1. Ada koma dan titik sekaligus: simbol terakhir adalah desimal (misal 1.250.000,00 atau 1,250,000.00)
-    if "," in text and "." in text:
-        if text.rfind(",") > text.rfind("."):
-            normalized = text.replace(".", "").replace(",", ".")
-        else:
-            normalized = text.replace(",", "")
-    elif "," in text:
-        parts = text.split(",")
-        if len(parts) == 2 and len(parts[1]) in (1, 2):
-            normalized = f"{parts[0]}.{parts[1]}"
-        else:
-            normalized = text.replace(",", "")
-    elif "." in text:
-        parts = text.split(".")
-        if len(parts) == 2 and len(parts[1]) in (1, 2):
-            normalized = text
-        else:
-            normalized = text.replace(".", "")
-    else:
-        normalized = text
-
     try:
-        dec = Decimal(normalized)
-    except InvalidOperation:
+        dec = parse_nominal_decimal(text, allow_zero=True, allow_negative=True)
+    except ValueError:
         return None, False
 
-    if not dec.is_finite():
-        return None, False
-    if dec != int(dec):
-        return None, False
-
-    val = int(dec)
-    if negative:
-        val = -val
-    return val, True
+    if negative and dec > 0:
+        dec = -dec
+    return to_money_number(dec), True
 
 
 def _parse_bool_flag(raw: str) -> bool:
@@ -311,7 +279,7 @@ def preview_csv_import(
             closed_period_cache[key] = bool(period is not None and period.period_closed)
         return closed_period_cache[key]
 
-    seen_in_file: dict[tuple[str, date, int, str], int] = defaultdict(int)
+    seen_in_file: dict[tuple[str, date, MoneyAmount, str], int] = defaultdict(int)
     preview_rows: list[CsvImportPreviewRow] = []
 
     for row_idx, raw_row in enumerate(reader, start=2):
@@ -346,9 +314,9 @@ def preview_csv_import(
             )
             continue
 
-        # Tentukan jenis (expense vs income) dan nominal integer positif
+        # Tentukan jenis (expense vs income) dan nominal positif (mendukung 2 desimal sen)
         kind = "expense"
-        final_amount: int | None = None
+        final_amount: MoneyAmount | None = None
         amount_error: str | None = None
 
         if active_mapping.debit_col or active_mapping.credit_col:
@@ -357,7 +325,7 @@ def preview_csv_import(
             debit_val, debit_ok = _parse_csv_rupiah(debit_raw)
             credit_val, credit_ok = _parse_csv_rupiah(credit_raw)
             if not debit_ok or not credit_ok:
-                amount_error = "Nominal debit/kredit bukan bilangan bulat rupiah yang valid."
+                amount_error = "Nominal debit/kredit bukan nominal rupiah yang valid (maksimal 2 angka sen)."
             elif credit_val and abs(credit_val) > 0 and (not debit_val or debit_val == 0):
                 kind = "income"
                 final_amount = abs(credit_val)
@@ -370,7 +338,7 @@ def preview_csv_import(
             amt_raw = raw_row.get(active_mapping.amount_col, "")
             parsed_amt, amt_ok = _parse_csv_rupiah(amt_raw)
             if not amt_ok or parsed_amt is None or parsed_amt == 0:
-                amount_error = f"Nominal bukan bilangan bulat rupiah > Rp0: '{amt_raw}'."
+                amount_error = f"Nominal tidak valid (> Rp0, maksimal 2 angka sen): '{amt_raw}'."
             else:
                 type_raw = (
                     raw_row.get(active_mapping.type_col, "").strip().lower()

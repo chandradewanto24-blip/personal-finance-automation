@@ -21,7 +21,7 @@ def _setup_ledger_accounts(service: BudgetControlService):
 
 
 def test_parse_indonesian_shorthand_amounts() -> None:
-    """Memastikan shorthand nominal rupiah (rb, ribu, k, jt, juta, pemisah ribuan) dikonversi ke int eksak."""
+    """Memastikan shorthand nominal rupiah & angka 2 desimal (sen) dikonversi presisi."""
     assert parse_indonesian_amount("35rb") == 35_000
     assert parse_indonesian_amount("35.5rb") == 35_500
     assert parse_indonesian_amount("35,5ribu") == 35_500
@@ -32,8 +32,14 @@ def test_parse_indonesian_shorthand_amounts() -> None:
     assert parse_indonesian_amount("2500") == 2_500
     assert parse_indonesian_amount("Rp125.000") == 125_000
     assert parse_indonesian_amount("1.250.000") == 1_250_000
+    assert parse_indonesian_amount("745.142,89") == 745_142.89
+    assert parse_indonesian_amount("745,142.89") == 745_142.89
+    assert parse_indonesian_amount("745142.89") == 745_142.89
+    assert parse_indonesian_amount("10.5") == 10.5
+    assert parse_indonesian_amount("10.555") == 10_555
     assert parse_indonesian_amount("bukanangka") is None
-    assert parse_indonesian_amount("10.5") is None
+    assert parse_indonesian_amount("10.555,555") is None
+    assert parse_indonesian_amount("15000.555") is None
 
 
 def test_smart_parser_handles_all_four_core_indonesian_examples(
@@ -102,9 +108,9 @@ def test_csv_importer_dry_run_commit_auto_categorize_and_deduplication(
             "Tanggal,Keterangan,Debit,Kredit",
             "2026-11-02,Kopi Kenangan Pagi,30.000,0",
             "2026-11-02,Kopi Kenangan Pagi,30.000,0",  # Dua pembelian kopi identik di hari sama -> keduanya valid!
-            "2026-11-03,GoRide Komuter Kantor,25000.00,0",
+            "2026-11-03,GoRide Komuter Kantor,25000.55,0",  # 2 angka sen valid
             "2026-11-04,Gaji Bulanan Perusahaan,0,8.500.000",
-            "2026-11-05,Transaksi Desimal Tidak Valid,15000.55,0",  # Wajib ditolak (bukan integer rupiah)
+            "2026-11-05,Transaksi Format Tidak Valid,15000.555,0",  # >2 desimal wajib ditolak
         ]
     )
 
@@ -113,7 +119,7 @@ def test_csv_importer_dry_run_commit_auto_categorize_and_deduplication(
     assert preview1.ready_count == 4
     assert preview1.duplicate_count == 0
     assert preview1.error_count == 1
-    assert preview1.total_ready_expense == 85_000
+    assert preview1.total_ready_expense == 85_000.55
     assert preview1.total_ready_income == 8_500_000
     assert service.list_month_transactions(2026, 11) == []
     assert service.list_month_incomes(2026, 11) == []
@@ -125,6 +131,7 @@ def test_csv_importer_dry_run_commit_auto_categorize_and_deduplication(
     assert by_row[3].category_name == "Makanan & Minuman"
     assert by_row[2].idempotency_hash != by_row[3].idempotency_hash
     assert by_row[4].category_name == "Transportasi"
+    assert by_row[4].amount == 25_000.55
     assert by_row[5].kind == "income" and by_row[5].income_source == "Gaji Bulanan"
     assert by_row[6].status == "error"
 
@@ -134,7 +141,7 @@ def test_csv_importer_dry_run_commit_auto_categorize_and_deduplication(
     assert commit1.imported_incomes == 1
     assert commit1.skipped_errors == 1
     assert commit1.skipped_duplicates == 0
-    assert service.get_account(bca.id).current_balance == 5_000_000 + 8_500_000 - 85_000  # type: ignore[union-attr]
+    assert service.get_account(bca.id).current_balance == 5_000_000 + 8_500_000 - 85_000.55  # type: ignore[union-attr]
 
     # 3. Re-upload file CSV yang sama persis -> 4 baris siap sebelumnya kini terdeteksi 100% duplikat!
     preview2 = preview_csv_import(csv_data, service=service, account_id=bca.id)
@@ -146,7 +153,7 @@ def test_csv_importer_dry_run_commit_auto_categorize_and_deduplication(
     assert commit2.imported_expenses == 0
     assert commit2.imported_incomes == 0
     assert commit2.skipped_duplicates == 4
-    assert service.get_account(bca.id).current_balance == 5_000_000 + 8_500_000 - 85_000  # type: ignore[union-attr]
+    assert service.get_account(bca.id).current_balance == 5_000_000 + 8_500_000 - 85_000.55  # type: ignore[union-attr]
 
 
 def test_csv_importer_single_amount_column_semicolon_and_closed_period_guard(

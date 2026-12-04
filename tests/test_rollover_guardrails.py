@@ -203,11 +203,11 @@ def test_rollover_guardrails_persistence_and_validation(
             default_daily_budget=50_000,
             protected_savings_buffer=1_500_000,
         )
-    with pytest.raises(ValidationError, match="float|desimal"):
+    with pytest.raises(ValidationError, match="2 angka di belakang koma|desimal"):
         service.save_budget_period(
             year=2026,
             month=12,
             monthly_budget=3_000_000,
             default_daily_budget=100_000,
-            max_daily_rollover_cap=150_000.5,  # type: ignore[arg-type]
+            max_daily_rollover_cap=150_000.555,
         )

@@ -2,7 +2,7 @@
 
 import { api } from "../api.js";
 import { openTransactionEditor } from "../components/editors.js";
-import { badgeClass, escapeHtml, openDrawer, showToast } from "../utils.js";
+import { badgeClass, escapeHtml, openDrawer, parseNominal, showToast } from "../utils.js";
 
 export async function renderCalendarView(container, app) {
   const { state } = app;
@@ -242,7 +242,7 @@ async function openCalendarDayDrawer(dateStr, calContainer, app) {
             <div class="form-grid">
               <div class="field">
                 <label for="cal-add-amount">Nominal (Rp)</label>
-                <input id="cal-add-amount" name="amount" type="text" class="input num" placeholder="Contoh: 35000" inputmode="numeric" required />
+                <input id="cal-add-amount" name="amount" type="text" class="input num" placeholder="Contoh: 35.000" inputmode="decimal" data-nominal required />
               </div>
               <div class="field">
                 <label for="cal-add-cat">Kategori</label>

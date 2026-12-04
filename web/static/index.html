@@ -94,6 +94,13 @@
           <span class="nav-label">Kekayaan Bersih</span>
         </button>
 
+        <button type="button" class="nav-item" data-wealth-tab="cashflow" id="nav-wealth-cashflow">
+          <span class="nav-icon" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 1l4 4-4 4"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><path d="M7 23l-4-4 4-4"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>
+          </span>
+          <span class="nav-label">Arus Kas</span>
+        </button>
+
         <button type="button" class="nav-item" data-wealth-tab="progress" id="nav-wealth-progress">
           <span class="nav-icon" aria-hidden="true">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 6 13.5 15.5 8.5 10.5 1 18"/><polyline points="17 6 23 6 23 12"/></svg>
@@ -154,9 +161,12 @@
             <button type="button" class="mode-btn" data-app-mode="wealth" id="mbtn-mode-wealth">Kekayaan</button>
           </div>
           <span class="badge badge-neutral topbar-storage-badge" id="topbar-storage-badge">SQLite Lokal</span>
-          <button type="button" class="btn btn-primary btn-sm topbar-quick-btn" id="btn-topbar-quick" title="Fokus ke Catat Cepat (/)">
+          <button type="button" class="btn btn-primary btn-sm topbar-quick-btn" id="btn-topbar-quick" title="Buka Catat Cepat & Scan Struk (/)">
             <span>+ Catat Cepat</span>
             <kbd class="btn-kbd">/</kbd>
+          </button>
+          <button type="button" class="btn btn-primary btn-xs mobile-quick-btn" id="btn-mobile-quick" aria-label="Catat Cepat dan Scan Struk" title="Catat Cepat & Scan Struk">
+            + Catat
           </button>
           <button type="button" class="icon-btn" id="btn-lock-app" aria-label="Kunci aplikasi dengan PIN" title="Kunci aplikasi" hidden>
             <span aria-hidden="true">🔒</span>
@@ -214,6 +224,10 @@
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
         <span>Net Worth</span>
       </button>
+      <button type="button" class="mobile-nav-item" data-wealth-tab="cashflow" id="mnav-wealth-cashflow">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 1l4 4-4 4"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><path d="M7 23l-4-4 4-4"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>
+        <span>Arus Kas</span>
+      </button>
       <button type="button" class="mobile-nav-item" data-wealth-tab="progress" id="mnav-wealth-progress">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 6 13.5 15.5 8.5 10.5 1 18"/><polyline points="17 6 23 6 23 12"/></svg>
         <span>Progress</span>
@@ -221,10 +235,6 @@
       <button type="button" class="mobile-nav-item" data-wealth-tab="checkup" id="mnav-wealth-checkup">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
         <span>Checkup</span>
-      </button>
-      <button type="button" class="mobile-nav-item" data-app-mode="daily" id="mnav-back-daily">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
-        <span>Harian</span>
       </button>
     </nav>
   </div>

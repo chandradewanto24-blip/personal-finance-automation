@@ -1,7 +1,15 @@
 /* Komponen Catat Cepat 1 Baris (dipakai di Dashboard dan Transaksi) */
 
 import { api } from "../api.js";
-import { debounce, escapeHtml, formatRupiah, showToast } from "../utils.js";
+import {
+  debounce,
+  escapeHtml,
+  formatNominalInputValue,
+  formatRupiah,
+  parseNominal,
+  showToast,
+} from "../utils.js";
+import { openQuickAddModal } from "./quickAddModal.js";
 
 export function renderQuickInputWidget(container, { state, onSaved, inputId = "quick-input-box" }) {
   if (!container) return;
@@ -16,7 +24,7 @@ export function renderQuickInputWidget(container, { state, onSaved, inputId = "q
       <div class="card-title-row" style="margin-bottom:10px;">
         <div>
           <h3>Catat Cepat 1 Baris</h3>
-          <p class="text-muted" style="font-size:0.78rem;margin-top:2px;">Ketik santai seperti di chat: pengeluaran, reward, pemasukan, atau transfer antar akun.</p>
+          <p class="text-muted" style="font-size:0.78rem;margin-top:2px;">Ketik santai seperti di chat atau scan struk/screenshot m-Banking langsung.</p>
         </div>
         <span class="badge badge-teal">Shortcut /</span>
       </div>
@@ -28,7 +36,12 @@ export function renderQuickInputWidget(container, { state, onSaved, inputId = "q
           placeholder="Contoh: makan siang 35rb bca  atau  kopi 45k reward  atau  tf bca ke gopay 200rb"
           autocomplete="off"
         />
-        <button type="button" class="btn btn-primary" data-action="parse">Pratinjau</button>
+        <div class="quick-input-actions">
+          <button type="button" class="btn btn-subtle" data-action="scan-receipt" title="Scan foto struk atau screenshot m-Banking">
+            Scan Struk
+          </button>
+          <button type="button" class="btn btn-primary" data-action="parse">Pratinjau</button>
+        </div>
       </div>
       <div class="chip-row">
         <span class="text-muted" style="font-size:0.74rem;font-weight:600;">Coba cepat:</span>
@@ -45,7 +58,18 @@ export function renderQuickInputWidget(container, { state, onSaved, inputId = "q
 
   const inputEl = container.querySelector(`#${inputId}`);
   const parseBtn = container.querySelector('[data-action="parse"]');
+  const scanBtn = container.querySelector('[data-action="scan-receipt"]');
   const previewEl = container.querySelector('[data-role="preview"]');
+
+  scanBtn?.addEventListener("click", () => {
+    openQuickAddModal(
+      {
+        state,
+        refreshAll: typeof onSaved === "function" ? onSaved : async () => {},
+      },
+      { triggerFilePicker: false }
+    );
+  });
 
   let lastParsed = null;
 
@@ -126,8 +150,8 @@ export function renderQuickInputWidget(container, { state, onSaved, inputId = "q
               <input type="number" class="input num" name="split_count" min="1" max="50" value="1" />
             </div>
             <div class="field">
-              <label>Porsi Pribadi (Rp, 0 = murni talangan)</label>
-              <input type="text" class="input num" name="personal_share" value="0" inputmode="numeric" />
+              <label>Porsi Pribadi (Rp, kosong = murni talangan)</label>
+              <input type="text" class="input num" name="personal_share" value="" placeholder="Contoh: 0 atau 50.000" inputmode="decimal" data-nominal />
             </div>
           </div>
         </div>
@@ -186,8 +210,8 @@ export function renderQuickInputWidget(container, { state, onSaved, inputId = "q
           </select>
         </div>
         <div class="field">
-          <label>Biaya Admin (Rp)</label>
-          <input type="text" class="input num" name="fee_amount" value="${parsed.fee_amount || 0}" inputmode="numeric" />
+          <label>Biaya Admin (Rp, opsional)</label>
+          <input type="text" class="input num" name="fee_amount" value="${parsed.fee_amount ? formatNominalInputValue(parsed.fee_amount, { keepZero: false }) : ""}" placeholder="Contoh: 2.500" inputmode="decimal" data-nominal />
         </div>
       `;
     }
@@ -210,7 +234,7 @@ export function renderQuickInputWidget(container, { state, onSaved, inputId = "q
           </div>
           <div class="field">
             <label>Nominal (Rp)</label>
-            <input type="text" class="input num" name="amount" value="${parsed.amount || ""}" placeholder="Contoh: 35000" inputmode="numeric" required />
+            <input type="text" class="input num" name="amount" value="${parsed.amount ? formatNominalInputValue(parsed.amount, { keepZero: false }) : ""}" placeholder="Contoh: 35.000 atau 745.142,89" inputmode="decimal" data-nominal required />
           </div>
           <div class="field field-full">
             <label>Catatan</label>
@@ -241,9 +265,9 @@ export function renderQuickInputWidget(container, { state, onSaved, inputId = "q
       const shareInp = formRef.querySelector('input[name="personal_share"]');
       splitCountInp?.addEventListener("input", () => {
         const n = Math.max(1, Number(splitCountInp.value || 1));
-        const total = Number(String(amountInp?.value || "").replace(/[^0-9]/g, "")) || 0;
+        const total = parseNominal(amountInp?.value) || 0;
         if (n >= 2 && total > 0 && shareInp) {
-          shareInp.value = String(Math.floor(total / n));
+          shareInp.value = formatNominalInputValue(Math.round((total / n) * 100) / 100);
         }
       });
     }
@@ -254,25 +278,32 @@ export function renderQuickInputWidget(container, { state, onSaved, inputId = "q
       const submitBtn = ev.currentTarget.querySelector('button[type="submit"]');
       submitBtn.disabled = true;
       try {
+        const parsedAmount = parseNominal(fd.get("amount"));
+        if (!parsedAmount || parsedAmount <= 0) {
+          showToast("Isi nominal lebih dari Rp0 dulu ya.", { type: "error" });
+          return;
+        }
         if (lastParsed.kind === "expense" && fd.get("is_split") === "on") {
           const counterparty = String(fd.get("split_counterparty") || "").trim() || "Teman";
+          const personalVal = parseNominal(fd.get("personal_share")) ?? 0;
           const res = await api.createReimbursement({
             direction: String(fd.get("split_direction") || "receivable"),
             transaction_date: String(fd.get("entry_date") || ""),
             counterparty,
             description: String(fd.get("description") || ""),
             category_id: fd.get("category_id") ? Number(fd.get("category_id")) : null,
-            total_amount: String(fd.get("amount") || ""),
-            personal_share: String(fd.get("personal_share") || "0"),
+            total_amount: parsedAmount,
+            personal_share: personalVal,
             split_count: Math.max(1, Number(fd.get("split_count") || 1)),
             account_id: fd.get("account_id") ? Number(fd.get("account_id")) : null,
           });
           showToast(res.message || "Talangan tersimpan.", { type: "success" });
         } else {
+          const feeVal = parseNominal(fd.get("fee_amount")) ?? 0;
           const body = {
             kind: lastParsed.kind,
             entry_date: String(fd.get("entry_date") || ""),
-            amount: String(fd.get("amount") || ""),
+            amount: parsedAmount,
             description: String(fd.get("description") || ""),
             category_id: fd.get("category_id") ? Number(fd.get("category_id")) : null,
             account_id: fd.get("account_id") ? Number(fd.get("account_id")) : null,
@@ -280,7 +311,7 @@ export function renderQuickInputWidget(container, { state, onSaved, inputId = "q
             income_source: fd.get("income_source") ? String(fd.get("income_source")) : null,
             from_account_id: fd.get("from_account_id") ? Number(fd.get("from_account_id")) : null,
             to_account_id: fd.get("to_account_id") ? Number(fd.get("to_account_id")) : null,
-            fee_amount: fd.get("fee_amount") ? String(fd.get("fee_amount")) : 0,
+            fee_amount: feeVal,
           };
           const res = await api.commitQuickInput(body);
           showToast(res.message || "Berhasil disimpan.", { type: "success" });

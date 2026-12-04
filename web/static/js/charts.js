@@ -370,7 +370,8 @@ export function renderAllocationDonutChart(container, items, totalMonthly) {
 }
 
 /**
- * 5. Grafik Tren Pertumbuhan Net Worth Bulanan (SVG Area + Line + Crosshair Hover)
+ * 5. Grafik Multi-Lapis Progress Bulanan: batang Total Aset + Total Utang, garis Net Worth.
+ *    Tooltip muncul saat hover, klik, atau sentuh di HP.
  */
 export function renderNetWorthTrendChart(container, snapshots) {
   if (!container) return;
@@ -382,75 +383,87 @@ export function renderNetWorthTrendChart(container, snapshots) {
     return;
   }
 
-  const W = 740;
-  const H = 250;
-  const pad = { top: 22, right: 24, bottom: 34, left: 62 };
+  const measured = container.clientWidth || 740;
+  const W = Math.max(300, Math.min(740, Math.round(measured)));
+  const compact = W < 520;
+  const H = compact ? 250 : 270;
+  const pad = { top: 22, right: compact ? 10 : 18, bottom: 34, left: compact ? 46 : 56 };
   const plotW = W - pad.left - pad.right;
   const plotH = H - pad.top - pad.bottom;
+  const n = snapshots.length;
+  const labelStep = Math.max(1, Math.ceil(36 / (plotW / n)));
 
-  const vals = snapshots.map((s) => Number(s.net_worth || 0));
-  const minRaw = Math.min(0, ...vals);
-  const maxRaw = Math.max(1_000_000, ...vals);
+  const allVals = snapshots.flatMap((s) => [
+    Number(s.total_assets || 0),
+    Number(s.total_liabilities || 0),
+    Number(s.net_worth || 0),
+  ]);
+  const minRaw = Math.min(0, ...allVals);
+  const maxRaw = Math.max(1_000_000, ...allVals);
   const span = Math.max(1_000_000, maxRaw - minRaw);
-  const niceMin = Math.floor(minRaw / 500_000) * 500_000;
+  const niceMin = minRaw < 0 ? Math.floor(minRaw / 500_000) * 500_000 : 0;
   const niceMax = Math.ceil((maxRaw + span * 0.08) / 500_000) * 500_000;
   const range = Math.max(1, niceMax - niceMin);
 
   const yScale = (val) => pad.top + plotH - ((val - niceMin) / range) * plotH;
-  const xScale = (idx) =>
-    snapshots.length === 1
-      ? pad.left + plotW / 2
-      : pad.left + (idx / (snapshots.length - 1)) * plotW;
+  const slotW = plotW / n;
+  const xCenter = (idx) => pad.left + slotW * idx + slotW / 2;
+  const barW = Math.max(5, Math.min(26, slotW * 0.3));
+  const zeroY = yScale(0);
 
-  const ticks = [0, 0.33, 0.66, 1];
-  const gridLines = ticks
+  const gridLines = [0, 0.33, 0.66, 1]
     .map((t) => {
       const val = Math.round(niceMin + range * t);
       const y = yScale(val);
       return `
         <line x1="${pad.left}" y1="${y}" x2="${W - pad.right}" y2="${y}" stroke="var(--chart-grid)" stroke-dasharray="${t === 0 ? "0" : "3 3"}" />
-        <text x="${pad.left - 8}" y="${y + 4}" text-anchor="end" fill="var(--chart-axis)" font-size="10.5">${escapeHtml(formatCompactAxis(val))}</text>
+        <text x="${pad.left - 6}" y="${y + 4}" text-anchor="end" fill="var(--chart-axis)" font-size="11">${escapeHtml(formatCompactAxis(val))}</text>
       `;
     })
     .join("");
 
-  const pts = snapshots.map((s, idx) => `${xScale(idx).toFixed(1)},${yScale(s.net_worth).toFixed(1)}`);
-  const baseY = yScale(Math.max(niceMin, 0));
-  const areaPath =
-    snapshots.length >= 2
-      ? `M ${xScale(0).toFixed(1)},${baseY.toFixed(1)} L ${pts.join(" L ")} L ${xScale(snapshots.length - 1).toFixed(1)},${baseY.toFixed(1)} Z`
-      : "";
+  const barRect = (cx, offset, val, color, cls) => {
+    const v = Number(val || 0);
+    const top = Math.min(yScale(v), zeroY);
+    const h = Math.max(1, Math.abs(zeroY - yScale(v)));
+    return `<rect class="${cls}" x="${(cx + offset).toFixed(1)}" y="${top.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" rx="3" fill="${color}" />`;
+  };
 
-  const dotsAndLabels = snapshots
+  const bars = snapshots
     .map((s, idx) => {
-      const cx = xScale(idx);
-      const cy = yScale(s.net_worth);
-      const shortLbl = `${String(s.month).padStart(2, "0")}/${String(s.year).slice(-2)}`;
+      const cx = xCenter(idx);
       return `
-        <circle cx="${cx}" cy="${cy}" r="4.5" fill="var(--brand-accent)" stroke="var(--bg-surface)" stroke-width="2" />
-        <text x="${cx}" y="${H - 10}" text-anchor="middle" fill="var(--chart-axis)" font-size="10.5">${shortLbl}</text>
+        ${barRect(cx, -barW - 1, s.total_assets, "var(--brand-accent)", "nw-bar nw-bar-asset")}
+        ${barRect(cx, 1, s.total_liabilities, "var(--tone-red-bar)", "nw-bar nw-bar-liab")}
+        ${idx % labelStep === 0 || idx === n - 1 ? `<text x="${cx.toFixed(1)}" y="${H - 10}" text-anchor="middle" fill="var(--chart-axis)" font-size="11">${escapeHtml(s.short_label || `${String(s.month).padStart(2, "0")}/${String(s.year).slice(-2)}`)}</text>` : ""}
       `;
     })
+    .join("");
+
+  const pts = snapshots.map((s, idx) => `${xCenter(idx).toFixed(1)},${yScale(Number(s.net_worth || 0)).toFixed(1)}`);
+  const line = n >= 2 ? `<polyline points="${pts.join(" ")}" fill="none" stroke="var(--tone-green-bar)" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" />` : "";
+  const dots = snapshots
+    .map((s, idx) => `<circle class="nw-dot" data-idx="${idx}" cx="${xCenter(idx).toFixed(1)}" cy="${yScale(Number(s.net_worth || 0)).toFixed(1)}" r="4.6" fill="var(--tone-green-bar)" stroke="var(--bg-surface)" stroke-width="2" />`)
     .join("");
 
   container.innerHTML = `
+    <div class="chart-legend">
+      <span class="chart-legend-item"><i style="background:var(--brand-accent)"></i>Total Aset</span>
+      <span class="chart-legend-item"><i style="background:var(--tone-red-bar)"></i>Total Utang</span>
+      <span class="chart-legend-item"><i class="is-line" style="background:var(--tone-green-bar)"></i>Net Worth</span>
+    </div>
     <div class="chart-wrap">
-      <svg class="chart-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="Grafik Tren Pertumbuhan Net Worth Bulanan">
-        <defs>
-          <linearGradient id="nw-area-grad" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stop-color="var(--brand-accent)" stop-opacity="0.26" />
-            <stop offset="100%" stop-color="var(--brand-accent)" stop-opacity="0.02" />
-          </linearGradient>
-        </defs>
+      <svg class="chart-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="Grafik Aset, Utang, dan Net Worth Bulanan">
         ${gridLines}
-        ${areaPath ? `<path d="${areaPath}" fill="url(#nw-area-grad)" />` : ""}
-        ${snapshots.length >= 2 ? `<polyline points="${pts.join(" ")}" fill="none" stroke="var(--brand-accent)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" />` : ""}
-        ${dotsAndLabels}
+        ${bars}
+        ${line}
+        ${dots}
         <line class="nw-crosshair" x1="0" y1="${pad.top}" x2="0" y2="${pad.top + plotH}" stroke="var(--chart-crosshair)" stroke-width="1" stroke-dasharray="3 3" visibility="hidden" />
-        <rect class="nw-hit-area" x="${pad.left}" y="${pad.top}" width="${plotW}" height="${plotH}" fill="transparent" />
+        <rect class="nw-hit-area" x="${pad.left}" y="${pad.top}" width="${plotW}" height="${plotH}" fill="transparent" style="cursor:pointer;" />
       </svg>
       <div class="chart-tooltip" hidden></div>
     </div>
+    <p class="chart-hint">Sentuh atau arahkan kursor ke grafik untuk lihat detail tiap bulan.</p>
   `;
 
   const wrap = container.querySelector(".chart-wrap");
@@ -459,44 +472,211 @@ export function renderNetWorthTrendChart(container, snapshots) {
   const hit = container.querySelector(".nw-hit-area");
   const tip = container.querySelector(".chart-tooltip");
 
-  const updatePointer = (clientX) => {
+  const showAt = (clientX) => {
     const rect = svg.getBoundingClientRect();
     const relX = ((clientX - rect.left) / rect.width) * W;
-    let bestIdx = 0;
-    let bestDist = Infinity;
-    snapshots.forEach((_s, i) => {
-      const dist = Math.abs(xScale(i) - relX);
-      if (dist < bestDist) {
-        bestDist = dist;
-        bestIdx = i;
-      }
-    });
+    let bestIdx = Math.floor((relX - pad.left) / slotW);
+    bestIdx = Math.max(0, Math.min(n - 1, bestIdx));
     const s = snapshots[bestIdx];
-    const cx = xScale(bestIdx);
+    const cx = xCenter(bestIdx);
     crosshair.setAttribute("x1", cx);
     crosshair.setAttribute("x2", cx);
     crosshair.setAttribute("visibility", "visible");
 
-    const pctLeft = Math.max(20, Math.min(80, (cx / W) * 100));
-    tip.style.left = `${pctLeft}%`;
-    tip.style.top = `${Math.max(48, (yScale(s.net_worth) / H) * rect.height)}px`;
+    tip.style.top = "4px";
+    tip.style.transform = "translate(-50%, 0)";
     tip.innerHTML = `
       <div style="font-weight:800;margin-bottom:2px;">${escapeHtml(s.label)}</div>
+      <div>Total Aset: <b>${escapeHtml(s.total_assets_formatted)}</b></div>
+      <div>Total Utang: <b>${escapeHtml(s.total_liabilities_formatted)}</b></div>
       <div>Net Worth: <b>${escapeHtml(s.net_worth_formatted)}</b></div>
-      <div>Aset: <b>${escapeHtml(s.total_assets_formatted)}</b> | Utang: <b>${escapeHtml(s.total_liabilities_formatted)}</b></div>
       <div>Pertumbuhan: <b>${escapeHtml(s.mom_growth_formatted)}</b> (${escapeHtml(s.mom_delta_formatted)})</div>
     `;
     tip.hidden = false;
+    const tipW = tip.offsetWidth;
+    const cxPx = (cx / W) * rect.width;
+    const half = tipW / 2 + 4;
+    tip.style.left = `${Math.max(half, Math.min(rect.width - half, cxPx))}px`;
   };
 
-  hit.addEventListener("mousemove", (ev) => updatePointer(ev.clientX));
+  hit.addEventListener("mousemove", (ev) => showAt(ev.clientX));
+  hit.addEventListener("click", (ev) => showAt(ev.clientX));
+  hit.addEventListener("touchstart", (ev) => {
+    if (ev.touches[0]) showAt(ev.touches[0].clientX);
+  }, { passive: true });
   hit.addEventListener("touchmove", (ev) => {
-    if (ev.touches[0]) updatePointer(ev.touches[0].clientX);
+    if (ev.touches[0]) showAt(ev.touches[0].clientX);
   }, { passive: true });
   wrap.addEventListener("mouseleave", () => {
     crosshair.setAttribute("visibility", "hidden");
     tip.hidden = true;
   });
+  // Tampilkan bulan terbaru secara default agar langsung ada gambaran
+  if (!compact) {
+    requestAnimationFrame(() => {
+      const rect = svg.getBoundingClientRect();
+      if (rect.width > 0) showAt(rect.left + (xCenter(n - 1) / W) * rect.width);
+    });
+  }
+}
+
+/**
+ * 5b. Komposisi Aset (Donat) + Total Aset vs Total Utang + 1 kalimat insight aset produktif
+ */
+export function renderAssetCompositionDonut(container, comp) {
+  if (!container) return;
+  const data = comp || {};
+  const segs = (data.segments || []).filter((s) => Number(s.pct) > 0);
+  const R = 62;
+  const C = 2 * Math.PI * R;
+  let offset = 0;
+  const arcs = segs
+    .map((s) => {
+      const dash = (Number(s.pct) / 100) * C;
+      const arc = `<circle cx="90" cy="90" r="${R}" fill="none" stroke="${s.color}" stroke-width="22" stroke-dasharray="${dash.toFixed(2)} ${(C - dash).toFixed(2)}" stroke-dashoffset="${(-offset).toFixed(2)}" transform="rotate(-90 90 90)" />`;
+      offset += dash;
+      return arc;
+    })
+    .join("");
+
+  const legend = (data.segments || [])
+    .map(
+      (s) => `
+      <div class="donut-legend-row">
+        <span class="donut-legend-name"><span class="slider-swatch" style="background:${s.color}"></span><span>${escapeHtml(s.label)}</span></span>
+        <span class="num" style="font-weight:700;white-space:nowrap;">${Number(s.pct).toLocaleString("id-ID", { maximumFractionDigits: 1 })}% <span class="text-muted" style="font-weight:500;">(${escapeHtml(formatCompactAxis(s.amount))})</span></span>
+      </div>`
+    )
+    .join("");
+
+  const assetsPct = Math.max(0, Math.min(100, Number(data.assets_bar_pct || 0)));
+  const liabPct = Math.max(0, Math.min(100, Number(data.liabilities_bar_pct || 0)));
+  const tone = data.insight_tone || "neutral";
+
+  container.innerHTML = `
+    <div class="asset-comp">
+      <div class="asset-comp-top">
+        <div class="donut-svg-wrap asset-donut">
+          <svg viewBox="0 0 180 180" class="chart-svg" role="img" aria-label="Donat Komposisi Aset">
+            <circle cx="90" cy="90" r="${R}" fill="none" stroke="var(--bg-surface-hover)" stroke-width="22" />
+            ${arcs}
+            <text x="90" y="86" text-anchor="middle" fill="var(--text-primary)" font-size="16" font-weight="800">${escapeHtml(formatCompactAxis(data.total_assets || 0))}</text>
+            <text x="90" y="104" text-anchor="middle" fill="var(--text-muted)" font-size="10.5" font-weight="600">Total Aset</text>
+          </svg>
+        </div>
+        <div class="donut-legend">${legend}</div>
+      </div>
+      <div class="asset-vs-debt">
+        <div class="avd-row">
+          <span class="avd-label">Total Aset</span>
+          <div class="avd-track"><div class="avd-fill is-asset" style="width:${assetsPct}%"></div></div>
+          <span class="avd-value num">${escapeHtml(data.total_assets_formatted || "Rp0")}</span>
+        </div>
+        <div class="avd-row">
+          <span class="avd-label">Total Utang</span>
+          <div class="avd-track"><div class="avd-fill is-debt" style="width:${liabPct}%"></div></div>
+          <span class="avd-value num">${escapeHtml(data.total_liabilities_formatted || "Rp0")}</span>
+        </div>
+        <div class="avd-meta">Rasio utang terhadap aset: <b>${escapeHtml(data.debt_to_asset_formatted || "0,0%")}</b></div>
+      </div>
+      <div class="insight-callout is-${escapeHtml(tone)}">${escapeHtml(data.insight || "")}</div>
+    </div>
+  `;
+}
+
+/**
+ * 5c. Diagram Aliran Uang: Stacked Flow Bar + Waterfall (Kas Masuk, Kewajiban, Masa Depan, Biaya Hidup, Sisa)
+ */
+export function renderCashFlowDiagram(container, cf) {
+  if (!container) return;
+  const data = cf || {};
+  const inflow = Number(data.total_inflow || 0);
+  const debt = Number(data.debt_obligations || 0);
+  const future = Number(data.future_savings || 0);
+  const living = Number(data.living_expenses || 0);
+  const net = Number(data.net_surplus || 0);
+
+  if (inflow <= 0 && debt + future + living <= 0) {
+    container.innerHTML = emptyChartHtml(
+      "Belum ada data arus kas",
+      data.summary_note || "Catat pemasukan atau atur asumsi bulanan agar diagram aliran uang muncul."
+    );
+    return;
+  }
+
+  const segs = (data.flow_segments || []).filter((s) => Number(s.bar_pct) > 0);
+  const stacked = segs
+    .map(
+      (s) =>
+        `<div class="flow-seg" style="width:${Number(s.bar_pct)}%;background:${s.color}" title="${escapeHtml(s.label)} ${escapeHtml(s.amount_formatted)}">${Number(s.bar_pct) >= 9 ? `<span>${Number(s.pct_of_inflow).toLocaleString("id-ID", { maximumFractionDigits: 0 })}%</span>` : ""}</div>`
+    )
+    .join("");
+  const legend = (data.flow_segments || [])
+    .map(
+      (s) => `
+      <div class="flow-legend-row">
+        <span class="flow-legend-name"><span class="slider-swatch" style="background:${s.color}"></span>${escapeHtml(s.label)}</span>
+        <span class="num flow-legend-val">${escapeHtml(s.amount_formatted)} <span class="text-muted">(${Number(s.pct_of_inflow).toLocaleString("id-ID", { maximumFractionDigits: 1 })}%)</span></span>
+      </div>`
+    )
+    .join("");
+
+  // Waterfall
+  const wfMeasured = container.clientWidth || 560;
+  const W = Math.max(300, Math.min(560, Math.round(wfMeasured)));
+  const H = W < 420 ? 240 : 230;
+  const pad = { top: 26, right: 6, bottom: 44, left: 6 };
+  const plotW = W - pad.left - pad.right;
+  const plotH = H - pad.top - pad.bottom;
+  const steps = [
+    { label: "Kas Masuk", start: 0, end: inflow, color: "var(--tone-green-bar)", value: inflow },
+    { label: "Cicilan", start: inflow, end: inflow - debt, color: "#DC2626", value: -debt },
+    { label: "Masa Depan", start: inflow - debt, end: inflow - debt - future, color: "#2563EB", value: -future },
+    { label: "Biaya Hidup", start: inflow - debt - future, end: inflow - debt - future - living, color: "#D97706", value: -living },
+    { label: net >= 0 ? "Surplus" : "Defisit", start: 0, end: net, color: net >= 0 ? "#0F766E" : "#DC2626", value: net },
+  ];
+  const allY = steps.flatMap((s) => [s.start, s.end]);
+  const minY = Math.min(0, ...allY);
+  const maxY = Math.max(1, ...allY);
+  const yScale = (v) => pad.top + plotH - ((v - minY) / Math.max(1, maxY - minY)) * plotH;
+  const slot = plotW / steps.length;
+  const bw = Math.min(54, slot * 0.62);
+  const wf = steps
+    .map((s, i) => {
+      const x = pad.left + slot * i + (slot - bw) / 2;
+      const top = Math.min(yScale(s.start), yScale(s.end));
+      const h = Math.max(2, Math.abs(yScale(s.start) - yScale(s.end)));
+      const labelY = top - 6;
+      const connector =
+        i < steps.length - 2
+          ? `<line x1="${(x + bw).toFixed(1)}" y1="${yScale(s.end).toFixed(1)}" x2="${(x + slot).toFixed(1)}" y2="${yScale(s.end).toFixed(1)}" stroke="var(--chart-axis)" stroke-dasharray="2 3" />`
+          : "";
+      const cx = (x + bw / 2).toFixed(1);
+      const parts = W < 440 && s.label.includes(" ") ? s.label.split(" ") : [s.label];
+      const lblSvg = parts.length === 2
+        ? `<text x="${cx}" y="${H - 24}" text-anchor="middle" fill="var(--chart-axis)" font-size="10.5"><tspan x="${cx}" dy="0">${escapeHtml(parts[0])}</tspan><tspan x="${cx}" dy="12">${escapeHtml(parts[1])}</tspan></text>`
+        : `<text x="${cx}" y="${H - 18}" text-anchor="middle" fill="var(--chart-axis)" font-size="${W < 440 ? "10.5" : "11"}">${escapeHtml(s.label)}</text>`;
+      return `
+        <rect x="${x.toFixed(1)}" y="${top.toFixed(1)}" width="${bw.toFixed(1)}" height="${h.toFixed(1)}" rx="4" fill="${s.color}" />
+        <text x="${cx}" y="${Math.max(12, labelY).toFixed(1)}" text-anchor="middle" fill="var(--text-primary)" font-size="11.5" font-weight="700">${escapeHtml(formatCompactAxis(s.value))}</text>
+        ${lblSvg}
+        ${connector}
+      `;
+    })
+    .join("");
+
+  container.innerHTML = `
+    <div class="cashflow-diagram">
+      <div class="flow-stack" role="img" aria-label="Aliran uang masuk ke cicilan, masa depan, biaya hidup, dan surplus">${stacked}</div>
+      <div class="flow-legend">${legend}</div>
+      <div class="chart-wrap" style="margin-top:14px;">
+        <svg class="chart-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="Waterfall Arus Kas Bulanan">
+          <line x1="${pad.left}" y1="${yScale(0).toFixed(1)}" x2="${W - pad.right}" y2="${yScale(0).toFixed(1)}" stroke="var(--chart-grid)" />
+          ${wf}
+        </svg>
+      </div>
+    </div>
+  `;
 }
 
 /**

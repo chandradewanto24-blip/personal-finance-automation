@@ -3,11 +3,15 @@
 import { api } from "../api.js";
 import { openTransactionEditor } from "../components/editors.js";
 import { renderQuickInputWidget } from "../components/quickInput.js";
-import { confirmDialog, debounce, escapeHtml, formatRupiah, openDrawer, closeDrawer, showToast } from "../utils.js";
+import { confirmDialog, debounce, escapeHtml, formatNominalInputValue, formatRupiah, openDrawer, closeDrawer, parseNominal, showToast } from "../utils.js";
 
 function parseRpDigits(raw) {
-  const cleaned = String(raw || "").replace(/[^0-9]/g, "");
-  return cleaned ? Number(cleaned) : 0;
+  const n = parseNominal(raw);
+  return n === null || Number.isNaN(n) ? 0 : n;
+}
+
+function equalShareValue(total, n) {
+  return formatNominalInputValue(Math.round((total / n) * 100) / 100);
 }
 
 export async function renderTransactionsView(container, app) {
@@ -473,7 +477,7 @@ function openNewReimbursementDrawer({ state, accounts, categories, onSaved }) {
           </div>
           <div class="field">
             <label for="reimb-total">Total Tagihan (Rp)</label>
-            <input id="reimb-total" name="total_amount" type="text" class="input num" inputmode="numeric" placeholder="Contoh: 200000" required />
+            <input id="reimb-total" name="total_amount" type="text" class="input num" inputmode="decimal" data-nominal placeholder="Contoh: 200.000" required />
           </div>
           <div class="field">
             <label for="reimb-split-n">Bagi Rata (Jumlah Orang)</label>
@@ -481,7 +485,7 @@ function openNewReimbursementDrawer({ state, accounts, categories, onSaved }) {
           </div>
           <div class="field">
             <label for="reimb-personal">Porsi Pribadi (Rp, 0 = murni talangan)</label>
-            <input id="reimb-personal" name="personal_share" type="text" class="input num" inputmode="numeric" value="0" />
+            <input id="reimb-personal" name="personal_share" type="text" class="input num" inputmode="decimal" data-nominal value="" placeholder="Contoh: 0 (murni talangan)" />
           </div>
           <div class="field" id="reimb-acc-wrap">
             <label for="reimb-acc">Bayar Pakai Akun</label>
@@ -555,9 +559,9 @@ function openNewReimbursementDrawer({ state, accounts, categories, onSaved }) {
         const n = Math.max(1, Number(splitNEl.value || 1));
         const total = parseRpDigits(totalEl.value);
         if (n >= 2 && total > 0) {
-          personalEl.value = String(Math.floor(total / n));
+          personalEl.value = equalShareValue(total, n);
         } else if (n === 1) {
-          personalEl.value = "0";
+          personalEl.value = "";
         }
         updatePreview();
       };
@@ -614,7 +618,7 @@ function renderManualTab(subBody, app) {
   subBody.innerHTML = `
     <section class="card" style="max-width:680px;">
       <h2 style="margin-bottom:4px;">Catat Pengeluaran Manual</h2>
-      <p class="text-muted" style="font-size:0.82rem;margin-bottom:14px;">Isi tanggal, nominal rupiah bulat, kategori, akun, atau aktifkan opsi Talangan / Split Bill.</p>
+      <p class="text-muted" style="font-size:0.82rem;margin-bottom:14px;">Isi tanggal, nominal rupiah (mendukung hingga 2 angka sen), kategori, akun, atau aktifkan opsi Talangan / Split Bill.</p>
       <form id="manual-expense-form">
         <div class="form-grid">
           <div class="field">
@@ -623,7 +627,7 @@ function renderManualTab(subBody, app) {
           </div>
           <div class="field">
             <label for="man-amount">Nominal Total (Rp)</label>
-            <input id="man-amount" name="amount" type="text" class="input num" placeholder="Contoh: 45000" inputmode="numeric" required />
+            <input id="man-amount" name="amount" type="text" class="input num" placeholder="Contoh: 45.000 atau 745.142,89" inputmode="decimal" data-nominal required />
           </div>
           <div class="field">
             <label for="man-cat">Kategori</label>
@@ -675,7 +679,7 @@ function renderManualTab(subBody, app) {
             </div>
             <div class="field">
               <label for="man-split-personal">Porsi Pribadi (Rp, 0 = murni talangan)</label>
-              <input id="man-split-personal" name="personal_share" type="text" class="input num" inputmode="numeric" value="0" />
+              <input id="man-split-personal" name="personal_share" type="text" class="input num" inputmode="decimal" data-nominal value="" placeholder="Contoh: 0 (murni talangan)" />
             </div>
           </div>
           <div class="split-preview-box" id="man-split-preview" style="margin-top:10px;">
@@ -712,15 +716,15 @@ function renderManualTab(subBody, app) {
   splitN.addEventListener("input", () => {
     const n = Math.max(1, Number(splitN.value || 1));
     const total = parseRpDigits(amtInp.value);
-    if (n >= 2 && total > 0) personalInp.value = String(Math.floor(total / n));
-    else if (n === 1) personalInp.value = "0";
+    if (n >= 2 && total > 0) personalInp.value = equalShareValue(total, n);
+    else if (n === 1) personalInp.value = "";
     refreshSplitPreview();
   });
   amtInp.addEventListener("input", () => {
     if (splitChk.checked) {
       const n = Math.max(1, Number(splitN.value || 1));
       const total = parseRpDigits(amtInp.value);
-      if (n >= 2 && total > 0) personalInp.value = String(Math.floor(total / n));
+      if (n >= 2 && total > 0) personalInp.value = equalShareValue(total, n);
       refreshSplitPreview();
     }
   });

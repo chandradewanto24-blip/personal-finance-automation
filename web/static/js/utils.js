@@ -10,22 +10,160 @@ export function escapeHtml(str) {
     .replace(/'/g, "&#39;");
 }
 
+/* Parser & Formatter Nominal Rupiah (Presisi 2 Desimal / Sen) */
+
+function groupThousandsId(digits) {
+  const cleaned = String(digits || "").replace(/^0+(?=\d)/, "");
+  return cleaned.replace(/\B(?=(\d{3})+(?!\d))/g, ".");
+}
+
+export function parseNominal(raw) {
+  if (raw === null || raw === undefined) return null;
+  if (typeof raw === "number") {
+    if (!Number.isFinite(raw)) return null;
+    const rounded = Math.round(raw * 100) / 100;
+    return Object.is(rounded, -0) ? 0 : rounded;
+  }
+
+  let text = String(raw).trim();
+  if (!text) return null;
+
+  let negative = false;
+  text = text.replace(/\s+/g, "");
+  if (text.startsWith("-")) {
+    negative = true;
+    text = text.slice(1);
+  } else if (text.startsWith("+")) {
+    text = text.slice(1);
+  }
+
+  text = text.replace(/^idr/i, "").replace(/^rp\.?/i, "");
+  if (text.startsWith("-")) {
+    negative = true;
+    text = text.slice(1);
+  } else if (text.startsWith("+")) {
+    text = text.slice(1);
+  }
+
+  if (!text) return null;
+
+  const hasDot = text.includes(".");
+  const hasComma = text.includes(",");
+  let normalized = null;
+
+  if (hasDot && hasComma) {
+    const lastDot = text.lastIndexOf(".");
+    const lastComma = text.lastIndexOf(",");
+    if (lastComma > lastDot) {
+      // Format Indonesia: 745.142,89 atau 3.000.000,00
+      const intPart = text.slice(0, lastComma);
+      const fracPart = text.slice(lastComma + 1);
+      if (intPart.includes(",") || !/^\d{1,3}(\.\d{3})+$/.test(intPart)) return null;
+      if (!/^\d{0,2}$/.test(fracPart)) return null;
+      const digits = intPart.replace(/\./g, "");
+      normalized = fracPart ? `${digits}.${fracPart}` : digits;
+    } else {
+      // Format m-Banking / Internasional: 745,142.89 atau 3,000,000.00
+      const intPart = text.slice(0, lastDot);
+      const fracPart = text.slice(lastDot + 1);
+      if (intPart.includes(".") || !/^\d{1,3}(,\d{3})+$/.test(intPart)) return null;
+      if (!/^\d{0,2}$/.test(fracPart)) return null;
+      const digits = intPart.replace(/,/g, "");
+      normalized = fracPart ? `${digits}.${fracPart}` : digits;
+    }
+  } else if (hasComma) {
+    const parts = text.split(",");
+    if (parts.length === 2) {
+      const [left, right] = parts;
+      if (!/^\d*$/.test(left) || !/^\d*$/.test(right)) return null;
+      if (!left && !right) return null;
+      const safeLeft = left || "0";
+      if (right.length <= 2) {
+        normalized = right ? `${safeLeft}.${right}` : safeLeft;
+      } else if (right.length === 3 && left.length >= 1 && left.length <= 3 && left !== "0") {
+        // Pemisah ribuan US: 100,000
+        normalized = `${left}${right}`;
+      } else {
+        return null;
+      }
+    } else if (/^\d{1,3}(,\d{3})+$/.test(text)) {
+      normalized = text.replace(/,/g, "");
+    } else {
+      return null;
+    }
+  } else if (hasDot) {
+    const parts = text.split(".");
+    if (parts.length === 2) {
+      const [left, right] = parts;
+      if (!/^\d*$/.test(left) || !/^\d*$/.test(right)) return null;
+      if (!left && !right) return null;
+      const safeLeft = left || "0";
+      if (right.length <= 2) {
+        // Format m-Banking: 745142.89
+        normalized = right ? `${safeLeft}.${right}` : safeLeft;
+      } else if (right.length === 3 && left.length >= 1 && left.length <= 3 && left !== "0") {
+        // Pemisah ribuan Indonesia: 100.000
+        normalized = `${left}${right}`;
+      } else {
+        return null;
+      }
+    } else if (/^\d{1,3}(\.\d{3})+$/.test(text)) {
+      normalized = text.replace(/\./g, "");
+    } else {
+      return null;
+    }
+  } else {
+    if (!/^\d+$/.test(text)) return null;
+    normalized = text;
+  }
+
+  if (!normalized || !/^\d+(\.\d{1,2})?$/.test(normalized)) return null;
+  const val = Number(normalized);
+  if (!Number.isFinite(val)) return null;
+  const signed = negative ? -val : val;
+  const rounded = Math.round(signed * 100) / 100;
+  return Object.is(rounded, -0) ? 0 : rounded;
+}
+
+export function formatNominalInputValue(amount, { keepZero = true, forceDecimals = false } = {}) {
+  if (amount === null || amount === undefined || amount === "") return "";
+  const num = typeof amount === "number" ? amount : parseNominal(amount);
+  if (num === null || !Number.isFinite(num)) return "";
+  if (!keepZero && num === 0) return "";
+
+  const cents = Math.round(Math.abs(num) * 100);
+  const intPart = Math.floor(cents / 100);
+  const fracPart = cents % 100;
+  const intStr = groupThousandsId(String(intPart));
+  const sign = num < 0 && cents > 0 ? "-" : "";
+  if (fracPart > 0 || forceDecimals) {
+    return `${sign}${intStr},${String(fracPart).padStart(2, "0")}`;
+  }
+  return `${sign}${intStr}`;
+}
+
 export function formatRupiah(amount) {
-  const num = Number(amount) || 0;
-  const abs = Math.abs(Math.round(num));
-  const formatted = abs.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ".");
-  return num < 0 ? `-Rp${formatted}` : `Rp${formatted}`;
+  const num = Number(amount);
+  if (!Number.isFinite(num)) return "Rp0";
+  const cents = Math.round(Math.abs(num) * 100);
+  const intPart = Math.floor(cents / 100);
+  const fracPart = cents % 100;
+  const intStr = groupThousandsId(String(intPart));
+  const formatted = fracPart > 0 ? `${intStr},${String(fracPart).padStart(2, "0")}` : intStr;
+  return num < 0 && cents > 0 ? `-Rp${formatted}` : `Rp${formatted}`;
 }
 
 export function formatSignedRupiah(amount) {
-  const num = Number(amount) || 0;
-  if (num > 0) return `+${formatRupiah(num)}`;
+  const num = Number(amount);
+  if (!Number.isFinite(num)) return "Rp0";
+  if (Math.round(num * 100) > 0) return `+${formatRupiah(num)}`;
   return formatRupiah(num);
 }
 
 export function formatCompactAxis(amount) {
-  const abs = Math.abs(Number(amount) || 0);
-  const sign = amount < 0 ? "-" : "";
+  const num = Number(amount) || 0;
+  const abs = Math.abs(num);
+  const sign = num < 0 ? "-" : "";
   if (abs >= 1_000_000) {
     const jt = (abs / 1_000_000).toFixed(abs % 1_000_000 === 0 ? 0 : 1).replace(".", ",");
     return `${sign}${jt}jt`;
@@ -33,7 +171,201 @@ export function formatCompactAxis(amount) {
   if (abs >= 1_000) {
     return `${sign}${Math.round(abs / 1_000)}rb`;
   }
-  return `${sign}${abs}`;
+  return `${sign}${Math.round(abs)}`;
+}
+
+/* Live Auto-Formatter Nominal Rupiah Tanpa Loncat Kursor */
+function normalizePastedNominalText(rawText, { allowNegative = false } = {}) {
+  const cleaned = String(rawText || "").trim();
+  if (!cleaned) return "";
+  const parsed = parseNominal(cleaned);
+  if (parsed === null) return null;
+  const finalVal = allowNegative ? parsed : Math.abs(parsed);
+  const hasExplicitZeroCents = /[.,]00\s*$/.test(cleaned);
+  return formatNominalInputValue(finalVal, { keepZero: true, forceDecimals: hasExplicitZeroCents });
+}
+
+export function formatLiveNominalInput(rawStr, { allowNegative = false } = {}) {
+  const str = String(rawStr || "");
+  if (!str.trim()) return "";
+
+  const compact = str.replace(/\s+/g, "").replace(/^idr/i, "").replace(/^rp\.?/i, "");
+  // Deteksi format m-Banking / copy-paste / autofill: 745142.89 atau 745,142.89 atau 3,000,000.00
+  const looksLikeBankDotDecimal =
+    /^[+-]?\d{1,3}(,\d{3})+\.\d{1,2}$/.test(compact) ||
+    /^[+-]?\d{4,}\.\d{1,2}$/.test(compact) ||
+    /^[+-]?\d{1,3}\.\d{1,2}$/.test(compact);
+  if (looksLikeBankDotDecimal) {
+    const normalized = normalizePastedNominalText(compact, { allowNegative });
+    if (normalized !== null) return normalized;
+  }
+
+  let negative = false;
+  let working = str;
+  if (allowNegative && working.trimStart().startsWith("-")) {
+    negative = true;
+  }
+
+  // Ambil digit dan maksimal satu koma sebagai pemisah sen (titik dianggap pemisah ribuan otomatis)
+  let intDigits = "";
+  let fracDigits = "";
+  let seenComma = false;
+
+  for (const ch of working) {
+    if (ch >= "0" && ch <= "9") {
+      if (!seenComma) {
+        intDigits += ch;
+      } else if (fracDigits.length < 2) {
+        fracDigits += ch;
+      }
+    } else if (ch === "," && !seenComma) {
+      seenComma = true;
+    }
+  }
+
+  if (!intDigits && !seenComma) {
+    return negative ? "-" : "";
+  }
+
+  if (!intDigits && seenComma) {
+    intDigits = "0";
+  }
+
+  // Batasi panjang agar angka tetap wajar
+  if (intDigits.length > 13) {
+    intDigits = intDigits.slice(0, 13);
+  }
+
+  const formattedInt = groupThousandsId(intDigits);
+  const signPrefix = negative ? "-" : "";
+  if (seenComma) {
+    return `${signPrefix}${formattedInt},${fracDigits}`;
+  }
+  return `${signPrefix}${formattedInt}`;
+}
+
+function countSignificantTokensBeforeCaret(str, caretPos, allowNegative) {
+  let count = 0;
+  let seenComma = false;
+  let fracCount = 0;
+  const end = Math.max(0, Math.min(caretPos, str.length));
+  for (let i = 0; i < end; i += 1) {
+    const ch = str[i];
+    if (ch === "-" && allowNegative && count === 0) {
+      count += 1;
+    } else if (ch >= "0" && ch <= "9") {
+      if (!seenComma) {
+        count += 1;
+      } else if (fracCount < 2) {
+        fracCount += 1;
+        count += 1;
+      }
+    } else if (ch === "," && !seenComma) {
+      seenComma = true;
+      count += 1;
+    }
+  }
+  return count;
+}
+
+function findCaretPositionForTokens(formatted, tokenTarget, allowNegative) {
+  if (tokenTarget <= 0) return 0;
+  let seen = 0;
+  for (let i = 0; i < formatted.length; i += 1) {
+    const ch = formatted[i];
+    if ((ch >= "0" && ch <= "9") || ch === "," || (ch === "-" && allowNegative && i === 0)) {
+      seen += 1;
+      if (seen >= tokenTarget) {
+        return i + 1;
+      }
+    }
+  }
+  return formatted.length;
+}
+
+let globalNominalInitialized = false;
+
+export function initGlobalNominalFormatter() {
+  if (globalNominalInitialized || typeof document === "undefined") return;
+  globalNominalInitialized = true;
+
+  // Permudah Backspace saat kursor tepat di kanan titik pemisah ribuan
+  document.addEventListener("keydown", (ev) => {
+    const el = ev.target;
+    if (!(el instanceof HTMLInputElement) || !el.hasAttribute("data-nominal")) return;
+    if (ev.key !== "Backspace") return;
+    const start = el.selectionStart;
+    const end = el.selectionEnd;
+    if (start !== null && start === end && start > 1 && el.value[start - 1] === ".") {
+      ev.preventDefault();
+      const before = el.value.slice(0, start - 2);
+      const after = el.value.slice(start);
+      const allowNeg = el.dataset.allowNegative === "true";
+      const nextRaw = before + after;
+      const tokensBefore = countSignificantTokensBeforeCaret(before, before.length, allowNeg);
+      const formatted = formatLiveNominalInput(nextRaw, { allowNegative: allowNeg });
+      el.value = formatted;
+      const nextCaret = findCaretPositionForTokens(formatted, tokensBefore, allowNeg);
+      try {
+        el.setSelectionRange(nextCaret, nextCaret);
+      } catch (_e) {
+        // Abaikan jika tipe input tidak mendukung selectionRange
+      }
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+  });
+
+  // Tangani copy-paste m-Banking (745142.89, 745,142.89, Rp 745.142,89, 3,000,000.00)
+  document.addEventListener("paste", (ev) => {
+    const el = ev.target;
+    if (!(el instanceof HTMLInputElement) || !el.hasAttribute("data-nominal")) return;
+    const pasted = ev.clipboardData?.getData("text") || "";
+    if (!pasted) return;
+    const allowNeg = el.dataset.allowNegative === "true";
+    const start = el.selectionStart ?? 0;
+    const end = el.selectionEnd ?? el.value.length;
+    const isReplacingAll = start === 0 && end === el.value.length;
+
+    if (isReplacingAll || !el.value) {
+      const normalized = normalizePastedNominalText(pasted, { allowNegative: allowNeg });
+      if (normalized !== null) {
+        ev.preventDefault();
+        el.value = normalized;
+        try {
+          el.setSelectionRange(normalized.length, normalized.length);
+        } catch (_e) {
+          // ignore
+        }
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+    }
+  });
+
+  // Format live setiap kali isi berubah tanpa membuat kursor loncat
+  document.addEventListener(
+    "input",
+    (ev) => {
+      const el = ev.target;
+      if (!(el instanceof HTMLInputElement) || !el.hasAttribute("data-nominal")) return;
+      const allowNeg = el.dataset.allowNegative === "true";
+      const raw = el.value;
+      const caret = el.selectionStart ?? raw.length;
+      const formatted = formatLiveNominalInput(raw, { allowNegative: allowNeg });
+      if (formatted === raw) return;
+
+      const tokensBefore = countSignificantTokensBeforeCaret(raw, caret, allowNeg);
+      const addedLeadingZero = !raw.replace(/[^0-9,]/g, "").startsWith("0") && formatted.startsWith("0,");
+      el.value = formatted;
+      const targetTokens = addedLeadingZero ? tokensBefore + 1 : tokensBefore;
+      const nextCaret = findCaretPositionForTokens(formatted, targetTokens, allowNeg);
+      try {
+        el.setSelectionRange(nextCaret, nextCaret);
+      } catch (_e) {
+        // ignore
+      }
+    },
+    true
+  );
 }
 
 export function debounce(fn, waitMs = 220) {
@@ -59,6 +391,12 @@ export function badgeClass(tone) {
 /* Tema BI Light (Default) <-> TradingView Dark */
 const THEME_KEY = "pfa_theme";
 
+export function getCurrentTheme() {
+  const attr = document.documentElement.getAttribute("data-theme");
+  if (attr === "dark" || attr === "light") return attr;
+  return localStorage.getItem(THEME_KEY) === "dark" ? "dark" : "light";
+}
+
 export function initTheme() {
   const saved = localStorage.getItem(THEME_KEY);
   const theme = saved === "dark" ? "dark" : "light";
@@ -78,10 +416,13 @@ export function applyTheme(theme) {
   const label = document.getElementById("theme-label");
   if (icon) icon.textContent = normalized === "dark" ? "☀️" : "🌙";
   if (label) label.textContent = normalized === "dark" ? "Terang" : "Gelap";
+  document.querySelectorAll("[data-theme-choice]").forEach((btn) => {
+    btn.classList.toggle("is-active", btn.dataset.themeChoice === normalized);
+  });
 }
 
 export function toggleTheme() {
-  const current = document.documentElement.getAttribute("data-theme") || "light";
+  const current = getCurrentTheme();
   const next = current === "dark" ? "light" : "dark";
   applyTheme(next);
   return next;

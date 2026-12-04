@@ -13,6 +13,7 @@ from config.settings import (
     APP_VERSION,
     ASSET_GROUP_LABELS,
     DEFAULT_FIXED_ASSET_CATEGORIES,
+    DEFAULT_GOAL_CATEGORIES,
     DEFAULT_INCOME_SOURCES,
     DEFAULT_INVESTMENT_CATEGORIES,
     DEFAULT_LIABILITY_CATEGORIES,
@@ -21,6 +22,8 @@ from config.settings import (
     get_app_pin,
     get_database_backend,
     get_database_path,
+    get_gemini_model,
+    is_receipt_scanner_configured,
     is_safe_dummy_db_path,
 )
 from database.bootstrap import ensure_clean_database_ready
@@ -31,6 +34,7 @@ from models.domain import (
     BudgetPeriod,
     Category,
     FinancialCheckupReport,
+    FinancialGoal,
     FinancialRatioResult,
     IncomeEntry,
     KpiMetric,
@@ -45,10 +49,13 @@ from models.domain import (
 from models.validators import ValidationError, validate_rupiah_amount
 from services.budget_service import BudgetControlService
 from utils.formatting import (
+    MoneyAmount,
     format_indonesian_date,
     format_month_year,
     format_rupiah,
     format_signed_rupiah,
+    to_money_decimal,
+    to_money_number,
 )
 from utils.period_selection import (
     build_period_options,
@@ -216,6 +223,22 @@ def get_storage_info(service: BudgetControlService) -> dict[str, Any]:
     }
 
 
+def get_receipt_scanner_info() -> dict[str, Any]:
+    """Status konfigurasi fitur Scan Struk / Screenshot Gemini Vision."""
+    configured = is_receipt_scanner_configured()
+    model = get_gemini_model()
+    return {
+        "configured": configured,
+        "model": model,
+        "status_label": f"Aktif ({model})" if configured else "Belum dipasang",
+        "message": (
+            f"Scan Struk AI aktif memakai model {model}."
+            if configured
+            else "Pasang GEMINI_API_KEY di pengaturan server agar fitur Scan Struk / Screenshot aktif."
+        ),
+    }
+
+
 def parse_iso_date(raw: str | None, *, fallback: date | None = None, field_name: str = "Tanggal") -> date:
     """Mengurai tanggal format YYYY-MM-DD dengan pesan galat Bahasa Indonesia."""
     if raw is None or not str(raw).strip():
@@ -230,68 +253,33 @@ def parse_iso_date(raw: str | None, *, fallback: date | None = None, field_name:
 
 
 def parse_rupiah_input(
-    raw: int | str | None,
+    raw: int | float | str | None,
     field_name: str,
     *,
     allow_zero: bool = True,
     allow_negative: bool = False,
-) -> int:
-    """Mengonversi input integer atau string rupiah ('100.000', 'Rp 3.000.000') menjadi int eksak."""
+) -> MoneyAmount:
+    """Mengonversi input nominal rupiah (termasuk sen 2 desimal & format m-Banking) menjadi int|float eksak."""
     if raw is None:
         if allow_zero:
             return 0
         raise ValidationError(f"{field_name} wajib diisi.")
-    if isinstance(raw, bool):
-        raise ValidationError(f"{field_name} harus berupa angka rupiah bulat.")
-    if isinstance(raw, int):
-        if allow_negative:
-            return raw
-        return validate_rupiah_amount(raw, field_name, allow_zero=allow_zero)
-
-    text = str(raw).strip()
-    if not text:
+    if isinstance(raw, str) and not raw.strip():
         if allow_zero:
             return 0
         raise ValidationError(f"{field_name} wajib diisi.")
-
-    # Bersihkan prefix Rp dan pemisah ribuan titik/spasi. Tolak koma/desimal non-bulat.
-    text = re.sub(r"(?i)^rp\.?\s*", "", text).replace(" ", "")
-    negative = False
-    if text.startswith("-"):
-        if not allow_negative:
-            raise ValidationError(f"{field_name} tidak boleh bernilai negatif.")
-        negative = True
-        text = text[1:].strip()
-    elif text.startswith("+"):
-        text = text[1:].strip()
-
-    if "," in text:
-        raise ValidationError(f"{field_name} wajib angka rupiah bulat tanpa koma/desimal.")
-
-    # Titik diizinkan sebagai pemisah ribuan (mis. 1.500.000 atau 35.000).
-    if "." in text:
-        parts = text.split(".")
-        if len(parts) < 2 or not parts[0].isdigit() or any(len(p) != 3 or not p.isdigit() for p in parts[1:]):
-            raise ValidationError(
-                f"{field_name} harus angka rupiah bulat (contoh: 100000 atau 100.000)."
-            )
-        digits = "".join(parts)
-    else:
-        if not text.isdigit():
-            raise ValidationError(f"{field_name} hanya boleh berisi angka rupiah bulat.")
-        digits = text
-
-    val = int(digits)
-    if negative:
-        val = -val
-        return val
-    return validate_rupiah_amount(val, field_name, allow_zero=allow_zero)
+    return validate_rupiah_amount(
+        raw,
+        field_name,
+        allow_zero=allow_zero,
+        allow_negative=allow_negative,
+    )
 
 
 def parse_optional_rupiah_input(
-    raw: int | str | None,
+    raw: int | float | str | None,
     field_name: str,
-) -> int | None:
+) -> MoneyAmount | None:
     """Mengurai input rupiah opsional (None atau string kosong berarti otomatis/tanpa override)."""
     if raw is None:
         return None
@@ -324,30 +312,31 @@ def _iso_dt(dt: datetime | None) -> str | None:
 
 
 def serialize_period(period: BudgetPeriod, *, exists: bool = True) -> dict[str, Any]:
+    mb = to_money_number(period.monthly_budget)
+    db = to_money_number(period.default_daily_budget)
+    mr = to_money_number(period.maximum_reward)
+    cap = to_money_number(period.max_daily_rollover_cap) if period.max_daily_rollover_cap else 0
+    psb = to_money_number(period.protected_savings_buffer)
     return {
         "id": period.id,
         "year": period.year,
         "month": period.month,
         "label": format_month_year(period.year, period.month),
         "exists": exists,
-        "monthly_budget": int(period.monthly_budget),
-        "monthly_budget_formatted": format_rupiah(int(period.monthly_budget)),
-        "default_daily_budget": int(period.default_daily_budget),
-        "default_daily_budget_formatted": format_rupiah(int(period.default_daily_budget)),
+        "monthly_budget": mb,
+        "monthly_budget_formatted": format_rupiah(mb),
+        "default_daily_budget": db,
+        "default_daily_budget_formatted": format_rupiah(db),
         "savings_percentage": int(period.savings_percentage),
         "reward_percentage": int(period.reward_percentage),
         "next_month_buffer_percentage": int(period.next_month_buffer_percentage),
-        "maximum_reward": int(period.maximum_reward),
-        "maximum_reward_formatted": format_rupiah(int(period.maximum_reward)),
+        "maximum_reward": mr,
+        "maximum_reward_formatted": format_rupiah(mr),
         "rollover_release_percentage": int(period.rollover_release_percentage),
-        "max_daily_rollover_cap": int(period.max_daily_rollover_cap or 0),
-        "max_daily_rollover_cap_formatted": (
-            format_rupiah(int(period.max_daily_rollover_cap))
-            if period.max_daily_rollover_cap
-            else "Tanpa batas"
-        ),
-        "protected_savings_buffer": int(period.protected_savings_buffer),
-        "protected_savings_buffer_formatted": format_rupiah(int(period.protected_savings_buffer)),
+        "max_daily_rollover_cap": cap,
+        "max_daily_rollover_cap_formatted": format_rupiah(cap) if cap else "Tanpa batas",
+        "protected_savings_buffer": psb,
+        "protected_savings_buffer_formatted": format_rupiah(psb),
         "funding_mode": period.funding_mode,
         "period_closed": bool(period.period_closed),
         "closed_at": _iso_dt(period.closed_at),
@@ -365,15 +354,17 @@ def serialize_category(cat: Category) -> dict[str, Any]:
 
 
 def serialize_account(acc: Account) -> dict[str, Any]:
+    init_bal = to_money_number(acc.initial_balance)
+    curr_bal = to_money_number(acc.current_balance)
     return {
         "id": acc.id,
         "name": acc.name,
         "account_type": acc.account_type,
         "account_type_label": ACCOUNT_TYPE_LABELS.get(acc.account_type, acc.account_type),
-        "initial_balance": int(acc.initial_balance),
-        "initial_balance_formatted": format_rupiah(int(acc.initial_balance)),
-        "current_balance": int(acc.current_balance),
-        "current_balance_formatted": format_rupiah(int(acc.current_balance)),
+        "initial_balance": init_bal,
+        "initial_balance_formatted": format_rupiah(init_bal),
+        "current_balance": curr_bal,
+        "current_balance_formatted": format_rupiah(curr_bal),
         "is_active": bool(acc.is_active),
     }
 
@@ -392,27 +383,32 @@ def serialize_ledger_summary(summary: LedgerSummary | None) -> dict[str, Any]:
             "active_account_count": 0,
             "accounts": [],
         }
+    tnw = to_money_number(summary.total_net_worth)
+    liq = to_money_number(summary.liquid_balance)
+    sav = to_money_number(summary.savings_balance)
+    rew = to_money_number(summary.reward_wallet_balance)
     return {
-        "total_net_worth": int(summary.total_net_worth),
-        "total_net_worth_formatted": format_rupiah(int(summary.total_net_worth)),
-        "liquid_balance": int(summary.liquid_balance),
-        "liquid_balance_formatted": format_rupiah(int(summary.liquid_balance)),
-        "savings_balance": int(summary.savings_balance),
-        "savings_balance_formatted": format_rupiah(int(summary.savings_balance)),
-        "reward_wallet_balance": int(summary.reward_wallet_balance),
-        "reward_wallet_balance_formatted": format_rupiah(int(summary.reward_wallet_balance)),
+        "total_net_worth": tnw,
+        "total_net_worth_formatted": format_rupiah(tnw),
+        "liquid_balance": liq,
+        "liquid_balance_formatted": format_rupiah(liq),
+        "savings_balance": sav,
+        "savings_balance_formatted": format_rupiah(sav),
+        "reward_wallet_balance": rew,
+        "reward_wallet_balance_formatted": format_rupiah(rew),
         "active_account_count": int(summary.active_account_count),
         "accounts": [serialize_account(a) for a in summary.accounts],
     }
 
 
 def serialize_transaction(tx: Transaction) -> dict[str, Any]:
+    amt = to_money_number(tx.amount)
     return {
         "id": tx.id,
         "transaction_date": tx.transaction_date.isoformat(),
         "date_label": format_indonesian_date(tx.transaction_date),
-        "amount": int(tx.amount),
-        "amount_formatted": format_rupiah(int(tx.amount)),
+        "amount": amt,
+        "amount_formatted": format_rupiah(amt),
         "category_id": tx.category_id,
         "category_name": tx.category_name or "Tanpa Kategori",
         "account_id": tx.account_id,
@@ -426,14 +422,15 @@ def serialize_transaction(tx: Transaction) -> dict[str, Any]:
 
 
 def serialize_income(inc: IncomeEntry) -> dict[str, Any]:
+    amt = to_money_number(inc.amount)
     return {
         "id": inc.id,
         "account_id": inc.account_id,
         "account_name": inc.account_name or "Tanpa Akun",
         "entry_date": inc.entry_date.isoformat(),
         "date_label": format_indonesian_date(inc.entry_date),
-        "amount": int(inc.amount),
-        "amount_formatted": format_rupiah(int(inc.amount)),
+        "amount": amt,
+        "amount_formatted": format_rupiah(amt),
         "source": inc.source,
         "notes": inc.notes or "",
         "is_deleted": bool(inc.is_deleted),
@@ -441,6 +438,8 @@ def serialize_income(inc: IncomeEntry) -> dict[str, Any]:
 
 
 def serialize_transfer(tr: AccountTransfer) -> dict[str, Any]:
+    amt = to_money_number(tr.amount)
+    fee = to_money_number(tr.fee_amount)
     return {
         "id": tr.id,
         "from_account_id": tr.from_account_id,
@@ -449,27 +448,30 @@ def serialize_transfer(tr: AccountTransfer) -> dict[str, Any]:
         "to_account_name": tr.to_account_name or f"Akun #{tr.to_account_id}",
         "transfer_date": tr.transfer_date.isoformat(),
         "date_label": format_indonesian_date(tr.transfer_date),
-        "amount": int(tr.amount),
-        "amount_formatted": format_rupiah(int(tr.amount)),
-        "fee_amount": int(tr.fee_amount),
-        "fee_amount_formatted": format_rupiah(int(tr.fee_amount)),
+        "amount": amt,
+        "amount_formatted": format_rupiah(amt),
+        "fee_amount": fee,
+        "fee_amount_formatted": format_rupiah(fee),
         "notes": tr.notes or "",
     }
 
 
 def serialize_reconciliation(rec: BalanceReconciliation) -> dict[str, Any]:
+    sys_b = to_money_number(rec.system_balance)
+    act_b = to_money_number(rec.actual_balance)
+    disc = to_money_number(rec.discrepancy_amount)
     return {
         "id": rec.id,
         "account_id": rec.account_id,
         "account_name": rec.account_name or f"Akun #{rec.account_id}",
         "reconciliation_date": rec.reconciliation_date.isoformat(),
         "date_label": format_indonesian_date(rec.reconciliation_date),
-        "system_balance": int(rec.system_balance),
-        "system_balance_formatted": format_rupiah(int(rec.system_balance)),
-        "actual_balance": int(rec.actual_balance),
-        "actual_balance_formatted": format_rupiah(int(rec.actual_balance)),
-        "discrepancy_amount": int(rec.discrepancy_amount),
-        "discrepancy_formatted": format_signed_rupiah(int(rec.discrepancy_amount)),
+        "system_balance": sys_b,
+        "system_balance_formatted": format_rupiah(sys_b),
+        "actual_balance": act_b,
+        "actual_balance_formatted": format_rupiah(act_b),
+        "discrepancy_amount": disc,
+        "discrepancy_formatted": format_signed_rupiah(disc),
         "notes": rec.notes or "",
     }
 
@@ -514,19 +516,22 @@ def serialize_projection(proj: ProjectionInsights, *, period_exists: bool = True
             "detail_text": "Buka Budget Planner untuk menentukan target bulanan atau menarik persentase saldo dari dompet.",
             "status_tone": "neutral",
         }
+    adapt = to_money_number(proj.adaptive_daily_safe_limit)
+    burn = to_money_number(proj.burn_rate_daily)
+    proj_bal = to_money_number(proj.projected_end_balance)
     return {
-        "adaptive_daily_limit": int(proj.adaptive_daily_safe_limit),
-        "adaptive_daily_limit_formatted": format_rupiah(int(proj.adaptive_daily_safe_limit)),
-        "burn_rate_daily": int(proj.burn_rate_daily),
-        "burn_rate_daily_formatted": f"{format_rupiah(int(proj.burn_rate_daily))}/hari",
+        "adaptive_daily_limit": adapt,
+        "adaptive_daily_limit_formatted": format_rupiah(adapt),
+        "burn_rate_daily": burn,
+        "burn_rate_daily_formatted": f"{format_rupiah(burn)}/hari",
         "burn_rate_pct_of_daily_budget": round(float(proj.burn_rate_pct_of_base), 1),
         "days_remaining_including_today": int(proj.remaining_days),
         "estimated_depletion_date": proj.estimated_depletion_date.isoformat() if proj.estimated_depletion_date else None,
         "estimated_depletion_label": (
             format_indonesian_date(proj.estimated_depletion_date) if proj.estimated_depletion_date else None
         ),
-        "projected_end_balance": int(proj.projected_end_balance),
-        "projected_end_balance_formatted": format_signed_rupiah(int(proj.projected_end_balance)),
+        "projected_end_balance": proj_bal,
+        "projected_end_balance_formatted": format_signed_rupiah(proj_bal),
         "headline": sanitize_copy(proj.headline),
         "detail_text": sanitize_copy(proj.detail),
         "status_tone": proj.outcome_tone,
@@ -534,6 +539,9 @@ def serialize_projection(proj: ProjectionInsights, *, period_exists: bool = True
 
 
 def serialize_reimbursement(item: ReimbursementEntry) -> dict[str, Any]:
+    tot = to_money_number(item.total_amount)
+    pers = to_money_number(item.personal_share)
+    reimb = to_money_number(item.reimbursable_amount)
     return {
         "id": item.id,
         "direction": item.direction,
@@ -544,12 +552,12 @@ def serialize_reimbursement(item: ReimbursementEntry) -> dict[str, Any]:
         "description": sanitize_copy(item.description or ""),
         "category_id": item.category_id,
         "category_name": sanitize_copy(item.category_name or "Tanpa Kategori"),
-        "total_amount": int(item.total_amount),
-        "total_amount_formatted": format_rupiah(int(item.total_amount)),
-        "personal_share": int(item.personal_share),
-        "personal_share_formatted": format_rupiah(int(item.personal_share)),
-        "reimbursable_amount": int(item.reimbursable_amount),
-        "reimbursable_amount_formatted": format_rupiah(int(item.reimbursable_amount)),
+        "total_amount": tot,
+        "total_amount_formatted": format_rupiah(tot),
+        "personal_share": pers,
+        "personal_share_formatted": format_rupiah(pers),
+        "reimbursable_amount": reimb,
+        "reimbursable_amount_formatted": format_rupiah(reimb),
         "split_count": int(item.split_count),
         "account_id": item.account_id,
         "account_name": sanitize_copy(item.account_name or "Tanpa Akun"),
@@ -565,17 +573,19 @@ def serialize_reimbursement(item: ReimbursementEntry) -> dict[str, Any]:
 
 
 def serialize_wealth_asset(item: WealthAsset) -> dict[str, Any]:
-    gain = int(item.current_value) - int(item.acquisition_value) if int(item.acquisition_value) > 0 else 0
+    curr = to_money_number(item.current_value)
+    acq = to_money_number(item.acquisition_value)
+    gain = to_money_number(to_money_decimal(curr) - to_money_decimal(acq)) if acq > 0 else 0
     return {
         "id": item.id,
         "asset_group": item.asset_group,
         "asset_group_label": ASSET_GROUP_LABELS.get(item.asset_group, item.asset_group),
         "category": sanitize_copy(item.category),
         "name": sanitize_copy(item.name),
-        "current_value": int(item.current_value),
-        "current_value_formatted": format_rupiah(int(item.current_value)),
-        "acquisition_value": int(item.acquisition_value),
-        "acquisition_value_formatted": format_rupiah(int(item.acquisition_value)),
+        "current_value": curr,
+        "current_value_formatted": format_rupiah(curr),
+        "acquisition_value": acq,
+        "acquisition_value_formatted": format_rupiah(acq),
         "unrealized_gain": gain,
         "unrealized_gain_formatted": format_signed_rupiah(gain),
         "updated_date": item.updated_date.isoformat() if item.updated_date else "",
@@ -585,16 +595,18 @@ def serialize_wealth_asset(item: WealthAsset) -> dict[str, Any]:
 
 
 def serialize_wealth_liability(item: WealthLiability) -> dict[str, Any]:
+    rem = to_money_number(item.remaining_amount)
+    inst = to_money_number(item.monthly_installment)
     return {
         "id": item.id,
         "liability_group": item.liability_group,
         "liability_group_label": LIABILITY_GROUP_LABELS.get(item.liability_group, item.liability_group),
         "category": sanitize_copy(item.category),
         "name": sanitize_copy(item.name),
-        "remaining_amount": int(item.remaining_amount),
-        "remaining_amount_formatted": format_rupiah(int(item.remaining_amount)),
-        "monthly_installment": int(item.monthly_installment),
-        "monthly_installment_formatted": format_rupiah(int(item.monthly_installment)),
+        "remaining_amount": rem,
+        "remaining_amount_formatted": format_rupiah(rem),
+        "monthly_installment": inst,
+        "monthly_installment_formatted": format_rupiah(inst),
         "due_date": item.due_date.isoformat() if item.due_date else None,
         "due_date_label": format_indonesian_date(item.due_date) if item.due_date else "",
         "notes": sanitize_copy(item.notes or ""),
@@ -602,6 +614,14 @@ def serialize_wealth_liability(item: WealthLiability) -> dict[str, Any]:
 
 
 def serialize_net_worth_snapshot(item: NetWorthSnapshot) -> dict[str, Any]:
+    cash = to_money_number(item.cash_assets)
+    inv = to_money_number(item.investment_assets)
+    fix = to_money_number(item.fixed_assets)
+    tot_a = to_money_number(item.total_assets)
+    st = to_money_number(item.short_term_liabilities)
+    lt = to_money_number(item.long_term_liabilities)
+    tot_l = to_money_number(item.total_liabilities)
+    nw = to_money_number(item.net_worth)
     return {
         "id": item.id,
         "year": int(item.year),
@@ -609,22 +629,48 @@ def serialize_net_worth_snapshot(item: NetWorthSnapshot) -> dict[str, Any]:
         "label": format_month_year(item.year, item.month),
         "snapshot_date": item.snapshot_date.isoformat(),
         "snapshot_date_label": format_indonesian_date(item.snapshot_date),
-        "cash_assets": int(item.cash_assets),
-        "cash_assets_formatted": format_rupiah(int(item.cash_assets)),
-        "investment_assets": int(item.investment_assets),
-        "investment_assets_formatted": format_rupiah(int(item.investment_assets)),
-        "fixed_assets": int(item.fixed_assets),
-        "fixed_assets_formatted": format_rupiah(int(item.fixed_assets)),
-        "total_assets": int(item.total_assets),
-        "total_assets_formatted": format_rupiah(int(item.total_assets)),
-        "short_term_liabilities": int(item.short_term_liabilities),
-        "short_term_liabilities_formatted": format_rupiah(int(item.short_term_liabilities)),
-        "long_term_liabilities": int(item.long_term_liabilities),
-        "long_term_liabilities_formatted": format_rupiah(int(item.long_term_liabilities)),
-        "total_liabilities": int(item.total_liabilities),
-        "total_liabilities_formatted": format_rupiah(int(item.total_liabilities)),
-        "net_worth": int(item.net_worth),
-        "net_worth_formatted": format_rupiah(int(item.net_worth)),
+        "cash_assets": cash,
+        "cash_assets_formatted": format_rupiah(cash),
+        "investment_assets": inv,
+        "investment_assets_formatted": format_rupiah(inv),
+        "fixed_assets": fix,
+        "fixed_assets_formatted": format_rupiah(fix),
+        "total_assets": tot_a,
+        "total_assets_formatted": format_rupiah(tot_a),
+        "short_term_liabilities": st,
+        "short_term_liabilities_formatted": format_rupiah(st),
+        "long_term_liabilities": lt,
+        "long_term_liabilities_formatted": format_rupiah(lt),
+        "total_liabilities": tot_l,
+        "total_liabilities_formatted": format_rupiah(tot_l),
+        "net_worth": nw,
+        "net_worth_formatted": format_rupiah(nw),
+        "notes": sanitize_copy(item.notes or ""),
+    }
+
+
+def serialize_financial_goal(item: FinancialGoal) -> dict[str, Any]:
+    target = to_money_number(item.target_amount)
+    curr = to_money_number(item.current_amount)
+    monthly = to_money_number(item.monthly_contribution)
+    remaining = to_money_number(max(to_money_decimal(0), to_money_decimal(target) - to_money_decimal(curr)))
+    progress_pct = round(min(100.0, (float(curr) / float(target)) * 100.0), 1) if target > 0 else 0.0
+    return {
+        "id": item.id,
+        "name": sanitize_copy(item.name),
+        "category": sanitize_copy(item.category),
+        "target_amount": target,
+        "target_amount_formatted": format_rupiah(target),
+        "current_amount": curr,
+        "current_amount_formatted": format_rupiah(curr),
+        "remaining_amount": remaining,
+        "remaining_amount_formatted": format_rupiah(remaining),
+        "monthly_contribution": monthly,
+        "monthly_contribution_formatted": format_rupiah(monthly),
+        "progress_pct": progress_pct,
+        "is_completed": to_money_decimal(curr) >= to_money_decimal(target),
+        "target_date": item.target_date.isoformat() if item.target_date else None,
+        "target_date_label": format_indonesian_date(item.target_date) if item.target_date else "",
         "notes": sanitize_copy(item.notes or ""),
     }
 
@@ -647,7 +693,7 @@ def serialize_financial_ratio(r: FinancialRatioResult) -> dict[str, Any]:
 def serialize_financial_checkup(
     report: FinancialCheckupReport,
     *,
-    assumptions: dict[str, int | None] | None = None,
+    assumptions: dict[str, MoneyAmount | None] | None = None,
 ) -> dict[str, Any]:
     asm = assumptions or {}
     overall_status = _tone_to_checkup_status(report.overall_status_tone)
@@ -669,23 +715,30 @@ def serialize_financial_checkup(
     else:
         summary_text = "Catat pemasukan, pengeluaran, atau isi panel asumsi di bawah untuk mulai menilai 6 rasio keuanganmu."
 
+    inc = to_money_number(report.monthly_income)
+    exp = to_money_number(report.monthly_living_expense)
+    debt = to_money_number(report.monthly_debt_payment)
+    sav = to_money_number(report.monthly_saving_investment)
+    ncf = to_money_number(report.net_cash_flow)
+    ef = to_money_number(report.emergency_fund_balance)
+
     return {
         "overall_score": int(report.overall_score),
         "overall_status": overall_status,
         "overall_label": sanitize_copy(report.overall_status_label),
         "summary_text": sanitize_copy(summary_text),
-        "monthly_income": int(report.monthly_income),
-        "monthly_income_formatted": format_rupiah(int(report.monthly_income)),
-        "monthly_expense": int(report.monthly_living_expense),
-        "monthly_expense_formatted": format_rupiah(int(report.monthly_living_expense)),
-        "monthly_debt_payment": int(report.monthly_debt_payment),
-        "monthly_debt_payment_formatted": format_rupiah(int(report.monthly_debt_payment)),
-        "monthly_saving_investment": int(report.monthly_saving_investment),
-        "monthly_saving_investment_formatted": format_rupiah(int(report.monthly_saving_investment)),
-        "net_cash_flow": int(report.net_cash_flow),
-        "net_cash_flow_formatted": format_signed_rupiah(int(report.net_cash_flow)),
-        "emergency_fund_amount": int(report.emergency_fund_balance),
-        "emergency_fund_formatted": format_rupiah(int(report.emergency_fund_balance)),
+        "monthly_income": inc,
+        "monthly_income_formatted": format_rupiah(inc),
+        "monthly_expense": exp,
+        "monthly_expense_formatted": format_rupiah(exp),
+        "monthly_debt_payment": debt,
+        "monthly_debt_payment_formatted": format_rupiah(debt),
+        "monthly_saving_investment": sav,
+        "monthly_saving_investment_formatted": format_rupiah(sav),
+        "net_cash_flow": ncf,
+        "net_cash_flow_formatted": format_signed_rupiah(ncf),
+        "emergency_fund_amount": ef,
+        "emergency_fund_formatted": format_rupiah(ef),
         "using_emergency_override": asm.get("emergency_fund_override") is not None,
         "using_income_override": asm.get("monthly_income_override") is not None,
         "using_saving_override": asm.get("monthly_saving_override") is not None,
@@ -744,11 +797,13 @@ def build_meta_payload(service: BudgetControlService, *, as_of_date: date | None
             "quick_samples": list(QUICK_INPUT_SAMPLES),
             "open_reimbursements_count": len(open_reimbursements),
             "pin_enabled": bool(get_app_pin()),
+            "receipt_scanner": get_receipt_scanner_info(),
             "asset_categories": {
                 "investment": list(DEFAULT_INVESTMENT_CATEGORIES),
                 "fixed": list(DEFAULT_FIXED_ASSET_CATEGORIES),
             },
             "liability_categories": list(DEFAULT_LIABILITY_CATEGORIES),
+            "goal_categories": list(DEFAULT_GOAL_CATEGORIES),
             "reimbursement_directions": [
                 {"value": k, "label": v} for k, v in REIMBURSEMENT_DIRECTION_LABELS.items()
             ],

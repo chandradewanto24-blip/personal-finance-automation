@@ -116,17 +116,22 @@ def build_calendar_weeks_grid(
     return [w for w in weeks if any(cell is not None for cell in w)]
 
 
-def format_rupiah_short(amount: int) -> str:
+def format_rupiah_short(amount: int | float) -> str:
     """Format rupiah ringkas agar kotak kalender tidak pernah terpotong.
 
-    Di bawah Rp1.000.000 tampil penuh (mis. `Rp75.000`, `Rp815.000`).
+    Di bawah Rp1.000.000 tampil penuh (mis. `Rp75.000`, `Rp745.142,89`).
     Mulai Rp1.000.000 disingkat rapi (mis. `Rp1,25jt`, `Rp3jt`) sedangkan nominal
     penuh selalu tampil di tooltip dan Panel Detail Tanggal.
     """
-    sign = "-" if amount < 0 else ""
-    abs_val = abs(int(amount))
-    if abs_val < 1_000_000:
-        return f"{sign}{format_rupiah(abs_val)}"
+    from decimal import Decimal
+    from utils.formatting import to_money_decimal
+
+    d = to_money_decimal(amount)
+    sign = "-" if d < Decimal("0.00") else ""
+    abs_d = abs(d)
+    if abs_d < Decimal("1000000"):
+        return f"{sign}{format_rupiah(abs_d)}"
+    abs_val = int(abs_d)
     whole_jt = abs_val // 1_000_000
     rem_10k = (abs_val % 1_000_000) // 10_000
     if rem_10k == 0:
@@ -135,10 +140,14 @@ def format_rupiah_short(amount: int) -> str:
     return f"{sign}Rp{whole_jt},{frac}jt"
 
 
-def format_rupiah_compact_sub(amount: int) -> str:
+def format_rupiah_compact_sub(amount: int | float) -> str:
     """Format super ringkas untuk sub-label kalender (mis. `100rb`, `1,25jt`, `Rp0`)."""
-    sign = "-" if amount < 0 else ""
-    abs_val = abs(int(amount))
+    from decimal import Decimal
+    from utils.formatting import round_rupiah_half_up, to_money_decimal
+
+    d = to_money_decimal(amount)
+    sign = "-" if d < Decimal("0.00") else ""
+    abs_val = round_rupiah_half_up(abs(d))
     if abs_val == 0:
         return "Rp0"
     if abs_val < 1_000:
@@ -157,13 +166,17 @@ def format_rupiah_compact_sub(amount: int) -> str:
     return f"{sign}{whole_jt},{frac}jt"
 
 
-def format_rupiah_mobile_cell(amount: int) -> str:
+def format_rupiah_mobile_cell(amount: int | float) -> str:
     """Format nominal super ringkas (maks ~5 karakter) khusus sel kalender HP (< 640px).
 
-    Contoh: 0 -> `0`, 35_000 -> `35rb`, 265_000 -> `265rb`, 1_250_000 -> `1,2jt`.
+    Contoh: 0 -> `0`, 35_000 -> `35rb`, 745_142.89 -> `745rb`, 1_250_000 -> `1,2jt`.
     """
-    sign = "-" if amount < 0 else ""
-    abs_val = abs(int(amount))
+    from decimal import Decimal
+    from utils.formatting import round_rupiah_half_up, to_money_decimal
+
+    d = to_money_decimal(amount)
+    sign = "-" if d < Decimal("0.00") else ""
+    abs_val = round_rupiah_half_up(abs(d))
     if abs_val == 0:
         return "0"
     if abs_val < 1_000:
@@ -184,12 +197,16 @@ def format_rupiah_mobile_cell(amount: int) -> str:
     return f"{sign}{whole_jt}jt"
 
 
-def format_signed_compact(amount: int) -> str:
+def format_signed_compact(amount: int | float) -> str:
     """Format sisa bawaan bertanda secara ringkas: `+Rp12.000`, `-Rp5.000`, atau `Rp0`."""
-    if amount > 0:
-        return f"+{format_rupiah_short(amount)}"
-    if amount < 0:
-        return format_rupiah_short(amount)
+    from decimal import Decimal
+    from utils.formatting import to_money_decimal
+
+    d = to_money_decimal(amount)
+    if d > Decimal("0.00"):
+        return f"+{format_rupiah_short(d)}"
+    if d < Decimal("0.00"):
+        return format_rupiah_short(d)
     return format_rupiah(0)
 
 

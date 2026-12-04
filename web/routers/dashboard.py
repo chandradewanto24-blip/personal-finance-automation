@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
+
 from fastapi import APIRouter, Depends, Query
 
 from services.budget_service import BudgetControlService
@@ -17,6 +19,8 @@ from utils.formatting import (
     format_percentage,
     format_rupiah,
     format_signed_rupiah,
+    to_money_decimal,
+    to_money_number,
 )
 from web.deps import (
     build_meta_payload,
@@ -74,8 +78,8 @@ def get_dashboard(
         hero_available = 0
         hero_base = 0
         hero_rollover = 0
-        hero_actual = int(focus.actual_today) if focus else 0
-        hero_reward = int(focus.reward_spending_today) if focus else 0
+        hero_actual = to_money_number(focus.actual_today) if focus else 0
+        hero_reward = to_money_number(focus.reward_spending_today) if focus else 0
         hero_tone = "neutral"
         hero_status = "Target Budget Belum Diatur"
         hero_subtitle = (
@@ -83,12 +87,14 @@ def get_dashboard(
         )
         hero_guardrail = None
     elif focus is not None:
-        hero_available = int(focus.effective_available_today)
-        hero_actual = int(focus.actual_today)
-        hero_reward = int(focus.reward_spending_today)
-        hero_base = int(focus.daily_base_budget)
-        hero_rollover = int(focus.usable_opening_rollover)
-        hero_remaining = hero_available - hero_actual
+        hero_available = to_money_number(focus.effective_available_today)
+        hero_actual = to_money_number(focus.actual_today)
+        hero_reward = to_money_number(focus.reward_spending_today)
+        hero_base = to_money_number(focus.daily_base_budget)
+        hero_rollover = to_money_number(focus.usable_opening_rollover)
+        hero_remaining = to_money_number(
+            to_money_decimal(hero_available) - to_money_decimal(hero_actual)
+        )
         if not focus.is_elapsed:
             hero_tone = "neutral"
             hero_status = "Belum Dimulai"
@@ -100,7 +106,7 @@ def get_dashboard(
                 f"Terpakai {format_rupiah(hero_actual)} dari jatah {format_rupiah(hero_available)} "
                 f"(dasar {format_rupiah(hero_base)} {format_signed_rupiah(hero_rollover)} rollover kemarin)."
             )
-        elif hero_available > 0 and hero_actual * 100 >= hero_available * 85:
+        elif hero_available > 0 and to_money_decimal(hero_actual) * 100 >= to_money_decimal(hero_available) * 85:
             hero_tone = "yellow"
             hero_status = "Hampir Habis"
             hero_subtitle = (
@@ -127,9 +133,10 @@ def get_dashboard(
         hero_guardrail = None
 
     # Ringkasan bulanan (tampilkan Rp0 pada target & sisa bila bulan belum diatur)
-    monthly_budget_display = int(ms.monthly_budget) if period_exists else 0
-    remaining_budget_display = int(ms.remaining_budget) if period_exists else 0
+    monthly_budget_display = to_money_number(ms.monthly_budget) if period_exists else 0
+    remaining_budget_display = to_money_number(ms.remaining_budget) if period_exists else 0
     util_pct_display = float(ms.budget_utilization_pct) if period_exists else 0.0
+    default_daily_display = to_money_number(ms.default_daily_budget) if period_exists else 0
 
     monthly_summary_payload = {
         "year": ms.year,
@@ -138,18 +145,18 @@ def get_dashboard(
         "period_status": ms.period_status,
         "monthly_budget": monthly_budget_display,
         "monthly_budget_formatted": format_rupiah(monthly_budget_display),
-        "default_daily_budget": int(ms.default_daily_budget) if period_exists else 0,
-        "default_daily_budget_formatted": format_rupiah(int(ms.default_daily_budget) if period_exists else 0),
-        "core_budget_expense": int(ms.core_budget_expense),
-        "core_budget_expense_formatted": format_rupiah(int(ms.core_budget_expense)),
-        "reward_expense": int(ms.reward_expense),
-        "reward_expense_formatted": format_rupiah(int(ms.reward_expense)),
-        "total_cash_outflow": int(ms.total_cash_outflow),
-        "total_cash_outflow_formatted": format_rupiah(int(ms.total_cash_outflow)),
-        "total_cash_inflow": int(ms.total_cash_inflow),
-        "total_cash_inflow_formatted": format_rupiah(int(ms.total_cash_inflow)),
-        "net_cash_flow": int(ms.net_cash_flow),
-        "net_cash_flow_formatted": format_signed_rupiah(int(ms.net_cash_flow)),
+        "default_daily_budget": default_daily_display,
+        "default_daily_budget_formatted": format_rupiah(default_daily_display),
+        "core_budget_expense": to_money_number(ms.core_budget_expense),
+        "core_budget_expense_formatted": format_rupiah(ms.core_budget_expense),
+        "reward_expense": to_money_number(ms.reward_expense),
+        "reward_expense_formatted": format_rupiah(ms.reward_expense),
+        "total_cash_outflow": to_money_number(ms.total_cash_outflow),
+        "total_cash_outflow_formatted": format_rupiah(ms.total_cash_outflow),
+        "total_cash_inflow": to_money_number(ms.total_cash_inflow),
+        "total_cash_inflow_formatted": format_rupiah(ms.total_cash_inflow),
+        "net_cash_flow": to_money_number(ms.net_cash_flow),
+        "net_cash_flow_formatted": format_signed_rupiah(ms.net_cash_flow),
         "remaining_budget": remaining_budget_display,
         "remaining_budget_formatted": format_rupiah(remaining_budget_display),
         "budget_utilization_pct": util_pct_display,
@@ -163,17 +170,21 @@ def get_dashboard(
         "pacing_index_formatted": format_pacing_index(ms.pacing_index) if period_exists else "Belum Diatur",
         "pacing_status_label": sanitize_copy(ms.pacing_status_label) if period_exists else "Belum Diatur",
         "pacing_status_tone": ms.pacing_status_tone if period_exists else "neutral",
-        "average_daily_spending": int(ms.average_daily_spending),
-        "average_daily_spending_formatted": format_rupiah(int(ms.average_daily_spending)),
-        "required_daily_spending_limit": ms.required_daily_spending_limit if period_exists else None,
+        "average_daily_spending": to_money_number(ms.average_daily_spending),
+        "average_daily_spending_formatted": format_rupiah(ms.average_daily_spending),
+        "required_daily_spending_limit": (
+            to_money_number(ms.required_daily_spending_limit)
+            if (period_exists and ms.required_daily_spending_limit is not None)
+            else None
+        ),
         "required_daily_spending_limit_formatted": (
-            format_rupiah(int(ms.required_daily_spending_limit))
+            format_rupiah(ms.required_daily_spending_limit)
             if (period_exists and ms.required_daily_spending_limit is not None)
             else "Belum Tersedia"
         ),
-        "accumulated_rollover": int(ms.accumulated_rollover) if period_exists else 0,
+        "accumulated_rollover": to_money_number(ms.accumulated_rollover) if period_exists else 0,
         "accumulated_rollover_formatted": (
-            format_signed_rupiah(int(ms.accumulated_rollover)) if period_exists else format_rupiah(0)
+            format_signed_rupiah(ms.accumulated_rollover) if period_exists else format_rupiah(0)
         ),
         "adherent_days_count": int(ms.adherent_days_count) if period_exists else 0,
         "daily_adherence_pct": ms.daily_adherence_pct if period_exists else None,
@@ -199,6 +210,12 @@ def get_dashboard(
     daily_rows = []
     for d in snapshot.daily_summaries:
         st_lbl, st_code = classify_calendar_day_status(d)
+        base_v = to_money_number(d.daily_base_budget) if period_exists else 0
+        open_roll_v = to_money_number(d.usable_opening_rollover) if period_exists else 0
+        eff_v = to_money_number(d.effective_available_today) if period_exists else 0
+        act_v = to_money_number(d.actual_today)
+        rew_v = to_money_number(d.reward_spending_today)
+        close_roll_v = to_money_number(d.closing_rollover) if period_exists else 0
         daily_rows.append(
             {
                 "date": d.target_date.isoformat(),
@@ -208,25 +225,23 @@ def get_dashboard(
                 "status_label": "Belum Diatur" if not period_exists else st_lbl,
                 "status_code": "future" if not period_exists else st_code,
                 "status_tone": "neutral" if not period_exists else d.status_tone,
-                "daily_base_budget": int(d.daily_base_budget) if period_exists else 0,
-                "daily_base_formatted": format_rupiah(int(d.daily_base_budget) if period_exists else 0),
-                "usable_opening_rollover": int(d.usable_opening_rollover) if period_exists else 0,
+                "daily_base_budget": base_v,
+                "daily_base_formatted": format_rupiah(base_v),
+                "usable_opening_rollover": open_roll_v,
                 "usable_opening_formatted": (
-                    format_signed_rupiah(int(d.usable_opening_rollover)) if period_exists else format_rupiah(0)
+                    format_signed_rupiah(open_roll_v) if period_exists else format_rupiah(0)
                 ),
-                "effective_available_today": int(d.effective_available_today) if period_exists else 0,
-                "effective_available_formatted": format_rupiah(
-                    int(d.effective_available_today) if period_exists else 0
-                ),
-                "actual_today": int(d.actual_today),
-                "actual_formatted": format_rupiah(int(d.actual_today)),
-                "actual_short": format_rupiah_short(int(d.actual_today)),
-                "reward_spending_today": int(d.reward_spending_today),
-                "reward_formatted": format_rupiah(int(d.reward_spending_today)),
-                "total_cash_outflow_today": int(d.total_cash_outflow_today),
-                "closing_rollover": int(d.closing_rollover) if period_exists else 0,
+                "effective_available_today": eff_v,
+                "effective_available_formatted": format_rupiah(eff_v),
+                "actual_today": act_v,
+                "actual_formatted": format_rupiah(act_v),
+                "actual_short": format_rupiah_short(act_v),
+                "reward_spending_today": rew_v,
+                "reward_formatted": format_rupiah(rew_v),
+                "total_cash_outflow_today": to_money_number(d.total_cash_outflow_today),
+                "closing_rollover": close_roll_v,
                 "closing_rollover_formatted": (
-                    format_signed_compact(int(d.closing_rollover)) if period_exists else format_rupiah(0)
+                    format_signed_compact(close_roll_v) if period_exists else format_rupiah(0)
                 ),
                 "guardrail_message": sanitize_copy(d.guardrail_message) if d.guardrail_message else None,
             }
@@ -234,6 +249,11 @@ def get_dashboard(
 
     weekly_rows = []
     for w in snapshot.weekly_summaries:
+        planned_v = to_money_number(w.planned_base_budget) if period_exists else 0
+        avail_v = to_money_number(w.total_available) if period_exists else 0
+        act_v = to_money_number(w.actual_expenses)
+        rew_v = to_money_number(w.reward_expenses)
+        var_v = to_money_number(w.variance) if period_exists else 0
         weekly_rows.append(
             {
                 "week_number": int(w.week_number),
@@ -244,17 +264,17 @@ def get_dashboard(
                 "days_in_week": int(w.days_in_week),
                 "completed_days_count": int(w.completed_days_count),
                 "adherent_days_count": int(w.adherent_days_count),
-                "planned_base_budget": int(w.planned_base_budget) if period_exists else 0,
-                "planned_base_formatted": format_rupiah(int(w.planned_base_budget) if period_exists else 0),
-                "total_available": int(w.total_available) if period_exists else 0,
-                "total_available_formatted": format_rupiah(int(w.total_available) if period_exists else 0),
-                "actual_expenses": int(w.actual_expenses),
-                "actual_expenses_formatted": format_rupiah(int(w.actual_expenses)),
-                "reward_expenses": int(w.reward_expenses),
-                "reward_expenses_formatted": format_rupiah(int(w.reward_expenses)),
-                "variance": int(w.variance) if period_exists else 0,
+                "planned_base_budget": planned_v,
+                "planned_base_formatted": format_rupiah(planned_v),
+                "total_available": avail_v,
+                "total_available_formatted": format_rupiah(avail_v),
+                "actual_expenses": act_v,
+                "actual_expenses_formatted": format_rupiah(act_v),
+                "reward_expenses": rew_v,
+                "reward_expenses_formatted": format_rupiah(rew_v),
+                "variance": var_v,
                 "variance_formatted": (
-                    format_signed_rupiah(int(w.variance)) if period_exists else format_rupiah(0)
+                    format_signed_rupiah(var_v) if period_exists else format_rupiah(0)
                 ),
                 "adherence_percentage": w.adherence_percentage if period_exists else None,
                 "adherence_formatted": (
@@ -269,8 +289,8 @@ def get_dashboard(
         {
             "category_id": item.category_id,
             "category_name": sanitize_copy(item.category_name),
-            "total_amount": int(item.total_amount),
-            "total_amount_formatted": format_rupiah(int(item.total_amount)),
+            "total_amount": to_money_number(item.total_amount),
+            "total_amount_formatted": format_rupiah(item.total_amount),
             "transaction_count": int(item.transaction_count),
             "percentage": round(float(item.percentage_of_expenses), 1),
             "percentage_formatted": format_percentage(item.percentage_of_expenses),
@@ -278,20 +298,21 @@ def get_dashboard(
         for item in snapshot.category_breakdown
     ]
 
+    proj_surplus_v = to_money_number(fc.projected_surplus_or_deficit) if period_exists else 0
     forecast_payload = {
         "period_status": fc.period_status,
         "total_days_in_month": int(fc.total_days_in_month),
         "elapsed_days": int(fc.elapsed_days),
         "remaining_days": int(fc.remaining_days),
-        "actual_to_date": int(fc.actual_to_date),
-        "actual_to_date_formatted": format_rupiah(int(fc.actual_to_date)),
-        "average_daily_spending": int(fc.average_daily_spending),
-        "average_daily_spending_formatted": format_rupiah(int(fc.average_daily_spending)),
-        "projected_end_of_month_spending": int(fc.projected_end_of_month_spending),
-        "projected_end_of_month_formatted": format_rupiah(int(fc.projected_end_of_month_spending)),
-        "projected_surplus_or_deficit": int(fc.projected_surplus_or_deficit) if period_exists else 0,
+        "actual_to_date": to_money_number(fc.actual_to_date),
+        "actual_to_date_formatted": format_rupiah(fc.actual_to_date),
+        "average_daily_spending": to_money_number(fc.average_daily_spending),
+        "average_daily_spending_formatted": format_rupiah(fc.average_daily_spending),
+        "projected_end_of_month_spending": to_money_number(fc.projected_end_of_month_spending),
+        "projected_end_of_month_formatted": format_rupiah(fc.projected_end_of_month_spending),
+        "projected_surplus_or_deficit": proj_surplus_v,
         "projected_surplus_or_deficit_formatted": (
-            format_signed_rupiah(int(fc.projected_surplus_or_deficit))
+            format_signed_rupiah(proj_surplus_v)
             if period_exists
             else format_rupiah(0)
         ),
@@ -331,6 +352,15 @@ def get_dashboard(
         and (rw.savings_allocation > 0 or rw.reward_allowance > 0)
     )
 
+    verified_sav = to_money_number(rw.verified_monthly_savings) if period_exists else 0
+    sav_alloc = to_money_number(rw.savings_allocation) if period_exists else 0
+    rew_allow = to_money_number(rw.reward_allowance) if period_exists else 0
+    nxt_buf = to_money_number(rw.next_month_buffer) if period_exists else 0
+    proj_sav = to_money_number(rw.projected_savings_allocation) if period_exists else 0
+    proj_rew = to_money_number(rw.projected_reward_allowance) if period_exists else 0
+    proj_buf = to_money_number(rw.projected_next_month_buffer) if period_exists else 0
+    max_rew = to_money_number(rw.maximum_reward)
+
     reward_payload = {
         "is_unlocked": bool(rw.is_unlocked) if period_exists else False,
         "status_label": sanitize_copy(rw.status_label) if period_exists else "Target Belum Diatur",
@@ -342,31 +372,23 @@ def get_dashboard(
         "can_close": can_close,
         "can_reopen": can_reopen,
         "can_disburse": can_disburse,
-        "verified_monthly_savings": int(rw.verified_monthly_savings) if period_exists else 0,
-        "verified_monthly_savings_formatted": format_rupiah(
-            int(rw.verified_monthly_savings) if period_exists else 0
-        ),
+        "verified_monthly_savings": verified_sav,
+        "verified_monthly_savings_formatted": format_rupiah(verified_sav),
         "savings_label": sanitize_copy(rw.savings_label),
-        "savings_allocation": int(rw.savings_allocation) if period_exists else 0,
-        "savings_allocation_formatted": format_rupiah(int(rw.savings_allocation) if period_exists else 0),
-        "reward_allowance": int(rw.reward_allowance) if period_exists else 0,
-        "reward_allowance_formatted": format_rupiah(int(rw.reward_allowance) if period_exists else 0),
-        "next_month_buffer": int(rw.next_month_buffer) if period_exists else 0,
-        "next_month_buffer_formatted": format_rupiah(int(rw.next_month_buffer) if period_exists else 0),
-        "projected_savings_allocation": int(rw.projected_savings_allocation) if period_exists else 0,
-        "projected_savings_formatted": format_rupiah(
-            int(rw.projected_savings_allocation) if period_exists else 0
-        ),
-        "projected_reward_allowance": int(rw.projected_reward_allowance) if period_exists else 0,
-        "projected_reward_formatted": format_rupiah(
-            int(rw.projected_reward_allowance) if period_exists else 0
-        ),
-        "projected_next_month_buffer": int(rw.projected_next_month_buffer) if period_exists else 0,
-        "projected_buffer_formatted": format_rupiah(
-            int(rw.projected_next_month_buffer) if period_exists else 0
-        ),
-        "maximum_reward": int(rw.maximum_reward),
-        "maximum_reward_formatted": format_rupiah(int(rw.maximum_reward)),
+        "savings_allocation": sav_alloc,
+        "savings_allocation_formatted": format_rupiah(sav_alloc),
+        "reward_allowance": rew_allow,
+        "reward_allowance_formatted": format_rupiah(rew_allow),
+        "next_month_buffer": nxt_buf,
+        "next_month_buffer_formatted": format_rupiah(nxt_buf),
+        "projected_savings_allocation": proj_sav,
+        "projected_savings_formatted": format_rupiah(proj_sav),
+        "projected_reward_allowance": proj_rew,
+        "projected_reward_formatted": format_rupiah(proj_rew),
+        "projected_next_month_buffer": proj_buf,
+        "projected_buffer_formatted": format_rupiah(proj_buf),
+        "maximum_reward": max_rew,
+        "maximum_reward_formatted": format_rupiah(max_rew),
         "savings_percentage": int(rw.savings_percentage),
         "reward_percentage": int(rw.reward_percentage),
         "next_month_buffer_percentage": int(rw.next_month_buffer_percentage),
@@ -395,18 +417,33 @@ def get_dashboard(
 
     saved_allocs = service.list_budget_allocations(y, m)
     spent_by_cat = {
-        item.category_id: int(item.total_amount)
+        item.category_id: to_money_number(item.total_amount)
         for item in snapshot.category_breakdown
         if item.category_id is not None
     }
     days_in_month = max(1, int(ms.total_days_in_month))
+    bp_monthly_d = to_money_decimal(bp.monthly_budget)
+    is_whole_bp = bp_monthly_d == bp_monthly_d.to_integral_value()
     category_allocations_payload = []
     for al in saved_allocs:
         if al.percentage <= 0 and al.allocated_amount <= 0:
             continue
-        alloc_amt = int(al.allocated_amount) if al.allocated_amount > 0 else (int(bp.monthly_budget) * int(al.percentage)) // 100
-        spent_amt = int(spent_by_cat.get(al.category_id, 0))
-        used_pct = round((spent_amt / alloc_amt) * 100.0, 1) if alloc_amt > 0 else 0.0
+        if to_money_decimal(al.allocated_amount) > Decimal("0.00"):
+            alloc_d = to_money_decimal(al.allocated_amount)
+        elif is_whole_bp:
+            alloc_d = Decimal((int(bp_monthly_d) * int(al.percentage)) // 100)
+        else:
+            alloc_d = (bp_monthly_d * Decimal(int(al.percentage))) / Decimal(100)
+        alloc_amt = to_money_number(alloc_d)
+        spent_amt = to_money_number(spent_by_cat.get(al.category_id, 0))
+        spent_d = to_money_decimal(spent_amt)
+        rem_amt = to_money_number(alloc_d - spent_d)
+        daily_amt = (
+            to_money_number(int(alloc_d) // days_in_month)
+            if (is_whole_bp and alloc_d == alloc_d.to_integral_value())
+            else to_money_number(alloc_d / Decimal(days_in_month))
+        )
+        used_pct = round(float((spent_d * Decimal(100)) / alloc_d), 1) if alloc_d > Decimal("0.00") else 0.0
         category_allocations_payload.append(
             {
                 "category_id": int(al.category_id),
@@ -414,14 +451,14 @@ def get_dashboard(
                 "percentage": int(al.percentage),
                 "allocated_amount": alloc_amt,
                 "allocated_formatted": format_rupiah(alloc_amt),
-                "daily_amount": alloc_amt // days_in_month,
-                "daily_formatted": format_rupiah(alloc_amt // days_in_month),
+                "daily_amount": daily_amt,
+                "daily_formatted": format_rupiah(daily_amt),
                 "spent_amount": spent_amt,
                 "spent_formatted": format_rupiah(spent_amt),
-                "remaining_amount": alloc_amt - spent_amt,
-                "remaining_formatted": format_signed_rupiah(alloc_amt - spent_amt),
+                "remaining_amount": rem_amt,
+                "remaining_formatted": format_signed_rupiah(rem_amt),
                 "used_pct": used_pct,
-                "is_over": spent_amt > alloc_amt,
+                "is_over": spent_d > alloc_d,
             }
         )
 
@@ -543,17 +580,19 @@ def disburse_period(
         as_of_date=ref_date,
     )
     trigger_sheets_sync_after_write(service, as_of_date=ref_date, reason="disburse_reward")
+    sav_amt = to_money_number(result.savings_amount)
+    rew_amt = to_money_number(result.reward_amount)
     return sanitize_payload(
         {
             "period": serialize_period(result.period, exists=True),
-            "savings_amount": int(result.savings_amount),
-            "savings_amount_formatted": format_rupiah(int(result.savings_amount)),
-            "reward_amount": int(result.reward_amount),
-            "reward_amount_formatted": format_rupiah(int(result.reward_amount)),
+            "savings_amount": sav_amt,
+            "savings_amount_formatted": format_rupiah(sav_amt),
+            "reward_amount": rew_amt,
+            "reward_amount_formatted": format_rupiah(rew_amt),
             "message": (
                 f"Alokasi {format_month_year(year, month)} berhasil dipindahkan "
-                f"(Tabungan {format_rupiah(int(result.savings_amount))}, "
-                f"Reward {format_rupiah(int(result.reward_amount))})."
+                f"(Tabungan {format_rupiah(sav_amt)}, "
+                f"Reward {format_rupiah(rew_amt)})."
             ),
         }
     )

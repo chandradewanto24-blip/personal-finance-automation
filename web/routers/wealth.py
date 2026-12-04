@@ -7,7 +7,7 @@ from datetime import date
 from fastapi import APIRouter, Depends, Query
 
 from services.budget_service import BudgetControlService
-from utils.formatting import format_month_year, format_rupiah, format_signed_rupiah
+from utils.formatting import format_month_year, format_rupiah, format_signed_rupiah, to_money_number
 from web.deps import (
     get_service,
     parse_iso_date,
@@ -17,6 +17,7 @@ from web.deps import (
     sanitize_payload,
     serialize_account,
     serialize_financial_checkup,
+    serialize_financial_goal,
     serialize_net_worth_snapshot,
     serialize_reimbursement,
     serialize_wealth_asset,
@@ -25,6 +26,7 @@ from web.deps import (
 )
 from web.schemas import (
     CheckupAssumptionsSaveRequest,
+    FinancialGoalSaveRequest,
     NetWorthSnapshotCaptureRequest,
     NetWorthSnapshotSaveRequest,
     WealthAssetSaveRequest,
@@ -45,33 +47,33 @@ def get_wealth_overview(
     overview = service.get_wealth_overview(y, m, as_of_date=ref_date)
 
     nw = overview["net_worth"]
-    total_assets = max(1, int(nw["total_assets"]))
-    wallet_cash = int(nw["wallet_cash_balance"])
-    receivable_talangan = int(nw["active_receivables"])
-    payable_talangan = int(nw["active_payables"])
-    monthly_debt_inst = int(nw["monthly_installments_total"])
+    asset_comp = overview["asset_composition"]
+    wallet_cash = to_money_number(nw["wallet_cash_balance"])
+    receivable_talangan = to_money_number(nw["active_receivables"])
+    payable_talangan = to_money_number(nw["active_payables"])
+    monthly_debt_inst = to_money_number(nw["monthly_installments_total"])
     nw_payload = {
         **nw,
         "wallet_cash": wallet_cash,
         "wallet_cash_formatted": format_rupiah(wallet_cash),
         "receivable_talangan": receivable_talangan,
         "receivable_talangan_formatted": format_rupiah(receivable_talangan),
-        "cash_assets_formatted": format_rupiah(int(nw["cash_assets"])),
-        "investment_assets_formatted": format_rupiah(int(nw["investment_assets"])),
-        "fixed_assets_formatted": format_rupiah(int(nw["fixed_assets"])),
-        "total_assets_formatted": format_rupiah(int(nw["total_assets"])),
+        "cash_assets_formatted": format_rupiah(nw["cash_assets"]),
+        "investment_assets_formatted": format_rupiah(nw["investment_assets"]),
+        "fixed_assets_formatted": format_rupiah(nw["fixed_assets"]),
+        "total_assets_formatted": format_rupiah(nw["total_assets"]),
         "payable_talangan": payable_talangan,
         "payable_talangan_formatted": format_rupiah(payable_talangan),
-        "manual_short_term_liabilities_formatted": format_rupiah(int(nw["manual_short_term_liabilities"])),
-        "short_term_liabilities_formatted": format_rupiah(int(nw["short_term_liabilities"])),
-        "long_term_liabilities_formatted": format_rupiah(int(nw["long_term_liabilities"])),
-        "total_liabilities_formatted": format_rupiah(int(nw["total_liabilities"])),
+        "manual_short_term_liabilities_formatted": format_rupiah(nw["manual_short_term_liabilities"]),
+        "short_term_liabilities_formatted": format_rupiah(nw["short_term_liabilities"]),
+        "long_term_liabilities_formatted": format_rupiah(nw["long_term_liabilities"]),
+        "total_liabilities_formatted": format_rupiah(nw["total_liabilities"]),
         "monthly_debt_installment": monthly_debt_inst,
         "monthly_debt_installment_formatted": format_rupiah(monthly_debt_inst),
-        "net_worth_formatted": format_rupiah(int(nw["net_worth"])),
-        "cash_share_pct": round((max(0, int(nw["cash_assets"])) / total_assets) * 100.0, 1) if nw["total_assets"] > 0 else 0.0,
-        "investment_share_pct": round((int(nw["investment_assets"]) / total_assets) * 100.0, 1) if nw["total_assets"] > 0 else 0.0,
-        "fixed_share_pct": round((int(nw["fixed_assets"]) / total_assets) * 100.0, 1) if nw["total_assets"] > 0 else 0.0,
+        "net_worth_formatted": format_rupiah(nw["net_worth"]),
+        "cash_share_pct": asset_comp["cash_pct"],
+        "investment_share_pct": asset_comp["investment_pct"],
+        "fixed_share_pct": asset_comp["fixed_pct"],
     }
 
     snapshots_series = []
@@ -82,16 +84,16 @@ def get_wealth_overview(
             {
                 **row,
                 "label": format_month_year(int(row["year"]), int(row["month"])),
-                "cash_assets_formatted": format_rupiah(int(row["cash_assets"])),
-                "investment_assets_formatted": format_rupiah(int(row["investment_assets"])),
-                "fixed_assets_formatted": format_rupiah(int(row["fixed_assets"])),
-                "total_assets_formatted": format_rupiah(int(row["total_assets"])),
-                "short_term_liabilities_formatted": format_rupiah(int(row["short_term_liabilities"])),
-                "long_term_liabilities_formatted": format_rupiah(int(row["long_term_liabilities"])),
-                "total_liabilities_formatted": format_rupiah(int(row["total_liabilities"])),
-                "net_worth_formatted": format_rupiah(int(row["net_worth"])),
+                "cash_assets_formatted": format_rupiah(row["cash_assets"]),
+                "investment_assets_formatted": format_rupiah(row["investment_assets"]),
+                "fixed_assets_formatted": format_rupiah(row["fixed_assets"]),
+                "total_assets_formatted": format_rupiah(row["total_assets"]),
+                "short_term_liabilities_formatted": format_rupiah(row["short_term_liabilities"]),
+                "long_term_liabilities_formatted": format_rupiah(row["long_term_liabilities"]),
+                "total_liabilities_formatted": format_rupiah(row["total_liabilities"]),
+                "net_worth_formatted": format_rupiah(row["net_worth"]),
                 "mom_delta": delta_amt,
-                "mom_delta_formatted": format_signed_rupiah(int(delta_amt)) if delta_amt is not None else "-",
+                "mom_delta_formatted": format_signed_rupiah(delta_amt) if delta_amt is not None else "-",
                 "mom_growth_pct": growth_pct,
                 "mom_growth_formatted": (
                     f"{'+' if float(growth_pct) >= 0 else ''}{float(growth_pct):.1f}%"
@@ -113,6 +115,9 @@ def get_wealth_overview(
             "month_label": format_month_year(y, m),
             "reference_date": ref_date.isoformat(),
             "net_worth": nw_payload,
+            "asset_composition": asset_comp,
+            "cash_flow": overview["cash_flow"],
+            "goals": overview["goals"],
             "cash_accounts": [serialize_account(a) for a in cash_accounts],
             "open_receivables": [serialize_reimbursement(r) for r in overview["open_receivables"]],
             "open_payables": [serialize_reimbursement(r) for r in overview["open_payables"]],
@@ -143,6 +148,7 @@ def get_wealth_overview(
             },
             "checkup": serialize_financial_checkup(overview["checkup"], assumptions=assumptions),
             "assumptions": assumptions,
+            "auto_values": overview["auto_values"],
         }
     )
 
@@ -386,3 +392,83 @@ def save_checkup_assumptions(
             "message": "Asumsi Financial Checkup berhasil diperbarui.",
         }
     )
+
+
+@router.post("/goals")
+def create_financial_goal(
+    body: FinancialGoalSaveRequest,
+    service: BudgetControlService = Depends(get_service),
+) -> dict:
+    target_val = parse_rupiah_input(body.target_amount, "Target nominal", allow_zero=False)
+    current_val = parse_rupiah_input(body.current_amount, "Nominal terkumpul", allow_zero=True)
+    monthly_val = parse_rupiah_input(
+        body.monthly_contribution, "Target setoran bulanan", allow_zero=True
+    )
+    target_dt = (
+        parse_iso_date(body.target_date, field_name="Tanggal target")
+        if body.target_date and str(body.target_date).strip()
+        else None
+    )
+    created = service.create_financial_goal(
+        name=body.name,
+        category=body.category,
+        target_amount=target_val,
+        current_amount=current_val,
+        monthly_contribution=monthly_val,
+        target_date=target_dt,
+        notes=body.notes,
+    )
+    trigger_sheets_sync_after_write(service, reason="save_financial_goal")
+    return sanitize_payload(
+        {
+            "goal": serialize_financial_goal(created),
+            "message": f"Target finansial '{created.name}' ({format_rupiah(created.target_amount)}) berhasil ditambahkan.",
+        }
+    )
+
+
+@router.put("/goals/{goal_id}")
+def update_financial_goal(
+    goal_id: int,
+    body: FinancialGoalSaveRequest,
+    service: BudgetControlService = Depends(get_service),
+) -> dict:
+    target_val = parse_rupiah_input(body.target_amount, "Target nominal", allow_zero=False)
+    current_val = parse_rupiah_input(body.current_amount, "Nominal terkumpul", allow_zero=True)
+    monthly_val = parse_rupiah_input(
+        body.monthly_contribution, "Target setoran bulanan", allow_zero=True
+    )
+    target_dt = (
+        parse_iso_date(body.target_date, field_name="Tanggal target")
+        if body.target_date and str(body.target_date).strip()
+        else None
+    )
+    updated = service.update_financial_goal(
+        goal_id,
+        name=body.name,
+        category=body.category,
+        target_amount=target_val,
+        current_amount=current_val,
+        monthly_contribution=monthly_val,
+        target_date=target_dt,
+        notes=body.notes,
+    )
+    trigger_sheets_sync_after_write(service, reason="save_financial_goal")
+    return sanitize_payload(
+        {
+            "goal": serialize_financial_goal(updated),
+            "message": f"Target finansial '{updated.name}' berhasil diperbarui.",
+        }
+    )
+
+
+@router.delete("/goals/{goal_id}")
+def delete_financial_goal(
+    goal_id: int,
+    service: BudgetControlService = Depends(get_service),
+) -> dict:
+    deleted = service.delete_financial_goal(goal_id)
+    if not deleted:
+        raise LookupError("Target finansial tidak ditemukan.")
+    trigger_sheets_sync_after_write(service, reason="delete_financial_goal")
+    return sanitize_payload({"deleted": True, "message": "Target finansial berhasil dihapus."})

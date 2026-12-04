@@ -18,7 +18,9 @@ from models.domain import (
     BudgetFundingSource,
     BudgetPeriod,
     Category,
+    FinancialGoal,
     IncomeEntry,
+    MoneyAmount,
     NetWorthSnapshot,
     ReimbursementEntry,
     Transaction,
@@ -181,7 +183,7 @@ class AccountRepository(ABC):
         *,
         name: str,
         account_type: str,
-        initial_balance: int,
+        initial_balance: MoneyAmount,
         is_active: bool,
     ) -> Account:
         """Memperbarui nama, tipe, saldo awal, dan status aktif akun lalu menghitung ulang saldo."""
@@ -411,4 +413,24 @@ class WealthRepository(ABC):
     @abstractmethod
     def delete_snapshot(self, year: int, month: int) -> bool:
         """Menghapus snapshot net worth untuk bulan dan tahun tertentu."""
+
+    @abstractmethod
+    def list_goals(self) -> list[FinancialGoal]:
+        """Mengambil seluruh daftar Target Finansial."""
+
+    @abstractmethod
+    def get_goal(self, goal_id: int) -> FinancialGoal | None:
+        """Mengambil satu Target Finansial berdasarkan ID."""
+
+    @abstractmethod
+    def create_goal(self, goal: FinancialGoal) -> FinancialGoal:
+        """Menambahkan Target Finansial baru."""
+
+    @abstractmethod
+    def update_goal(self, goal: FinancialGoal) -> FinancialGoal:
+        """Memperbarui Target Finansial yang ada."""
+
+    @abstractmethod
+    def delete_goal(self, goal_id: int) -> bool:
+        """Menghapus Target Finansial berdasarkan ID."""
 

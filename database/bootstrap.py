@@ -162,6 +162,7 @@ def reset_to_clean_zero(db_path: str | Path | None = None) -> dict[str, int | st
     initialize_database(resolved, seed_defaults=True)
     cm = SQLiteConnectionManager(resolved)
     with cm.connection() as conn:
+        conn.execute("DELETE FROM financial_goals;")
         conn.execute("DELETE FROM net_worth_snapshots;")
         conn.execute("DELETE FROM wealth_liabilities;")
         conn.execute("DELETE FROM wealth_assets;")

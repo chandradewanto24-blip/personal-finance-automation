@@ -508,6 +508,7 @@ def load_dummy_data(
                 raise PermissionError(
                     f"Penghapusan data ditolak: '{resolved_path}' bukan file database dummy/test yang aman."
                 )
+            conn.execute("DELETE FROM financial_goals;")
             conn.execute("DELETE FROM net_worth_snapshots;")
             conn.execute("DELETE FROM wealth_liabilities;")
             conn.execute("DELETE FROM wealth_assets;")
@@ -1002,6 +1003,44 @@ def load_dummy_data(
                 notes=note,
             )
         )
+
+    # 7. Tambahkan 3 contoh Target Finansial (Financial Goals)
+    from models.domain import FinancialGoal
+
+    dummy_goals = [
+        FinancialGoal(
+            id=None,
+            name="Dana Darurat 6x Pengeluaran (contoh)",
+            category="Dana Darurat",
+            target_amount=24_000_000,
+            current_amount=16_500_000,
+            monthly_contribution=1_500_000,
+            target_date=None,
+            notes="Target aman 6 bulan biaya hidup rutin",
+        ),
+        FinancialGoal(
+            id=None,
+            name="Target Net Worth Rp100 Juta (contoh)",
+            category="Target Net Worth",
+            target_amount=100_000_000,
+            current_amount=max(0, curr_nw),
+            monthly_contribution=0,
+            target_date=None,
+            notes="Estimasi otomatis memakai rata-rata tabungan bulanan",
+        ),
+        FinancialGoal(
+            id=None,
+            name="Dana Liburan Jepang (contoh)",
+            category="Liburan & Lifestyle",
+            target_amount=25_000_000,
+            current_amount=7_500_000,
+            monthly_contribution=1_250_000,
+            target_date=date(ref.year + 1, ref.month, 1),
+            notes="Tiket pesawat, hotel, dan uang saku",
+        ),
+    ]
+    for goal in dummy_goals:
+        wealth_repo.create_goal(goal)
 
     total_txs_created = len(all_txs) + 1  # termasuk 1 fee transaction transfer
 

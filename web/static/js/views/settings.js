@@ -1,9 +1,16 @@
-/* Menu 5: Pengaturan (Target Budget, Kategori, Bawaan, Reset ke 0, Data Contoh, Ekspor Excel 6 Sheet) */
+/* Menu 5: Pengaturan Bersih (Budget & Periode, Kategori, Tampilan, Keamanan PIN, serta Accordion Pengaturan Lanjutan & Data) */
 
 import { api } from "../api.js";
 import { renderBudgetPlanner } from "../components/budgetPlanner.js";
 import { openBudgetPeriodEditor, openCategoryEditor } from "../components/editors.js";
-import { confirmDialog, escapeHtml, showToast } from "../utils.js";
+import {
+  confirmDialog,
+  escapeHtml,
+  formatNominalInputValue,
+  getCurrentTheme,
+  parseNominal,
+  showToast,
+} from "../utils.js";
 
 const MONTHS_ID = [
   "Januari", "Februari", "Maret", "April", "Mei", "Juni",
@@ -19,9 +26,12 @@ export async function renderSettingsView(container, app) {
   });
 
   const ap = data.active_period;
+  const periodExists = Boolean(data.period_exists);
   const def = data.defaults;
   const storage = data.storage;
   const pinEnabled = Boolean(data.pin_enabled);
+  const scanner = data.receipt_scanner || { configured: false, model: "gemini-2.5-flash" };
+  const currentTheme = getCurrentTheme();
   const sync = data.sync_status || {
     configured: false,
     connected: false,
@@ -52,143 +62,27 @@ export async function renderSettingsView(container, app) {
   container.innerHTML = `
     <div class="page-header">
       <div>
-        <h1>Pengaturan & Data</h1>
-        <p class="page-header-sub">Atur Visual Budget Planner, keamanan PIN, kategori, sinkronisasi Google Sheets 8 tab, ekspor Excel, dan data trial.</p>
+        <h1>Pengaturan</h1>
+        <p class="page-header-sub">Atur target budget bulanan, kategori transaksi, tema tampilan, dan keamanan aplikasi.</p>
       </div>
-      <span class="badge ${syncBadgeClass}" id="settings-storage-badge">${escapeHtml(sync.badge_label)}</span>
     </div>
 
-    <!-- 0. Visual Budget Planner Langsung dari Pengaturan -->
-    <section id="settings-planner-slot"></section>
-
-    <!-- 1. Ekspor Excel + Data Trial & Penyimpanan (Google Sheets / SQLite Lokal) -->
-    <section class="section-block grid-2">
+    <!-- 1. Budget & Periode -->
+    <section class="grid-2">
       <div class="card">
         <div class="card-title-row">
           <div>
-            <h2>Ekspor Laporan Excel (.xlsx)</h2>
+            <h2>Budget & Periode (${escapeHtml(ap.label)})</h2>
             <p class="text-muted" style="font-size:0.8rem;margin-top:2px;">
-              Berisi 6 sheet rapi dengan format Rupiah: Ringkasan Bulan, Rincian Harian, Pengeluaran, Pemasukan, Transfer, dan Saldo Dompet.
+              ${
+                periodExists
+                  ? "Target bulan ini sudah aktif. Kamu bisa sesuaikan kapan saja selama periode terbuka."
+                  : "Belum diatur. Isi target bulanan dan harian di bawah untuk mengaktifkan jatah harian."
+              }
             </p>
           </div>
-        </div>
-        <div class="form-grid" style="align-items:end;margin-top:12px;">
-          <div class="field">
-            <label for="excel-scope-select">Ruang Lingkup Data</label>
-            <select id="excel-scope-select" class="select">
-              <option value="active">Bulan Aktif (${escapeHtml(ap.label)})</option>
-              <option value="all">Semua Bulan Tersimpan</option>
-            </select>
-          </div>
-          <div class="field">
-            <button type="button" class="btn btn-navy btn-block" id="btn-export-excel">
-              Unduh Excel (.xlsx)
-            </button>
-          </div>
-        </div>
-
-        <div style="margin-top:16px;padding-top:14px;border-top:1px solid var(--border-subtle);">
-          <div class="card-title-row" style="margin-bottom:6px;">
-            <h3>Keamanan Kunci PIN Opsional</h3>
-            <span class="badge ${pinEnabled ? "badge-green" : "badge-neutral"}">${pinEnabled ? "PIN Aktif" : "Nonaktif"}</span>
-          </div>
-          <p class="text-muted" style="font-size:0.78rem;line-height:1.45;">
-            ${
-              pinEnabled
-                ? "Kunci PIN sedang aktif lewat variabel lingkungan APP_PIN. Kamu bisa mengunci layar kapan saja dengan tombol di bawah."
-                : "Untuk mengaktifkan layar kunci PIN otomatis, cukup tambahkan variabel lingkungan APP_PIN (misal 4 sampai 6 digit) di Render atau file env lokal."
-            }
-          </p>
-          ${
-            pinEnabled
-              ? `<div style="margin-top:10px;">
-                  <button type="button" class="btn btn-subtle btn-sm" id="btn-settings-lock-now">🔒 Kunci Aplikasi Sekarang</button>
-                </div>`
-              : ""
-          }
-        </div>
-      </div>
-
-      <div class="card" id="card-storage-sync">
-        <div class="card-title-row">
-          <div>
-            <h2>Data Trial & Penyimpanan</h2>
-            <p class="text-muted" style="font-size:0.8rem;margin-top:2px;">${escapeHtml(storage.mode_label)} (${escapeHtml(storage.db_location)})</p>
-          </div>
-          <span class="badge ${syncBadgeClass}" id="sync-connection-pill">${escapeHtml(sync.badge_label)}</span>
-        </div>
-
-        <div class="callout ${sync.configured && sync.last_sync_status === "error" ? "callout-warn" : sync.configured ? "callout-ok" : ""}" style="margin-bottom:10px;">
-          ${escapeHtml(sync.description)}
-        </div>
-
-        <div class="sync-meta-row">
-          <span id="sync-last-info">
-            ${
-              sync.last_sync_at
-                ? `Sinkron terakhir: <strong>${escapeHtml(sync.last_sync_at)}</strong> (${escapeHtml(sync.last_sync_message || "")})`
-                : sync.configured
-                  ? "Siap sinkron 2 arah (8 tab otomatis termasuk Alokasi_Budget, Talangan_Split, dan Kekayaan_NetWorth)."
-                  : "Mode fallback aktif: aplikasi berjalan lancar di SQLite lokal tanpa butuh Google Sheets."
-            }
-          </span>
-          ${
-            sync.sheet_url
-              ? `<a href="${escapeHtml(sync.sheet_url)}" target="_blank" rel="noopener noreferrer" style="font-weight:700;">Buka Google Sheets →</a>`
-              : ""
-          }
-        </div>
-
-        <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          <button type="button" class="btn btn-primary btn-sm" id="btn-sync-sheets-now" ${sync.configured ? "" : "title='Pasang GOOGLE_SHEET_ID dan GOOGLE_SERVICE_ACCOUNT_JSON dulu'"}>
-            Sinkronkan Sekarang
-          </button>
-          <button type="button" class="btn btn-danger-soft btn-sm" id="btn-settings-reset-zero" ${storage.can_reset_sandbox ? "" : "disabled"}>
-            Reset ke 0 (Mode Bersih)
-          </button>
-          <button type="button" class="btn btn-subtle btn-sm" id="btn-settings-load-demo" ${storage.can_reset_sandbox ? "" : "disabled"}>
-            Isi Data Contoh (4 Bulan)
-          </button>
-        </div>
-      </div>
-    </section>
-
-    <!-- 1B. Panduan & Google Apps Script (Sinkron Otomatis dari Google Sheets ke Web) -->
-    <section class="section-block card" id="card-apps-script">
-      <div class="card-title-row">
-        <div>
-          <h2>Sinkron Otomatis dari Google Sheets ke Web (Apps Script)</h2>
-          <p class="text-muted" style="font-size:0.8rem;margin-top:2px;">
-            Pasang script ini di Google Sheets supaya setiap edit manual di tab <b>Transaksi</b>, <b>Dompet_Akun</b>, <b>Pengaturan</b>, <b>Alokasi_Budget</b>, <b>Talangan_Split</b>, atau <b>Kekayaan_NetWorth</b> langsung ikut ter-update real-time.
-          </p>
-        </div>
-        <button type="button" class="btn btn-subtle btn-sm" id="btn-copy-apps-script">
-          Salin Script
-        </button>
-      </div>
-
-      <ol class="sync-steps">
-        <li>Siapkan Google Spreadsheet kosong, lalu bagikan akses <b>Editor</b> ke alamat <code>client_email</code> Service Account kamu.</li>
-        <li>Pasang environment variable <code>GOOGLE_SHEET_ID</code> (ID atau URL Sheets), <code>GOOGLE_SERVICE_ACCOUNT_JSON</code>, dan <code>SYNC_SECRET</code> di Render atau lokal.</li>
-        <li>Di Google Sheets, buka <b>Extensions -&gt; Apps Script</b>, tempel kode di bawah, lalu ganti <code>SYNC_SECRET</code> agar sama dengan server.</li>
-        <li>Buka menu <b>Triggers</b> (ikon jam) -&gt; <b>Add Trigger</b> -&gt; pilih fungsi <code>onEditSync</code>, sumber <b>From spreadsheet</b>, jenis <b>On edit</b>, lalu klik <b>Save</b>.</li>
-      </ol>
-
-      <pre class="code-snippet-box"><code id="apps-script-code">${escapeHtml(sync.apps_script_code)}</code></pre>
-    </section>
-
-    <!-- 2. Target Budget Bulanan & Daftar Periode -->
-    <section class="section-block grid-2">
-      <div class="card">
-        <div class="card-title-row">
-          <div>
-            <h2>Form Cepat Target ${escapeHtml(ap.label)}</h2>
-            <p class="text-muted" style="font-size:0.78rem;margin-top:2px;">
-              ${data.period_exists ? "Sudah tersimpan. Kamu bisa ubah nilainya kapan saja selama bulan masih terbuka." : "Belum diatur. Simpan target di bawah untuk mengaktifkan jatah harian."}
-            </p>
-          </div>
-          <span class="badge ${ap.period_closed ? "badge-neutral" : data.period_exists ? "badge-green" : "badge-yellow"}">
-            ${ap.period_closed ? "Tertutup" : data.period_exists ? "Aktif" : "Belum Diatur"}
+          <span class="badge ${ap.period_closed ? "badge-neutral" : periodExists ? "badge-green" : "badge-yellow"}">
+            ${ap.period_closed ? "Tertutup" : periodExists ? "Aktif" : "Belum Diatur"}
           </span>
         </div>
 
@@ -206,42 +100,54 @@ export async function renderSettingsView(container, app) {
             </div>
             <div class="field">
               <label for="sp-monthly">Target Bulanan (Rp)</label>
-              <input id="sp-monthly" name="monthly_budget" type="text" class="input num" value="${ap.monthly_budget}" inputmode="numeric" required />
+              <input id="sp-monthly" name="monthly_budget" type="text" class="input num" value="${periodExists ? formatNominalInputValue(ap.monthly_budget, { keepZero: false }) : ""}" placeholder="Contoh: 3.000.000" inputmode="decimal" data-nominal required />
             </div>
             <div class="field">
-              <label for="sp-daily">Budget Dasar Harian (Rp)</label>
-              <input id="sp-daily" name="default_daily_budget" type="text" class="input num" value="${ap.default_daily_budget}" inputmode="numeric" required />
-            </div>
-            <div class="field">
-              <label for="sp-sav">Porsi Tabungan (%)</label>
-              <input id="sp-sav" name="savings_percentage" type="number" class="input num" value="${ap.savings_percentage}" min="0" max="100" required />
-            </div>
-            <div class="field">
-              <label for="sp-rew">Porsi Reward (%)</label>
-              <input id="sp-rew" name="reward_percentage" type="number" class="input num" value="${ap.reward_percentage}" min="0" max="100" required />
-            </div>
-            <div class="field">
-              <label for="sp-buf">Cadangan Bulan Depan (%)</label>
-              <input id="sp-buf" name="next_month_buffer_percentage" type="number" class="input num" value="${ap.next_month_buffer_percentage}" min="0" max="100" required />
-            </div>
-            <div class="field">
-              <label for="sp-maxrew">Maksimal Reward (Rp)</label>
-              <input id="sp-maxrew" name="maximum_reward" type="text" class="input num" value="${ap.maximum_reward}" inputmode="numeric" required />
-            </div>
-            <div class="field">
-              <label for="sp-roll-pct">Pelepasan Rollover (%)</label>
-              <input id="sp-roll-pct" name="rollover_release_percentage" type="number" class="input num" value="${ap.rollover_release_percentage}" min="0" max="100" required />
-            </div>
-            <div class="field">
-              <label for="sp-roll-cap">Batas Tambahan Harian (0=bebas)</label>
-              <input id="sp-roll-cap" name="max_daily_rollover_cap" type="text" class="input num" value="${ap.max_daily_rollover_cap}" inputmode="numeric" />
-            </div>
-            <div class="field field-full">
-              <label for="sp-prot">Dana Tabungan Dikunci (Rp)</label>
-              <input id="sp-prot" name="protected_savings_buffer" type="text" class="input num" value="${ap.protected_savings_buffer}" inputmode="numeric" />
+              <label for="sp-daily">Budget Harian (Rp)</label>
+              <input id="sp-daily" name="default_daily_budget" type="text" class="input num" value="${periodExists ? formatNominalInputValue(ap.default_daily_budget, { keepZero: false }) : ""}" placeholder="Contoh: 100.000" inputmode="decimal" data-nominal required />
             </div>
           </div>
-          <div class="form-actions">
+
+          <details style="margin-top:12px;">
+            <summary style="cursor:pointer;font-weight:700;font-size:0.82rem;color:var(--text-secondary);">
+              Aturan Rollover & Pembagian Sisa (Opsional)
+            </summary>
+            <div class="form-grid" style="margin-top:10px;">
+              <div class="field">
+                <label for="sp-sav">Porsi Tabungan (%)</label>
+                <input id="sp-sav" name="savings_percentage" type="number" class="input num" value="${ap.savings_percentage}" min="0" max="100" required />
+              </div>
+              <div class="field">
+                <label for="sp-rew">Porsi Reward (%)</label>
+                <input id="sp-rew" name="reward_percentage" type="number" class="input num" value="${ap.reward_percentage}" min="0" max="100" required />
+              </div>
+              <div class="field">
+                <label for="sp-buf">Cadangan Bulan Depan (%)</label>
+                <input id="sp-buf" name="next_month_buffer_percentage" type="number" class="input num" value="${ap.next_month_buffer_percentage}" min="0" max="100" required />
+              </div>
+              <div class="field">
+                <label for="sp-maxrew">Maksimal Reward (Rp)</label>
+                <input id="sp-maxrew" name="maximum_reward" type="text" class="input num" value="${periodExists ? formatNominalInputValue(ap.maximum_reward) : ""}" placeholder="Contoh: 100.000" inputmode="decimal" data-nominal />
+              </div>
+              <div class="field">
+                <label for="sp-roll-pct">Pelepasan Rollover (%)</label>
+                <input id="sp-roll-pct" name="rollover_release_percentage" type="number" class="input num" value="${ap.rollover_release_percentage}" min="0" max="100" required />
+              </div>
+              <div class="field">
+                <label for="sp-roll-cap">Batas Tambahan Harian (kosong=bebas)</label>
+                <input id="sp-roll-cap" name="max_daily_rollover_cap" type="text" class="input num" value="${periodExists && ap.max_daily_rollover_cap ? formatNominalInputValue(ap.max_daily_rollover_cap, { keepZero: false }) : ""}" placeholder="Contoh: 150.000" inputmode="decimal" data-nominal />
+              </div>
+              <div class="field field-full">
+                <label for="sp-prot">Dana Tabungan Dikunci (Rp)</label>
+                <input id="sp-prot" name="protected_savings_buffer" type="text" class="input num" value="${periodExists && ap.protected_savings_buffer ? formatNominalInputValue(ap.protected_savings_buffer, { keepZero: false }) : ""}" placeholder="Contoh: 500.000 (opsional)" inputmode="decimal" data-nominal />
+              </div>
+            </div>
+          </details>
+
+          <div class="form-actions" style="justify-content:space-between;flex-wrap:wrap;">
+            <button type="button" class="btn btn-subtle btn-sm" id="btn-toggle-visual-planner">
+              Buka Budget Planner Visual
+            </button>
             <button type="submit" class="btn btn-primary btn-sm" ${ap.period_closed ? "disabled" : ""}>Simpan Target Budget</button>
           </div>
         </form>
@@ -249,7 +155,10 @@ export async function renderSettingsView(container, app) {
 
       <div class="card">
         <div class="card-title-row">
-          <h2>Periode Tersimpan (${data.periods.length})</h2>
+          <div>
+            <h2>Periode Tersimpan (${data.periods.length})</h2>
+            <p class="text-muted" style="font-size:0.8rem;margin-top:2px;">Kelola target budget bulan yang sudah pernah kamu simpan.</p>
+          </div>
         </div>
         ${
           data.periods.length
@@ -264,7 +173,7 @@ export async function renderSettingsView(container, app) {
                         <span class="badge ${p.period_closed ? "badge-neutral" : "badge-green"}">${p.period_closed ? "Tertutup" : "Terbuka"}</span>
                       </div>
                       <div class="list-row-sub">
-                        Bulanan ${escapeHtml(p.monthly_budget_formatted)} | Harian ${escapeHtml(p.default_daily_budget_formatted)} | Rollover ${p.rollover_release_percentage}%
+                        Bulanan ${escapeHtml(p.monthly_budget_formatted)} | Harian ${escapeHtml(p.default_daily_budget_formatted)}
                       </div>
                     </div>
                     <div class="row-actions">
@@ -277,18 +186,21 @@ export async function renderSettingsView(container, app) {
                   .join("")}
               </div>`
             : `<div class="empty-state" style="padding:20px;">
-                <p style="margin:0;">Belum ada target budget bulanan tersimpan. Isi form di samping untuk menyimpan target bulan pertamamu.</p>
+                <p style="margin:0;">Belum ada target budget bulanan tersimpan. Isi form di samping untuk mulai mengatur budget pertamamu.</p>
               </div>`
         }
       </div>
     </section>
 
-    <!-- 3. Kategori Pengeluaran -->
+    <!-- Slot Budget Planner Visual (dibuka saat pengguna menekan tombol) -->
+    <section id="settings-planner-slot" class="section-block" hidden></section>
+
+    <!-- 2. Kategori Transaksi -->
     <section class="section-block card">
       <div class="card-title-row">
         <div>
-          <h2>Kategori Pengeluaran (${data.categories.length})</h2>
-          <p class="text-muted" style="font-size:0.78rem;margin-top:2px;">Tambah, ubah nama, nonaktifkan, atau hapus kategori yang belum dipakai transaksi.</p>
+          <h2>Kategori Transaksi (${data.categories.length})</h2>
+          <p class="text-muted" style="font-size:0.8rem;margin-top:2px;">Tambah, ubah nama, nonaktifkan, atau hapus kategori yang belum dipakai.</p>
         </div>
       </div>
 
@@ -320,35 +232,232 @@ export async function renderSettingsView(container, app) {
       </div>
     </section>
 
-    <!-- 4. Pengaturan Bawaan Bulan Baru -->
-    <section class="section-block card">
-      <details>
-        <summary style="cursor:pointer;font-weight:700;font-size:0.96rem;">
-          Pengaturan Bawaan untuk Bulan Baru & Parameter Sistem
+    <!-- 3. Tampilan & Keamanan PIN (Ringkas untuk pemakaian harian) -->
+    <section class="section-block grid-2">
+      <div class="card">
+        <div class="card-title-row">
+          <div>
+            <h2>Tampilan</h2>
+            <p class="text-muted" style="font-size:0.8rem;margin-top:2px;">Pilih tema warna yang paling nyaman di matamu.</p>
+          </div>
+        </div>
+        <div class="theme-choice-grid" role="group" aria-label="Pilih tema tampilan">
+          <button type="button" class="theme-choice-card ${currentTheme === "light" ? "is-active" : ""}" data-theme-choice="light" id="btn-theme-choice-light">
+            <span class="theme-choice-icon" aria-hidden="true">☀️</span>
+            <span class="theme-choice-title">Mode Terang</span>
+            <span class="theme-choice-desc">Bersih & cerah untuk siang hari</span>
+          </button>
+          <button type="button" class="theme-choice-card ${currentTheme === "dark" ? "is-active" : ""}" data-theme-choice="dark" id="btn-theme-choice-dark">
+            <span class="theme-choice-icon" aria-hidden="true">🌙</span>
+            <span class="theme-choice-title">Mode Gelap</span>
+            <span class="theme-choice-desc">Nyaman & hemat mata di malam hari</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-title-row">
+          <div>
+            <h2>Keamanan PIN</h2>
+            <p class="text-muted" style="font-size:0.8rem;margin-top:2px;">Lindungi catatan keuangan dengan kunci PIN opsional.</p>
+          </div>
+          <span class="badge ${pinEnabled ? "badge-green" : "badge-neutral"}">${pinEnabled ? "Aktif" : "Nonaktif"}</span>
+        </div>
+        <p class="text-secondary" style="font-size:0.84rem;line-height:1.5;margin-top:4px;">
+          ${
+            pinEnabled
+              ? "Kunci PIN aktif melalui konfigurasi server (APP_PIN). Tekan tombol di bawah untuk mengunci aplikasi kapan saja."
+              : "Kunci PIN belum diaktifkan. Tambahkan variabel lingkungan APP_PIN (4 sampai 6 digit) di pengaturan server bila ingin mengunci akses layar."
+          }
+        </p>
+        ${
+          pinEnabled
+            ? `<div style="margin-top:12px;">
+                <button type="button" class="btn btn-subtle btn-sm" id="btn-settings-lock-now">🔒 Kunci Aplikasi Sekarang</button>
+              </div>`
+            : ""
+        }
+      </div>
+    </section>
+
+    <!-- 4. Satu Panel Lipat: Pengaturan Lanjutan & Data (Default Tertutup) -->
+    <section class="section-block">
+      <details class="card settings-advanced-accordion" id="settings-advanced-accordion">
+        <summary class="settings-advanced-summary" id="settings-advanced-summary">
+          <div class="settings-advanced-head">
+            <span class="settings-advanced-title">Pengaturan Lanjutan & Data</span>
+            <span class="settings-advanced-sub">Sinkronisasi Google Sheets, Apps Script, status AI Scan Struk, unduh Excel, data contoh & reset</span>
+          </div>
+          <span class="badge ${syncBadgeClass}" id="settings-storage-badge">${escapeHtml(sync.badge_label)}</span>
         </summary>
-        <form id="settings-defaults-form" style="margin-top:14px;">
-          <div class="form-grid-3">
-            <div class="field"><label>Budget Bulanan Bawaan (Rp)</label><input name="default_monthly_budget" type="text" class="input num" value="${def.default_monthly_budget}" inputmode="numeric" required /></div>
-            <div class="field"><label>Budget Harian Bawaan (Rp)</label><input name="default_daily_budget" type="text" class="input num" value="${def.default_daily_budget}" inputmode="numeric" required /></div>
-            <div class="field"><label>Maksimal Reward (Rp)</label><input name="default_maximum_reward" type="text" class="input num" value="${def.default_maximum_reward}" inputmode="numeric" required /></div>
-            <div class="field"><label>Tabungan (%)</label><input name="default_savings_percentage" type="number" class="input num" value="${def.default_savings_percentage}" min="0" max="100" required /></div>
-            <div class="field"><label>Reward (%)</label><input name="default_reward_percentage" type="number" class="input num" value="${def.default_reward_percentage}" min="0" max="100" required /></div>
-            <div class="field"><label>Cadangan (%)</label><input name="default_next_month_buffer_percentage" type="number" class="input num" value="${def.default_next_month_buffer_percentage}" min="0" max="100" required /></div>
-            <div class="field"><label>Minimal Konsistensi Reward (%)</label><input name="reward_min_adherence_pct" type="number" step="0.5" class="input num" value="${def.reward_min_adherence_pct}" min="0" max="100" required /></div>
-            <div class="field"><label>Pelepasan Rollover (%)</label><input name="default_rollover_release_percentage" type="number" class="input num" value="${def.default_rollover_release_percentage}" min="0" max="100" required /></div>
-            <div class="field"><label>Batas Tambahan Harian (Rp)</label><input name="default_max_daily_rollover_cap" type="text" class="input num" value="${def.default_max_daily_rollover_cap}" inputmode="numeric" /></div>
-            <div class="field"><label>Tabungan Dikunci (Rp)</label><input name="default_protected_savings_buffer" type="text" class="input num" value="${def.default_protected_savings_buffer}" inputmode="numeric" /></div>
+
+        <div class="settings-advanced-body">
+          <!-- A. Sinkronisasi Google Sheets / SQLite & Status AI Scan Struk -->
+          <div class="grid-2">
+            <div class="adv-subcard" id="card-storage-sync">
+              <div class="card-title-row">
+                <div>
+                  <h3>Penyimpanan & Google Sheets</h3>
+                  <p class="text-muted" style="font-size:0.78rem;margin-top:2px;">${escapeHtml(storage.mode_label)} (${escapeHtml(storage.db_location)})</p>
+                </div>
+                <span class="badge ${syncBadgeClass}" id="sync-connection-pill">${escapeHtml(sync.badge_label)}</span>
+              </div>
+
+              <div class="callout ${sync.configured && sync.last_sync_status === "error" ? "callout-warn" : sync.configured ? "callout-ok" : ""}" style="margin-bottom:10px;">
+                ${escapeHtml(sync.description)}
+              </div>
+
+              <div class="sync-meta-row">
+                <span id="sync-last-info">
+                  ${
+                    sync.last_sync_at
+                      ? `Sinkron terakhir: <strong>${escapeHtml(sync.last_sync_at)}</strong> (${escapeHtml(sync.last_sync_message || "")})`
+                      : sync.configured
+                        ? "Siap sinkron 2 arah (8 tab otomatis termasuk Target Finansial di Kekayaan_NetWorth)."
+                        : "Aplikasi berjalan lancar di SQLite lokal tanpa butuh koneksi Google Sheets."
+                  }
+                </span>
+                ${
+                  sync.sheet_url
+                    ? `<a href="${escapeHtml(sync.sheet_url)}" target="_blank" rel="noopener noreferrer" style="font-weight:700;">Buka Google Sheets →</a>`
+                    : ""
+                }
+              </div>
+
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <button type="button" class="btn btn-primary btn-sm" id="btn-sync-sheets-now" ${sync.configured ? "" : "title='Pasang GOOGLE_SHEET_ID dan GOOGLE_SERVICE_ACCOUNT_JSON dulu'"}>
+                  Sinkronkan Sekarang
+                </button>
+              </div>
+            </div>
+
+            <div class="adv-subcard">
+              <div class="card-title-row">
+                <div>
+                  <h3>AI Scan Struk & Ekspor Excel</h3>
+                  <p class="text-muted" style="font-size:0.78rem;margin-top:2px;">Status Gemini Vision & unduh laporan .xlsx (presisi 2 desimal).</p>
+                </div>
+                <span class="badge ${scanner.configured ? "badge-green" : "badge-neutral"}" id="settings-ai-status-badge">
+                  ${scanner.configured ? "AI Aktif" : "AI Belum Diatur"}
+                </span>
+              </div>
+
+              <div class="callout ${scanner.configured ? "callout-ok" : ""}" style="margin-bottom:12px;">
+                ${
+                  scanner.configured
+                    ? `Scan Struk / Screenshot aktif menggunakan model <strong>${escapeHtml(scanner.model)}</strong>.`
+                    : `Pasang variabel lingkungan <code>GEMINI_API_KEY</code> (opsional <code>GEMINI_MODEL</code>, default <code>${escapeHtml(scanner.model)}</code>) di pengaturan server untuk mengaktifkan scan otomatis.`
+                }
+              </div>
+
+              <div class="form-grid" style="align-items:end;">
+                <div class="field">
+                  <label for="excel-scope-select">Unduh Laporan Excel (.xlsx)</label>
+                  <select id="excel-scope-select" class="select">
+                    <option value="active">Bulan Aktif (${escapeHtml(ap.label)})</option>
+                    <option value="all">Semua Bulan Tersimpan</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <button type="button" class="btn btn-navy btn-block" id="btn-export-excel">
+                    Unduh Excel (.xlsx)
+                  </button>
+                </div>
+              </div>
+            </div>
           </div>
-          <div class="form-actions">
-            <button type="submit" class="btn btn-primary btn-sm">Simpan Pengaturan Bawaan</button>
+
+          <!-- B. Google Apps Script & Webhook -->
+          <div class="adv-subcard" id="card-apps-script">
+            <div class="card-title-row">
+              <div>
+                <h3>Google Apps Script & Webhook (Edit Sheets Real-Time)</h3>
+                <p class="text-muted" style="font-size:0.78rem;margin-top:2px;">
+                  Pasang di Google Sheets agar edit manual pada tab langsung ikut tersinkron ke aplikasi web.
+                </p>
+              </div>
+              <button type="button" class="btn btn-subtle btn-sm" id="btn-copy-apps-script">
+                Salin Script
+              </button>
+            </div>
+            <ol class="sync-steps">
+              <li>Siapkan Google Spreadsheet, lalu bagikan akses <b>Editor</b> ke alamat <code>client_email</code> Service Account kamu.</li>
+              <li>Pasang <code>GOOGLE_SHEET_ID</code>, <code>GOOGLE_SERVICE_ACCOUNT_JSON</code>, dan <code>SYNC_SECRET</code> di server.</li>
+              <li>Di Google Sheets, buka <b>Extensions -&gt; Apps Script</b>, tempel kode di bawah, lalu cocokkan <code>SYNC_SECRET</code>.</li>
+              <li>Buka <b>Triggers</b> -&gt; <b>Add Trigger</b> -&gt; fungsi <code>onEditSync</code>, sumber <b>From spreadsheet</b>, jenis <b>On edit</b> -&gt; <b>Save</b>.</li>
+            </ol>
+            <pre class="code-snippet-box"><code id="apps-script-code">${escapeHtml(sync.apps_script_code)}</code></pre>
           </div>
-        </form>
+
+          <!-- C. Pengaturan Bawaan Bulan Baru -->
+          <div class="adv-subcard">
+            <div class="card-title-row">
+              <div>
+                <h3>Parameter Bawaan Bulan Baru</h3>
+                <p class="text-muted" style="font-size:0.78rem;margin-top:2px;">Nilai acuan sistem saat membuat periode budget baru.</p>
+              </div>
+            </div>
+            <form id="settings-defaults-form" style="margin-top:10px;">
+              <div class="form-grid-3">
+                <div class="field"><label>Budget Bulanan Bawaan (Rp)</label><input name="default_monthly_budget" type="text" class="input num" value="${formatNominalInputValue(def.default_monthly_budget)}" placeholder="Contoh: 3.000.000" inputmode="decimal" data-nominal required /></div>
+                <div class="field"><label>Budget Harian Bawaan (Rp)</label><input name="default_daily_budget" type="text" class="input num" value="${formatNominalInputValue(def.default_daily_budget)}" placeholder="Contoh: 100.000" inputmode="decimal" data-nominal required /></div>
+                <div class="field"><label>Maksimal Reward (Rp)</label><input name="default_maximum_reward" type="text" class="input num" value="${formatNominalInputValue(def.default_maximum_reward)}" placeholder="Contoh: 100.000" inputmode="decimal" data-nominal required /></div>
+                <div class="field"><label>Tabungan (%)</label><input name="default_savings_percentage" type="number" class="input num" value="${def.default_savings_percentage}" min="0" max="100" required /></div>
+                <div class="field"><label>Reward (%)</label><input name="default_reward_percentage" type="number" class="input num" value="${def.default_reward_percentage}" min="0" max="100" required /></div>
+                <div class="field"><label>Cadangan (%)</label><input name="default_next_month_buffer_percentage" type="number" class="input num" value="${def.default_next_month_buffer_percentage}" min="0" max="100" required /></div>
+                <div class="field"><label>Minimal Konsistensi Reward (%)</label><input name="reward_min_adherence_pct" type="number" step="0.5" class="input num" value="${def.reward_min_adherence_pct}" min="0" max="100" required /></div>
+                <div class="field"><label>Pelepasan Rollover (%)</label><input name="default_rollover_release_percentage" type="number" class="input num" value="${def.default_rollover_release_percentage}" min="0" max="100" required /></div>
+                <div class="field"><label>Batas Tambahan Harian (Rp)</label><input name="default_max_daily_rollover_cap" type="text" class="input num" value="${def.default_max_daily_rollover_cap ? formatNominalInputValue(def.default_max_daily_rollover_cap, { keepZero: false }) : ""}" placeholder="Contoh: 0 (bebas)" inputmode="decimal" data-nominal /></div>
+                <div class="field"><label>Tabungan Dikunci (Rp)</label><input name="default_protected_savings_buffer" type="text" class="input num" value="${def.default_protected_savings_buffer ? formatNominalInputValue(def.default_protected_savings_buffer, { keepZero: false }) : ""}" placeholder="Contoh: 0" inputmode="decimal" data-nominal /></div>
+              </div>
+              <div class="form-actions">
+                <button type="submit" class="btn btn-primary btn-sm">Simpan Pengaturan Bawaan</button>
+              </div>
+            </form>
+          </div>
+
+          <!-- D. Data Contoh & Reset ke 0 -->
+          <div class="adv-subcard adv-danger-zone">
+            <div class="card-title-row">
+              <div>
+                <h3>Data Contoh & Reset Database</h3>
+                <p class="text-muted" style="font-size:0.78rem;margin-top:2px;">Isi 4 bulan data simulasi untuk mencoba fitur, atau kosongkan seluruh angka ke 0.</p>
+              </div>
+            </div>
+            <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:10px;">
+              <button type="button" class="btn btn-subtle btn-sm" id="btn-settings-load-demo" ${storage.can_reset_sandbox ? "" : "disabled"}>
+                Isi Data Contoh (4 Bulan)
+              </button>
+              <button type="button" class="btn btn-danger-soft btn-sm" id="btn-settings-reset-zero" ${storage.can_reset_sandbox ? "" : "disabled"}>
+                Reset ke 0 (Mode Bersih)
+              </button>
+            </div>
+          </div>
+        </div>
       </details>
     </section>
   `;
 
-  // Mount Visual Budget Planner di Pengaturan
-  await renderBudgetPlanner(container.querySelector("#settings-planner-slot"), app, { idPrefix: "set-bp" });
+  // Toggle Visual Budget Planner on-demand agar halaman Pengaturan awal tetap bersih & ringan
+  let plannerMounted = false;
+  const plannerSlot = container.querySelector("#settings-planner-slot");
+  const togglePlannerBtn = container.querySelector("#btn-toggle-visual-planner");
+  togglePlannerBtn?.addEventListener("click", async () => {
+    const willOpen = plannerSlot.hidden;
+    plannerSlot.hidden = !willOpen;
+    togglePlannerBtn.textContent = willOpen ? "Tutup Budget Planner Visual" : "Buka Budget Planner Visual";
+    if (willOpen && !plannerMounted) {
+      plannerMounted = true;
+      await renderBudgetPlanner(plannerSlot, app, { idPrefix: "set-bp" });
+    }
+  });
+
+  // Pemilih Tema Terang / Gelap
+  container.querySelectorAll("[data-theme-choice]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      app.setTheme(btn.dataset.themeChoice);
+    });
+  });
 
   // Kunci PIN Sekarang
   container.querySelector("#btn-settings-lock-now")?.addEventListener("click", () => app.handleLockNow());
@@ -449,17 +558,26 @@ export async function renderSettingsView(container, app) {
     const fd = new FormData(ev.currentTarget);
     const targetYear = Number(fd.get("year"));
     const targetMonth = Number(fd.get("month"));
+    const monthlyVal = parseNominal(fd.get("monthly_budget"));
+    const dailyVal = parseNominal(fd.get("default_daily_budget"));
+    if (!monthlyVal || monthlyVal <= 0 || !dailyVal || dailyVal <= 0) {
+      showToast("Target bulanan dan budget harian wajib lebih dari Rp0.", { type: "error" });
+      return;
+    }
+    const maxRewRaw = String(fd.get("maximum_reward") || "").trim();
+    const rollCapRaw = String(fd.get("max_daily_rollover_cap") || "").trim();
+    const protRaw = String(fd.get("protected_savings_buffer") || "").trim();
     try {
       const res = await api.saveBudgetPeriod(targetYear, targetMonth, {
-        monthly_budget: String(fd.get("monthly_budget") || ""),
-        default_daily_budget: String(fd.get("default_daily_budget") || ""),
+        monthly_budget: monthlyVal,
+        default_daily_budget: dailyVal,
         savings_percentage: Number(fd.get("savings_percentage") || 80),
         reward_percentage: Number(fd.get("reward_percentage") || 10),
         next_month_buffer_percentage: Number(fd.get("next_month_buffer_percentage") || 10),
-        maximum_reward: String(fd.get("maximum_reward") || "100000"),
+        maximum_reward: maxRewRaw ? (parseNominal(maxRewRaw) ?? 0) : Number(ap.maximum_reward || 100000),
         rollover_release_percentage: Number(fd.get("rollover_release_percentage") || 100),
-        max_daily_rollover_cap: String(fd.get("max_daily_rollover_cap") || "0"),
-        protected_savings_buffer: String(fd.get("protected_savings_buffer") || "0"),
+        max_daily_rollover_cap: rollCapRaw ? (parseNominal(rollCapRaw) ?? 0) : 0,
+        protected_savings_buffer: protRaw ? (parseNominal(protRaw) ?? 0) : 0,
       });
       state.year = targetYear;
       state.month = targetMonth;
@@ -475,7 +593,7 @@ export async function renderSettingsView(container, app) {
     btn.addEventListener("click", () => {
       const [yStr, mStr] = btn.dataset.editPeriod.split("-");
       const p = data.periods.find((item) => item.year === Number(yStr) && item.month === Number(mStr));
-      if (p) openBudgetPeriodEditor(p, { onSaved: () => app.refreshAll() });
+      if (p) openBudgetPeriodEditor({ ...p, exists: true }, { onSaved: () => app.refreshAll() });
     });
   });
 
@@ -550,18 +668,20 @@ export async function renderSettingsView(container, app) {
   container.querySelector("#settings-defaults-form")?.addEventListener("submit", async (ev) => {
     ev.preventDefault();
     const fd = new FormData(ev.currentTarget);
+    const rollCapRaw = String(fd.get("default_max_daily_rollover_cap") || "").trim();
+    const protRaw = String(fd.get("default_protected_savings_buffer") || "").trim();
     try {
       const res = await api.saveDefaults({
-        default_monthly_budget: String(fd.get("default_monthly_budget") || ""),
-        default_daily_budget: String(fd.get("default_daily_budget") || ""),
+        default_monthly_budget: parseNominal(fd.get("default_monthly_budget")) ?? 0,
+        default_daily_budget: parseNominal(fd.get("default_daily_budget")) ?? 0,
         default_savings_percentage: Number(fd.get("default_savings_percentage") || 80),
         default_reward_percentage: Number(fd.get("default_reward_percentage") || 10),
         default_next_month_buffer_percentage: Number(fd.get("default_next_month_buffer_percentage") || 10),
-        default_maximum_reward: String(fd.get("default_maximum_reward") || "100000"),
+        default_maximum_reward: parseNominal(fd.get("default_maximum_reward")) ?? 0,
         reward_min_adherence_pct: Number(fd.get("reward_min_adherence_pct") || 80),
         default_rollover_release_percentage: Number(fd.get("default_rollover_release_percentage") || 100),
-        default_max_daily_rollover_cap: String(fd.get("default_max_daily_rollover_cap") || "0"),
-        default_protected_savings_buffer: String(fd.get("default_protected_savings_buffer") || "0"),
+        default_max_daily_rollover_cap: rollCapRaw ? (parseNominal(rollCapRaw) ?? 0) : 0,
+        default_protected_savings_buffer: protRaw ? (parseNominal(protRaw) ?? 0) : 0,
       });
       showToast(res.message, { type: "success" });
       await app.refreshAll();

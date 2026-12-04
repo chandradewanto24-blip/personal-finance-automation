@@ -33,8 +33,10 @@ from models.domain import (
     BudgetPeriod,
     Category,
     DashboardSnapshot,
+    FinancialGoal,
     IncomeEntry,
     LedgerSummary,
+    MoneyAmount,
     NetWorthSnapshot,
     ProjectionInsights,
     ReimbursementEntry,
@@ -49,6 +51,7 @@ from models.validators import (
     validate_allocation_percentages,
     validate_budget_period_input,
     validate_category_name,
+    validate_financial_goal_input,
     validate_funding_mode,
     validate_income_input,
     validate_net_worth_snapshot_input,
@@ -98,12 +101,21 @@ from services.budget_engine import (
 )
 from services.reward_engine import evaluate_reward
 from services.wealth_engine import (
+    compute_asset_composition,
+    compute_cash_flow_report,
     compute_net_worth_breakdown,
     compute_snapshot_growth_series,
     evaluate_financial_checkup,
+    evaluate_financial_goals,
 )
 from utils.date_utils import get_days_in_month, get_month_date_range, resolve_elapsed_days, shift_year_month
-from utils.formatting import format_month_year
+from utils.formatting import (
+    format_month_year,
+    parse_nominal_decimal,
+    sum_money,
+    to_money_decimal,
+    to_money_number,
+)
 
 _KEEP_EXISTING: Any = object()
 
@@ -227,6 +239,21 @@ class BudgetControlService:
         except ValueError:
             return fallback
 
+    @staticmethod
+    def _parse_money(raw: str | None, fallback: MoneyAmount) -> MoneyAmount:
+        if raw is None or not raw.strip():
+            return to_money_number(fallback)
+        try:
+            parsed = parse_nominal_decimal(
+                raw,
+                allow_zero=True,
+                allow_negative=True,
+                round_extra_decimals=True,
+            )
+            return to_money_number(parsed)
+        except ValueError:
+            return to_money_number(fallback)
+
     def get_pacing_thresholds(self) -> PacingThresholds:
         """Memuat threshold Pacing Index dari `application_settings` dengan fallback config."""
         smap = self._get_settings_map()
@@ -289,7 +316,7 @@ class BudgetControlService:
             rew = REWARD_POLICY.default_reward_percentage
             buf = REWARD_POLICY.default_next_month_buffer_percentage
 
-        max_rew = self._parse_int(
+        max_rew = self._parse_money(
             smap.get("default_maximum_reward"), REWARD_POLICY.default_maximum_reward
         )
         if max_rew < 0:
@@ -309,16 +336,16 @@ class BudgetControlService:
     def update_system_defaults(
         self,
         *,
-        default_monthly_budget: int,
-        default_daily_budget: int,
+        default_monthly_budget: MoneyAmount,
+        default_daily_budget: MoneyAmount,
         default_savings_percentage: int,
         default_reward_percentage: int,
         default_next_month_buffer_percentage: int,
-        default_maximum_reward: int,
+        default_maximum_reward: MoneyAmount,
         reward_min_adherence_pct: float,
         default_rollover_release_percentage: int = 100,
-        default_max_daily_rollover_cap: int = 0,
-        default_protected_savings_buffer: int = 0,
+        default_max_daily_rollover_cap: MoneyAmount = 0,
+        default_protected_savings_buffer: MoneyAmount = 0,
     ) -> None:
         """Memperbarui pengaturan default sistem di tabel `application_settings`."""
         clean_monthly = validate_rupiah_amount(
@@ -399,7 +426,7 @@ class BudgetControlService:
 
         smap = self._get_settings_map()
         policy = self.get_reward_policy()
-        raw_cap = self._parse_int(
+        raw_cap = self._parse_money(
             smap.get("default_max_daily_rollover_cap"),
             DEFAULT_BUDGET_CONFIG.max_daily_rollover_cap,
         )
@@ -411,7 +438,7 @@ class BudgetControlService:
             rollover_pct = DEFAULT_BUDGET_CONFIG.rollover_release_percentage
         protected_buf = max(
             0,
-            self._parse_int(
+            self._parse_money(
                 smap.get("default_protected_savings_buffer"),
                 DEFAULT_BUDGET_CONFIG.protected_savings_buffer,
             ),
@@ -420,10 +447,10 @@ class BudgetControlService:
             id=None,
             year=year,
             month=month,
-            monthly_budget=self._parse_int(
+            monthly_budget=self._parse_money(
                 smap.get("default_monthly_budget"), DEFAULT_BUDGET_CONFIG.monthly_budget
             ),
-            default_daily_budget=self._parse_int(
+            default_daily_budget=self._parse_money(
                 smap.get("default_daily_budget"), DEFAULT_BUDGET_CONFIG.default_daily_budget
             ),
             savings_percentage=policy.default_savings_percentage,
@@ -925,14 +952,14 @@ class BudgetControlService:
                 accounts=[],
             )
         accounts = self.account_repo.list_all(active_only=True)
-        total_net_worth = sum(a.current_balance for a in accounts)
-        liquid_balance = sum(
+        total_net_worth = sum_money(a.current_balance for a in accounts)
+        liquid_balance = sum_money(
             a.current_balance for a in accounts if a.account_type in ("bank", "ewallet", "cash")
         )
-        savings_balance = sum(
+        savings_balance = sum_money(
             a.current_balance for a in accounts if a.account_type == "savings"
         )
-        reward_wallet_balance = sum(
+        reward_wallet_balance = sum_money(
             a.current_balance for a in accounts if a.account_type == "reward_wallet"
         )
         return LedgerSummary(
@@ -949,7 +976,7 @@ class BudgetControlService:
         *,
         account_id: int,
         entry_date: date | str,
-        amount: int,
+        amount: MoneyAmount,
         source: str,
         notes: str = "",
         idempotency_hash: str | None = None,
@@ -1051,8 +1078,8 @@ class BudgetControlService:
         from_account_id: int,
         to_account_id: int,
         transfer_date: date | str,
-        amount: int,
-        fee_amount: int = 0,
+        amount: MoneyAmount,
+        fee_amount: MoneyAmount = 0,
         notes: str = "",
     ) -> AccountTransfer:
         """Memindahkan dana antar-akun secara atomik tanpa double-counting pokok transfer pada budget.
@@ -1130,7 +1157,7 @@ class BudgetControlService:
         self,
         *,
         account_id: int,
-        actual_balance: int,
+        actual_balance: MoneyAmount,
         reconciliation_date: date | str | None = None,
         notes: str = "",
     ) -> BalanceReconciliation:
@@ -1147,9 +1174,9 @@ class BudgetControlService:
             raise ValidationError("Akun untuk rekonsiliasi tidak ditemukan.")
 
         refreshed = account_repo.recalculate_balance(validated["account_id"])
-        system_bal = refreshed.current_balance
-        actual_bal = validated["actual_balance"]
-        discrepancy = actual_bal - system_bal
+        system_bal = to_money_number(refreshed.current_balance)
+        actual_bal = to_money_number(validated["actual_balance"])
+        discrepancy = to_money_number(to_money_decimal(actual_bal) - to_money_decimal(system_bal))
 
         record = BalanceReconciliation(
             id=None,
@@ -1301,9 +1328,9 @@ class BudgetControlService:
 
         _, period_status = resolve_elapsed_days(year, month, ref_date)
         if period_status == "past":
-            total_cash_inflow = sum(inc.amount for inc in incomes)
+            total_cash_inflow = sum_money(inc.amount for inc in incomes)
         elif period_status == "current":
-            total_cash_inflow = sum(inc.amount for inc in incomes if inc.entry_date <= ref_date)
+            total_cash_inflow = sum_money(inc.amount for inc in incomes if inc.entry_date <= ref_date)
         else:
             total_cash_inflow = 0
 
@@ -1437,37 +1464,53 @@ class BudgetControlService:
 
         # Realisasi pengeluaran kategori bulan aktif
         curr_txs = self.list_month_transactions(year, month, include_deleted=False)
-        spent_by_cat: dict[int, int] = {}
+        spent_by_cat: dict[int, Decimal] = {}
         for tx in curr_txs:
             if tx.deleted_at is None and not tx.is_reward and tx.category_id is not None:
-                spent_by_cat[tx.category_id] = spent_by_cat.get(tx.category_id, 0) + int(tx.amount)
+                spent_by_cat[tx.category_id] = (
+                    spent_by_cat.get(tx.category_id, Decimal("0.00"))
+                    + to_money_decimal(tx.amount)
+                )
 
         # Riwayat 3 bulan ke belakang (plus bulan aktif) untuk preset rekomendasi otomatis
         hist_start_y, hist_start_m = shift_year_month(year, month, -3)
         hist_start, _ = get_month_date_range(hist_start_y, hist_start_m)
         _, hist_end = get_month_date_range(year, month)
         hist_txs = self.transaction_repo.list_by_date_range(hist_start, hist_end, include_deleted=False)
-        hist_totals: dict[int, int] = {}
+        hist_totals: dict[int, MoneyAmount] = {}
+        hist_totals_dec: dict[int, Decimal] = {}
         for tx in hist_txs:
             if tx.deleted_at is None and not tx.is_reward and tx.category_id is not None:
-                hist_totals[tx.category_id] = hist_totals.get(tx.category_id, 0) + int(tx.amount)
+                hist_totals_dec[tx.category_id] = (
+                    hist_totals_dec.get(tx.category_id, Decimal("0.00"))
+                    + to_money_decimal(tx.amount)
+                )
+        for cid, dec_tot in hist_totals_dec.items():
+            hist_totals[cid] = to_money_number(dec_tot)
 
         presets = build_allocation_presets(categories, hist_totals)
 
-        monthly_target = int(period.monthly_budget) if period_exists else int(period.monthly_budget)
+        monthly_target_d = to_money_decimal(period.monthly_budget)
+        is_whole_target = monthly_target_d == monthly_target_d.to_integral_value()
         category_rows: list[dict[str, Any]] = []
         for cat in categories:
             if cat.id is None:
                 continue
             al = alloc_by_cat.get(cat.id)
             pct = int(al.percentage) if al is not None else 0
-            alloc_amt = (
-                int(al.allocated_amount)
-                if (al is not None and al.allocated_amount > 0)
-                else (monthly_target * pct) // 100
-            )
-            daily_amt = alloc_amt // max(1, days_in_month)
-            spent_amt = int(spent_by_cat.get(cat.id, 0))
+            if al is not None and to_money_decimal(al.allocated_amount) > Decimal("0.00"):
+                alloc_amt_d = to_money_decimal(al.allocated_amount)
+            elif is_whole_target:
+                alloc_amt_d = Decimal((int(monthly_target_d) * pct) // 100)
+            else:
+                alloc_amt_d = (monthly_target_d * Decimal(pct)) / Decimal(100)
+            alloc_amt = to_money_number(alloc_amt_d)
+            if is_whole_target and alloc_amt_d == alloc_amt_d.to_integral_value():
+                daily_amt = to_money_number(int(alloc_amt_d) // max(1, days_in_month))
+            else:
+                daily_amt = to_money_number(alloc_amt_d / Decimal(max(1, days_in_month)))
+            spent_d = spent_by_cat.get(cat.id, Decimal("0.00"))
+            spent_amt = to_money_number(spent_d)
             category_rows.append(
                 {
                     "category_id": int(cat.id),
@@ -1476,7 +1519,7 @@ class BudgetControlService:
                     "allocated_amount": alloc_amt,
                     "daily_amount": daily_amt,
                     "spent_amount": spent_amt,
-                    "remaining_amount": alloc_amt - spent_amt,
+                    "remaining_amount": to_money_number(to_money_decimal(alloc_amt) - spent_d),
                 }
             )
 
@@ -1486,14 +1529,20 @@ class BudgetControlService:
                 continue
             src = source_by_acc.get(acc.id)
             pct = int(src.percentage) if src is not None else 0
-            drawn = (max(0, int(acc.current_balance)) * pct) // 100
-            safe_rem = int(acc.current_balance) - drawn
+            bal_d = to_money_decimal(acc.current_balance)
+            pos_bal_d = max(Decimal("0.00"), bal_d)
+            if pos_bal_d == pos_bal_d.to_integral_value():
+                drawn_d = Decimal((int(pos_bal_d) * pct) // 100)
+            else:
+                drawn_d = (pos_bal_d * Decimal(pct)) / Decimal(100)
+            drawn = to_money_number(drawn_d)
+            safe_rem = to_money_number(bal_d - to_money_decimal(drawn))
             account_rows.append(
                 {
                     "account_id": int(acc.id),
                     "account_name": acc.name,
                     "account_type": acc.account_type,
-                    "current_balance": int(acc.current_balance),
+                    "current_balance": to_money_number(bal_d),
                     "percentage": pct,
                     "drawn_amount": drawn,
                     "remaining_safe_balance": safe_rem,
@@ -1520,17 +1569,17 @@ class BudgetControlService:
         year: int,
         month: int,
         funding_mode: str = "manual",
-        monthly_budget: int | None = None,
-        default_daily_budget: int | None = None,
+        monthly_budget: MoneyAmount | None = None,
+        default_daily_budget: MoneyAmount | None = None,
         funding_sources: list[dict[str, int]] | None = None,
         category_allocations: list[dict[str, int]] | None = None,
         savings_percentage: int | None = None,
         reward_percentage: int | None = None,
         next_month_buffer_percentage: int | None = None,
-        maximum_reward: int | None = None,
+        maximum_reward: MoneyAmount | None = None,
         rollover_release_percentage: int | None = None,
-        max_daily_rollover_cap: int | None = _KEEP_EXISTING,
-        protected_savings_buffer: int | None = None,
+        max_daily_rollover_cap: MoneyAmount | None = _KEEP_EXISTING,
+        protected_savings_buffer: MoneyAmount | None = None,
     ) -> dict[str, Any]:
         """Menyimpan pengaturan Visual Budget Planner (target bulanan, sumber akun, dan alokasi kategori)."""
         planner_repo = self._require_planner_repo()
@@ -1542,7 +1591,7 @@ class BudgetControlService:
 
         # Hitung sumber dana dari saldo akun bila mode == 'accounts'
         clean_sources: list[BudgetFundingSource] = []
-        computed_from_accounts = 0
+        computed_from_accounts_d = Decimal("0.00")
         if funding_sources is not None:
             for item in funding_sources:
                 acc_id = int(item["account_id"])
@@ -1556,8 +1605,12 @@ class BudgetControlService:
                 acc = self.account_repo.get_by_id(acc_id)
                 if acc is None:
                     raise ValidationError(f"Akun ID {acc_id} tidak ditemukan.")
-                drawn = (max(0, int(acc.current_balance)) * pct) // 100
-                computed_from_accounts += drawn
+                pos_bal_d = max(Decimal("0.00"), to_money_decimal(acc.current_balance))
+                if pos_bal_d == pos_bal_d.to_integral_value():
+                    drawn = (int(pos_bal_d) * pct) // 100
+                else:
+                    drawn = to_money_number((pos_bal_d * Decimal(pct)) / Decimal(100))
+                computed_from_accounts_d += to_money_decimal(drawn)
                 clean_sources.append(
                     BudgetFundingSource(
                         id=None,
@@ -1570,28 +1623,33 @@ class BudgetControlService:
                 )
 
         if clean_mode == "accounts":
-            if computed_from_accounts <= 0:
-                if monthly_budget is not None and int(monthly_budget) > 0:
-                    resolved_monthly = int(monthly_budget)
+            if computed_from_accounts_d <= Decimal("0.00"):
+                if monthly_budget is not None and to_money_decimal(monthly_budget) > Decimal("0.00"):
+                    resolved_monthly_d = to_money_decimal(monthly_budget)
                 else:
                     raise ValidationError(
                         "Geser minimal satu slider akun dengan saldo positif agar total budget terbentuk (> Rp0)."
                     )
             else:
-                resolved_monthly = computed_from_accounts
+                resolved_monthly_d = computed_from_accounts_d
         else:
-            resolved_monthly = (
-                int(monthly_budget)
+            resolved_monthly_d = (
+                to_money_decimal(monthly_budget)
                 if monthly_budget is not None
-                else int(existing_period.monthly_budget)
+                else to_money_decimal(existing_period.monthly_budget)
             )
+        resolved_monthly = to_money_number(resolved_monthly_d)
+        is_whole_monthly = resolved_monthly_d == resolved_monthly_d.to_integral_value()
 
-        if default_daily_budget is not None and int(default_daily_budget) > 0:
-            resolved_daily = int(default_daily_budget)
+        if default_daily_budget is not None and to_money_decimal(default_daily_budget) > Decimal("0.00"):
+            resolved_daily_d = to_money_decimal(default_daily_budget)
+        elif is_whole_monthly:
+            resolved_daily_d = Decimal(max(1, int(resolved_monthly_d) // max(1, days_in_month)))
         else:
-            resolved_daily = max(1, resolved_monthly // max(1, days_in_month))
-        if resolved_daily > resolved_monthly:
-            resolved_daily = resolved_monthly
+            resolved_daily_d = max(Decimal("0.01"), to_money_decimal(resolved_monthly_d / Decimal(max(1, days_in_month))))
+        if resolved_daily_d > resolved_monthly_d:
+            resolved_daily_d = resolved_monthly_d
+        resolved_daily = to_money_number(resolved_daily_d)
 
         resolved_cap = (
             existing_period.max_daily_rollover_cap
@@ -1619,7 +1677,10 @@ class BudgetControlService:
                 if cat is None:
                     raise ValidationError(f"Kategori ID {cat_id} tidak ditemukan.")
                 total_pct += pct
-                alloc_amt = (resolved_monthly * pct) // 100
+                if is_whole_monthly:
+                    alloc_amt = (int(resolved_monthly_d) * pct) // 100
+                else:
+                    alloc_amt = to_money_number((resolved_monthly_d * Decimal(pct)) / Decimal(100))
                 clean_allocs.append(
                     BudgetAllocation(
                         id=None,
@@ -1634,12 +1695,18 @@ class BudgetControlService:
                 raise ValidationError(
                     f"Total alokasi kategori tidak boleh melebihi 100% (saat ini {total_pct}%)."
                 )
-            # Distribusikan sisa pembulatan rupiah ke kategori terbesar bila total tepat 100%
+            # Distribusikan sisa pembulatan ke kategori terbesar bila total tepat 100%
             if total_pct == 100 and clean_allocs:
-                diff = resolved_monthly - sum(a.allocated_amount for a in clean_allocs)
-                if diff > 0:
+                alloc_sum_d = sum(
+                    (to_money_decimal(a.allocated_amount) for a in clean_allocs),
+                    Decimal("0.00"),
+                )
+                diff_d = resolved_monthly_d - alloc_sum_d
+                if diff_d > Decimal("0.00"):
                     largest = max(clean_allocs, key=lambda a: a.percentage)
-                    largest.allocated_amount += diff
+                    largest.allocated_amount = to_money_number(
+                        to_money_decimal(largest.allocated_amount) + diff_d
+                    )
 
         saved_period = self.save_budget_period(
             year=year,
@@ -1662,9 +1729,9 @@ class BudgetControlService:
                 else int(existing_period.next_month_buffer_percentage)
             ),
             maximum_reward=(
-                int(maximum_reward)
+                to_money_number(maximum_reward)
                 if maximum_reward is not None
-                else int(existing_period.maximum_reward)
+                else to_money_number(existing_period.maximum_reward)
             ),
             rollover_release_percentage=(
                 int(rollover_release_percentage)
@@ -1673,9 +1740,9 @@ class BudgetControlService:
             ),
             max_daily_rollover_cap=resolved_cap,
             protected_savings_buffer=(
-                int(protected_savings_buffer)
+                to_money_number(protected_savings_buffer)
                 if protected_savings_buffer is not None
-                else int(existing_period.protected_savings_buffer)
+                else to_money_number(existing_period.protected_savings_buffer)
             ),
             funding_mode=clean_mode,
         )
@@ -2028,8 +2095,8 @@ class BudgetControlService:
         asset_group: str,
         category: str,
         name: str,
-        current_value: int,
-        acquisition_value: int = 0,
+        current_value: MoneyAmount,
+        acquisition_value: MoneyAmount = 0,
         updated_date: date | str | None = None,
         notes: str = "",
     ) -> WealthAsset:
@@ -2052,8 +2119,8 @@ class BudgetControlService:
         asset_group: str,
         category: str,
         name: str,
-        current_value: int,
-        acquisition_value: int = 0,
+        current_value: MoneyAmount,
+        acquisition_value: MoneyAmount = 0,
         updated_date: date | str | None = None,
         notes: str = "",
     ) -> WealthAsset:
@@ -2083,8 +2150,8 @@ class BudgetControlService:
         liability_group: str,
         category: str,
         name: str,
-        remaining_amount: int,
-        monthly_installment: int = 0,
+        remaining_amount: MoneyAmount,
+        monthly_installment: MoneyAmount = 0,
         due_date: date | str | None = None,
         notes: str = "",
     ) -> WealthLiability:
@@ -2107,8 +2174,8 @@ class BudgetControlService:
         liability_group: str,
         category: str,
         name: str,
-        remaining_amount: int,
-        monthly_installment: int = 0,
+        remaining_amount: MoneyAmount,
+        monthly_installment: MoneyAmount = 0,
         due_date: date | str | None = None,
         notes: str = "",
     ) -> WealthLiability:
@@ -2138,11 +2205,11 @@ class BudgetControlService:
         year: int,
         month: int,
         snapshot_date: date | str,
-        cash_assets: int,
-        investment_assets: int,
-        fixed_assets: int,
-        short_term_liabilities: int,
-        long_term_liabilities: int,
+        cash_assets: MoneyAmount,
+        investment_assets: MoneyAmount,
+        fixed_assets: MoneyAmount,
+        short_term_liabilities: MoneyAmount,
+        long_term_liabilities: MoneyAmount,
         notes: str = "",
     ) -> NetWorthSnapshot:
         wealth_repo = self._require_wealth_repo()
@@ -2194,17 +2261,85 @@ class BudgetControlService:
     def delete_net_worth_snapshot(self, year: int, month: int) -> bool:
         return self._require_wealth_repo().delete_snapshot(year, month)
 
-    def get_checkup_assumptions(self) -> dict[str, int | None]:
+    # ------------------------------------------------------------------
+    # Target Finansial (Financial Goals)
+    # ------------------------------------------------------------------
+    def list_financial_goals(self) -> list[FinancialGoal]:
+        if self.wealth_repo is None:
+            return []
+        return self.wealth_repo.list_goals()
+
+    def get_financial_goal(self, goal_id: int) -> FinancialGoal | None:
+        if self.wealth_repo is None:
+            return None
+        return self.wealth_repo.get_goal(goal_id)
+
+    def create_financial_goal(
+        self,
+        *,
+        name: str,
+        category: str = "Tabungan Khusus",
+        target_amount: MoneyAmount,
+        current_amount: MoneyAmount = 0,
+        monthly_contribution: MoneyAmount = 0,
+        target_date: date | str | None = None,
+        notes: str = "",
+    ) -> FinancialGoal:
+        wealth_repo = self._require_wealth_repo()
+        validated = validate_financial_goal_input(
+            name=name,
+            category=category,
+            target_amount=target_amount,
+            current_amount=current_amount,
+            monthly_contribution=monthly_contribution,
+            target_date=target_date,
+            notes=notes,
+        )
+        return wealth_repo.create_goal(FinancialGoal(id=None, **validated))
+
+    def update_financial_goal(
+        self,
+        goal_id: int,
+        *,
+        name: str,
+        category: str = "Tabungan Khusus",
+        target_amount: MoneyAmount,
+        current_amount: MoneyAmount = 0,
+        monthly_contribution: MoneyAmount = 0,
+        target_date: date | str | None = None,
+        notes: str = "",
+    ) -> FinancialGoal:
+        wealth_repo = self._require_wealth_repo()
+        validated = validate_financial_goal_input(
+            name=name,
+            category=category,
+            target_amount=target_amount,
+            current_amount=current_amount,
+            monthly_contribution=monthly_contribution,
+            target_date=target_date,
+            notes=notes,
+        )
+        return wealth_repo.update_goal(FinancialGoal(id=goal_id, **validated))
+
+    def delete_financial_goal(self, goal_id: int) -> bool:
+        return self._require_wealth_repo().delete_goal(goal_id)
+
+    def get_checkup_assumptions(self) -> dict[str, MoneyAmount | None]:
         """Membaca override asumsi Financial Checkup (Dana Darurat, Pendapatan, Tabungan/Investasi, Biaya Hidup)."""
         smap = self._get_settings_map()
 
-        def _parse_opt(key: str) -> int | None:
+        def _parse_opt(key: str) -> MoneyAmount | None:
             raw = smap.get(key, "").strip()
             if not raw:
                 return None
             try:
-                val = int(raw)
-                return val if val >= 0 else None
+                dec = parse_nominal_decimal(
+                    raw,
+                    allow_zero=True,
+                    allow_negative=False,
+                    round_extra_decimals=True,
+                )
+                return to_money_number(dec)
             except ValueError:
                 return None
 
@@ -2218,11 +2353,11 @@ class BudgetControlService:
     def save_checkup_assumptions(
         self,
         *,
-        emergency_fund_override: int | None = None,
-        monthly_income_override: int | None = None,
-        monthly_saving_override: int | None = None,
-        monthly_expense_override: int | None = None,
-    ) -> dict[str, int | None]:
+        emergency_fund_override: MoneyAmount | None = None,
+        monthly_income_override: MoneyAmount | None = None,
+        monthly_saving_override: MoneyAmount | None = None,
+        monthly_expense_override: MoneyAmount | None = None,
+    ) -> dict[str, MoneyAmount | None]:
         """Menyimpan atau mengosongkan (None -> otomatis) override asumsi Financial Checkup."""
         fields = (
             ("checkup_emergency_fund_override", emergency_fund_override, "Override Dana Darurat untuk Financial Checkup."),
@@ -2244,13 +2379,14 @@ class BudgetControlService:
         month: int,
         as_of_date: date | None = None,
     ) -> dict[str, Any]:
-        """Menghitung seluruh data Mode Kekayaan: Net Worth, Progress Bulanan, dan 6 Rasio Financial Checkup."""
+        """Menghitung seluruh data Mode Kekayaan: Net Worth, Komposisi Aset, Arus Kas, Progress Bulanan, Target Finansial, dan 6 Rasio Checkup."""
         ref_date = as_of_date or date.today()
         ledger = self.get_ledger_summary()
         reimbs = self.list_reimbursements()
         assets = self.list_wealth_assets()
         liabilities = self.list_wealth_liabilities()
         snapshots = self.list_net_worth_snapshots()
+        goals = self.list_financial_goals()
 
         nw = compute_net_worth_breakdown(
             wallet_cash_balance=ledger.total_net_worth,
@@ -2258,9 +2394,15 @@ class BudgetControlService:
             assets=assets,
             liabilities=liabilities,
         )
+        asset_composition = compute_asset_composition(
+            cash_assets=nw["cash_assets"],
+            investment_assets=nw["investment_assets"],
+            fixed_assets=nw["fixed_assets"],
+            total_liabilities=nw["total_liabilities"],
+        )
         growth_series = compute_snapshot_growth_series(snapshots)
 
-        # Data arus kas bulan aktif untuk 6 Rasio Financial Checkup
+        # Data arus kas bulan aktif untuk Laporan Arus Kas & 6 Rasio Financial Checkup
         saved_period = self.get_budget_period(year, month)
         period_exists = saved_period is not None
         dash_snap = self.get_dashboard_snapshot(year, month, as_of_date=ref_date)
@@ -2270,27 +2412,31 @@ class BudgetControlService:
         month_start, month_end = get_month_date_range(year, month)
         savings_acc_ids = {a.id for a in ledger.accounts if a.account_type == "savings" and a.id is not None}
         month_transfers = self.list_transfers(start_date=month_start, end_date=month_end)
-        saving_transfers = sum(
-            int(tr.amount) for tr in month_transfers if tr.to_account_id in savings_acc_ids
+        saving_transfers = sum_money(
+            tr.amount for tr in month_transfers if tr.to_account_id in savings_acc_ids
         )
 
         # Basis pengeluaran bulanan untuk dana darurat: bila bulan sedang berjalan dan budget sudah diatur,
         # pakai max(actual_outflow, monthly_budget) agar awal bulan tidak membuat rasio dana darurat tampak semu tinggi.
+        outflow_d = to_money_decimal(ms.total_cash_outflow)
+        monthly_bgt_d = to_money_decimal(ms.monthly_budget)
         if ms.period_status == "current" and period_exists:
-            expense_basis = max(int(ms.total_cash_outflow), int(ms.monthly_budget))
-        elif int(ms.total_cash_outflow) > 0:
-            expense_basis = int(ms.total_cash_outflow)
+            expense_basis = to_money_number(max(outflow_d, monthly_bgt_d))
+        elif outflow_d > Decimal("0.00"):
+            expense_basis = to_money_number(outflow_d)
         elif period_exists:
-            expense_basis = int(ms.monthly_budget)
+            expense_basis = to_money_number(monthly_bgt_d)
         else:
             expense_basis = 0
 
         assumptions = self.get_checkup_assumptions()
-        auto_emergency = int(ledger.liquid_balance) + int(ledger.savings_balance)
+        auto_emergency = sum_money((ledger.liquid_balance, ledger.savings_balance))
+        auto_income = to_money_number(ms.total_cash_inflow)
+        auto_living = to_money_number(outflow_d)
 
         checkup = evaluate_financial_checkup(
-            auto_monthly_income=int(ms.total_cash_inflow),
-            auto_monthly_living_expense=int(ms.total_cash_outflow),
+            auto_monthly_income=auto_income,
+            auto_monthly_living_expense=auto_living,
             auto_monthly_expense_basis=expense_basis,
             auto_monthly_debt_payment=nw["monthly_installments_total"],
             auto_monthly_saving_transfer=saving_transfers,
@@ -2303,11 +2449,35 @@ class BudgetControlService:
             monthly_expense_override=assumptions["monthly_expense_override"],
         )
 
+        explicit_saving = (
+            assumptions["monthly_saving_override"]
+            if assumptions["monthly_saving_override"] is not None
+            else saving_transfers
+        )
+        cash_flow = compute_cash_flow_report(
+            monthly_income=checkup.monthly_income,
+            monthly_debt_payment=checkup.monthly_debt_payment,
+            explicit_monthly_saving=explicit_saving,
+            effective_monthly_saving=checkup.monthly_saving_investment,
+            monthly_living_expense=checkup.monthly_living_expense,
+            income_source_note=checkup.income_source_note,
+            saving_source_note=checkup.saving_source_note,
+        )
+        evaluated_goals = evaluate_financial_goals(
+            goals,
+            avg_monthly_savings=checkup.monthly_saving_investment,
+            reference_date=ref_date,
+        )
+
         return {
             "year": year,
             "month": month,
             "reference_date": ref_date,
             "net_worth": nw,
+            "asset_composition": asset_composition,
+            "cash_flow": cash_flow,
+            "goals": evaluated_goals,
+            "raw_goals": goals,
             "ledger_summary": ledger,
             "assets": assets,
             "liabilities": liabilities,
@@ -2321,9 +2491,9 @@ class BudgetControlService:
             "assumptions": assumptions,
             "auto_values": {
                 "emergency_fund": auto_emergency,
-                "monthly_income": int(ms.total_cash_inflow),
+                "monthly_income": auto_income,
                 "monthly_saving_transfer": saving_transfers,
-                "monthly_living_expense": int(ms.total_cash_outflow),
+                "monthly_living_expense": auto_living,
                 "monthly_expense_basis": expense_basis,
                 "monthly_debt_payment": nw["monthly_installments_total"],
             },

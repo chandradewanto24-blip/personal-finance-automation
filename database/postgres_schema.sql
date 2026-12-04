@@ -1,8 +1,8 @@
 -- ============================================================================
--- Personal Auto-Finance (Phase 2) — PostgreSQL / Supabase Production Schema
+-- Personal Auto-Finance (Phase 2) - PostgreSQL / Supabase Production Schema
 -- ============================================================================
 -- Prinsip Desain:
--- 1. Seluruh nilai uang disimpan sebagai BIGINT (integer rupiah eksak, tanpa FLOAT).
+-- 1. Seluruh nilai uang disimpan sebagai NUMERIC(18, 2) (presisi 2 angka sen eksak).
 -- 2. Seluruh tabel mendukung isolasi multi-pengguna berbasis Supabase Auth
 --    melalui kolom `user_id UUID` + Row Level Security (RLS) ketat.
 -- 3. Schema bersifat idempotent (`CREATE TABLE IF NOT EXISTS`, `CREATE INDEX IF NOT EXISTS`).
@@ -14,22 +14,22 @@ CREATE TABLE IF NOT EXISTS public.budget_periods (
     user_id UUID NOT NULL DEFAULT auth.uid() REFERENCES auth.users(id) ON DELETE CASCADE,
     year INTEGER NOT NULL CHECK (year >= 2000 AND year <= 2100),
     month INTEGER NOT NULL CHECK (month >= 1 AND month <= 12),
-    monthly_budget BIGINT NOT NULL CHECK (monthly_budget > 0),
-    default_daily_budget BIGINT NOT NULL CHECK (default_daily_budget > 0),
+    monthly_budget NUMERIC(18, 2) NOT NULL CHECK (monthly_budget > 0),
+    default_daily_budget NUMERIC(18, 2) NOT NULL CHECK (default_daily_budget > 0),
     savings_percentage INTEGER NOT NULL DEFAULT 80
         CHECK (savings_percentage >= 0 AND savings_percentage <= 100),
     reward_percentage INTEGER NOT NULL DEFAULT 10
         CHECK (reward_percentage >= 0 AND reward_percentage <= 100),
     next_month_buffer_percentage INTEGER NOT NULL DEFAULT 10
         CHECK (next_month_buffer_percentage >= 0 AND next_month_buffer_percentage <= 100),
-    maximum_reward BIGINT NOT NULL DEFAULT 100000 CHECK (maximum_reward >= 0),
+    maximum_reward NUMERIC(18, 2) NOT NULL DEFAULT 100000 CHECK (maximum_reward >= 0),
     period_closed BOOLEAN NOT NULL DEFAULT FALSE,
     closed_at TIMESTAMPTZ NULL,
     rollover_release_percentage INTEGER NOT NULL DEFAULT 100
         CHECK (rollover_release_percentage >= 0 AND rollover_release_percentage <= 100),
-    max_daily_rollover_cap BIGINT NULL
+    max_daily_rollover_cap NUMERIC(18, 2) NULL
         CHECK (max_daily_rollover_cap IS NULL OR max_daily_rollover_cap > 0),
-    protected_savings_buffer BIGINT NOT NULL DEFAULT 0
+    protected_savings_buffer NUMERIC(18, 2) NOT NULL DEFAULT 0
         CHECK (protected_savings_buffer >= 0),
     reward_disbursed_at TIMESTAMPTZ NULL,
     funding_mode TEXT NOT NULL DEFAULT 'manual'
@@ -61,8 +61,8 @@ CREATE TABLE IF NOT EXISTS public.accounts (
     name TEXT NOT NULL,
     account_type TEXT NOT NULL
         CHECK (account_type IN ('bank', 'ewallet', 'cash', 'savings', 'reward_wallet')),
-    initial_balance BIGINT NOT NULL DEFAULT 0 CHECK (initial_balance >= 0),
-    current_balance BIGINT NOT NULL DEFAULT 0,
+    initial_balance NUMERIC(18, 2) NOT NULL DEFAULT 0 CHECK (initial_balance >= 0),
+    current_balance NUMERIC(18, 2) NOT NULL DEFAULT 0,
     is_active BOOLEAN NOT NULL DEFAULT TRUE,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -76,7 +76,7 @@ CREATE TABLE IF NOT EXISTS public.transactions (
     transaction_date DATE NOT NULL,
     transaction_type TEXT NOT NULL DEFAULT 'expense'
         CHECK (transaction_type IN ('expense')),
-    amount BIGINT NOT NULL CHECK (amount > 0),
+    amount NUMERIC(18, 2) NOT NULL CHECK (amount > 0),
     category_id BIGINT NULL REFERENCES public.categories(id) ON DELETE RESTRICT,
     account_id BIGINT NULL REFERENCES public.accounts(id) ON DELETE SET NULL,
     description TEXT NOT NULL DEFAULT '',
@@ -95,7 +95,7 @@ CREATE TABLE IF NOT EXISTS public.income_entries (
     period_id BIGINT NULL REFERENCES public.budget_periods(id) ON DELETE SET NULL,
     account_id BIGINT NOT NULL REFERENCES public.accounts(id) ON DELETE RESTRICT,
     date DATE NOT NULL,
-    amount BIGINT NOT NULL CHECK (amount > 0),
+    amount NUMERIC(18, 2) NOT NULL CHECK (amount > 0),
     source TEXT NOT NULL,
     notes TEXT NOT NULL DEFAULT '',
     is_deleted BOOLEAN NOT NULL DEFAULT FALSE,
@@ -110,8 +110,8 @@ CREATE TABLE IF NOT EXISTS public.account_transfers (
     from_account_id BIGINT NOT NULL REFERENCES public.accounts(id) ON DELETE RESTRICT,
     to_account_id BIGINT NOT NULL REFERENCES public.accounts(id) ON DELETE RESTRICT,
     date DATE NOT NULL,
-    amount BIGINT NOT NULL CHECK (amount > 0),
-    fee_amount BIGINT NOT NULL DEFAULT 0 CHECK (fee_amount >= 0),
+    amount NUMERIC(18, 2) NOT NULL CHECK (amount > 0),
+    fee_amount NUMERIC(18, 2) NOT NULL DEFAULT 0 CHECK (fee_amount >= 0),
     fee_transaction_id BIGINT NULL REFERENCES public.transactions(id) ON DELETE SET NULL,
     notes TEXT NOT NULL DEFAULT '',
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -124,9 +124,9 @@ CREATE TABLE IF NOT EXISTS public.balance_reconciliations (
     user_id UUID NOT NULL DEFAULT auth.uid() REFERENCES auth.users(id) ON DELETE CASCADE,
     account_id BIGINT NOT NULL REFERENCES public.accounts(id) ON DELETE RESTRICT,
     date DATE NOT NULL,
-    system_balance BIGINT NOT NULL,
-    actual_balance BIGINT NOT NULL CHECK (actual_balance >= 0),
-    discrepancy_amount BIGINT NOT NULL,
+    system_balance NUMERIC(18, 2) NOT NULL,
+    actual_balance NUMERIC(18, 2) NOT NULL CHECK (actual_balance >= 0),
+    discrepancy_amount NUMERIC(18, 2) NOT NULL,
     notes TEXT NOT NULL DEFAULT '',
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
@@ -171,7 +171,7 @@ CREATE INDEX IF NOT EXISTS idx_pg_reconciliations_account_date
     ON public.balance_reconciliations (user_id, account_id, date);
 
 -- ============================================================================
--- Row Level Security (RLS) Policies — Isolasi Data per Pengguna (Supabase Auth)
+-- Row Level Security (RLS) Policies - Isolasi Data per Pengguna (Supabase Auth)
 -- ============================================================================
 ALTER TABLE public.budget_periods ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.categories ENABLE ROW LEVEL SECURITY;
@@ -240,7 +240,7 @@ CREATE TABLE IF NOT EXISTS public.budget_allocations (
     month INTEGER NOT NULL CHECK (month >= 1 AND month <= 12),
     category_id BIGINT NOT NULL REFERENCES public.categories(id) ON DELETE CASCADE,
     percentage INTEGER NOT NULL DEFAULT 0 CHECK (percentage >= 0 AND percentage <= 100),
-    allocated_amount BIGINT NOT NULL DEFAULT 0 CHECK (allocated_amount >= 0),
+    allocated_amount NUMERIC(18, 2) NOT NULL DEFAULT 0 CHECK (allocated_amount >= 0),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     UNIQUE (user_id, year, month, category_id)
 );
@@ -252,7 +252,7 @@ CREATE TABLE IF NOT EXISTS public.budget_funding_sources (
     month INTEGER NOT NULL CHECK (month >= 1 AND month <= 12),
     account_id BIGINT NOT NULL REFERENCES public.accounts(id) ON DELETE CASCADE,
     percentage INTEGER NOT NULL DEFAULT 0 CHECK (percentage >= 0 AND percentage <= 100),
-    drawn_amount BIGINT NOT NULL DEFAULT 0 CHECK (drawn_amount >= 0),
+    drawn_amount NUMERIC(18, 2) NOT NULL DEFAULT 0 CHECK (drawn_amount >= 0),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     UNIQUE (user_id, year, month, account_id)
 );
@@ -265,9 +265,9 @@ CREATE TABLE IF NOT EXISTS public.reimbursements (
     counterparty TEXT NOT NULL,
     description TEXT NOT NULL DEFAULT '',
     category_id BIGINT NULL REFERENCES public.categories(id) ON DELETE SET NULL,
-    total_amount BIGINT NOT NULL CHECK (total_amount > 0),
-    personal_share BIGINT NOT NULL DEFAULT 0 CHECK (personal_share >= 0),
-    reimbursable_amount BIGINT NOT NULL CHECK (reimbursable_amount > 0),
+    total_amount NUMERIC(18, 2) NOT NULL CHECK (total_amount > 0),
+    personal_share NUMERIC(18, 2) NOT NULL DEFAULT 0 CHECK (personal_share >= 0),
+    reimbursable_amount NUMERIC(18, 2) NOT NULL CHECK (reimbursable_amount > 0),
     split_count INTEGER NOT NULL DEFAULT 1 CHECK (split_count >= 1),
     account_id BIGINT NULL REFERENCES public.accounts(id) ON DELETE SET NULL,
     linked_transaction_id BIGINT NULL REFERENCES public.transactions(id) ON DELETE SET NULL,
@@ -286,8 +286,8 @@ CREATE TABLE IF NOT EXISTS public.wealth_assets (
     asset_group TEXT NOT NULL CHECK (asset_group IN ('investment', 'fixed')),
     category TEXT NOT NULL,
     name TEXT NOT NULL,
-    current_value BIGINT NOT NULL DEFAULT 0 CHECK (current_value >= 0),
-    acquisition_value BIGINT NOT NULL DEFAULT 0 CHECK (acquisition_value >= 0),
+    current_value NUMERIC(18, 2) NOT NULL DEFAULT 0 CHECK (current_value >= 0),
+    acquisition_value NUMERIC(18, 2) NOT NULL DEFAULT 0 CHECK (acquisition_value >= 0),
     updated_date DATE NOT NULL DEFAULT CURRENT_DATE,
     notes TEXT NOT NULL DEFAULT '',
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -300,8 +300,8 @@ CREATE TABLE IF NOT EXISTS public.wealth_liabilities (
     liability_group TEXT NOT NULL CHECK (liability_group IN ('short_term', 'long_term')),
     category TEXT NOT NULL,
     name TEXT NOT NULL,
-    remaining_amount BIGINT NOT NULL DEFAULT 0 CHECK (remaining_amount >= 0),
-    monthly_installment BIGINT NOT NULL DEFAULT 0 CHECK (monthly_installment >= 0),
+    remaining_amount NUMERIC(18, 2) NOT NULL DEFAULT 0 CHECK (remaining_amount >= 0),
+    monthly_installment NUMERIC(18, 2) NOT NULL DEFAULT 0 CHECK (monthly_installment >= 0),
     due_date DATE NULL,
     notes TEXT NOT NULL DEFAULT '',
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -314,23 +314,40 @@ CREATE TABLE IF NOT EXISTS public.net_worth_snapshots (
     year INTEGER NOT NULL CHECK (year >= 2000 AND year <= 2100),
     month INTEGER NOT NULL CHECK (month >= 1 AND month <= 12),
     snapshot_date DATE NOT NULL,
-    cash_assets BIGINT NOT NULL DEFAULT 0,
-    investment_assets BIGINT NOT NULL DEFAULT 0,
-    fixed_assets BIGINT NOT NULL DEFAULT 0,
-    total_assets BIGINT NOT NULL DEFAULT 0,
-    short_term_liabilities BIGINT NOT NULL DEFAULT 0,
-    long_term_liabilities BIGINT NOT NULL DEFAULT 0,
-    total_liabilities BIGINT NOT NULL DEFAULT 0,
-    net_worth BIGINT NOT NULL DEFAULT 0,
+    cash_assets NUMERIC(18, 2) NOT NULL DEFAULT 0,
+    investment_assets NUMERIC(18, 2) NOT NULL DEFAULT 0,
+    fixed_assets NUMERIC(18, 2) NOT NULL DEFAULT 0,
+    total_assets NUMERIC(18, 2) NOT NULL DEFAULT 0,
+    short_term_liabilities NUMERIC(18, 2) NOT NULL DEFAULT 0,
+    long_term_liabilities NUMERIC(18, 2) NOT NULL DEFAULT 0,
+    total_liabilities NUMERIC(18, 2) NOT NULL DEFAULT 0,
+    net_worth NUMERIC(18, 2) NOT NULL DEFAULT 0,
     notes TEXT NOT NULL DEFAULT '',
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     UNIQUE (user_id, year, month)
 );
 
+CREATE TABLE IF NOT EXISTS public.financial_goals (
+    id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    user_id UUID NOT NULL DEFAULT auth.uid() REFERENCES auth.users(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    category TEXT NOT NULL DEFAULT 'Target Lainnya',
+    target_amount NUMERIC(18, 2) NOT NULL CHECK (target_amount > 0),
+    current_amount NUMERIC(18, 2) NOT NULL DEFAULT 0 CHECK (current_amount >= 0),
+    monthly_contribution NUMERIC(18, 2) NOT NULL DEFAULT 0 CHECK (monthly_contribution >= 0),
+    target_date DATE NULL,
+    notes TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 CREATE INDEX IF NOT EXISTS idx_pg_reimbursements_user_status
     ON public.reimbursements (user_id, status, direction)
     WHERE deleted_at IS NULL;
+
+CREATE INDEX IF NOT EXISTS idx_pg_financial_goals_user
+    ON public.financial_goals (user_id, category);
 
 ALTER TABLE public.budget_allocations ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.budget_funding_sources ENABLE ROW LEVEL SECURITY;
@@ -338,6 +355,7 @@ ALTER TABLE public.reimbursements ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.wealth_assets ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.wealth_liabilities ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.net_worth_snapshots ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.financial_goals ENABLE ROW LEVEL SECURITY;
 
 DROP POLICY IF EXISTS budget_allocations_owner_policy ON public.budget_allocations;
 CREATE POLICY budget_allocations_owner_policy ON public.budget_allocations
@@ -374,4 +392,55 @@ CREATE POLICY net_worth_snapshots_owner_policy ON public.net_worth_snapshots
     FOR ALL TO authenticated
     USING (auth.uid() = user_id)
     WITH CHECK (auth.uid() = user_id);
+
+DROP POLICY IF EXISTS financial_goals_owner_policy ON public.financial_goals;
+CREATE POLICY financial_goals_owner_policy ON public.financial_goals
+    FOR ALL TO authenticated
+    USING (auth.uid() = user_id)
+    WITH CHECK (auth.uid() = user_id);
+
+-- Migrasi aman untuk database PostgreSQL lama (mengubah kolom BIGINT ke NUMERIC(18, 2))
+ALTER TABLE public.budget_periods
+    ALTER COLUMN monthly_budget TYPE NUMERIC(18, 2),
+    ALTER COLUMN default_daily_budget TYPE NUMERIC(18, 2),
+    ALTER COLUMN maximum_reward TYPE NUMERIC(18, 2),
+    ALTER COLUMN max_daily_rollover_cap TYPE NUMERIC(18, 2),
+    ALTER COLUMN protected_savings_buffer TYPE NUMERIC(18, 2);
+ALTER TABLE public.accounts
+    ALTER COLUMN initial_balance TYPE NUMERIC(18, 2),
+    ALTER COLUMN current_balance TYPE NUMERIC(18, 2);
+ALTER TABLE public.transactions
+    ALTER COLUMN amount TYPE NUMERIC(18, 2);
+ALTER TABLE public.income_entries
+    ALTER COLUMN amount TYPE NUMERIC(18, 2);
+ALTER TABLE public.account_transfers
+    ALTER COLUMN amount TYPE NUMERIC(18, 2),
+    ALTER COLUMN fee_amount TYPE NUMERIC(18, 2);
+ALTER TABLE public.balance_reconciliations
+    ALTER COLUMN system_balance TYPE NUMERIC(18, 2),
+    ALTER COLUMN actual_balance TYPE NUMERIC(18, 2),
+    ALTER COLUMN discrepancy_amount TYPE NUMERIC(18, 2);
+ALTER TABLE public.budget_allocations
+    ALTER COLUMN allocated_amount TYPE NUMERIC(18, 2);
+ALTER TABLE public.budget_funding_sources
+    ALTER COLUMN drawn_amount TYPE NUMERIC(18, 2);
+ALTER TABLE public.reimbursements
+    ALTER COLUMN total_amount TYPE NUMERIC(18, 2),
+    ALTER COLUMN personal_share TYPE NUMERIC(18, 2),
+    ALTER COLUMN reimbursable_amount TYPE NUMERIC(18, 2);
+ALTER TABLE public.wealth_assets
+    ALTER COLUMN current_value TYPE NUMERIC(18, 2),
+    ALTER COLUMN acquisition_value TYPE NUMERIC(18, 2);
+ALTER TABLE public.wealth_liabilities
+    ALTER COLUMN remaining_amount TYPE NUMERIC(18, 2),
+    ALTER COLUMN monthly_installment TYPE NUMERIC(18, 2);
+ALTER TABLE public.net_worth_snapshots
+    ALTER COLUMN cash_assets TYPE NUMERIC(18, 2),
+    ALTER COLUMN investment_assets TYPE NUMERIC(18, 2),
+    ALTER COLUMN fixed_assets TYPE NUMERIC(18, 2),
+    ALTER COLUMN total_assets TYPE NUMERIC(18, 2),
+    ALTER COLUMN short_term_liabilities TYPE NUMERIC(18, 2),
+    ALTER COLUMN long_term_liabilities TYPE NUMERIC(18, 2),
+    ALTER COLUMN total_liabilities TYPE NUMERIC(18, 2),
+    ALTER COLUMN net_worth TYPE NUMERIC(18, 2);
 

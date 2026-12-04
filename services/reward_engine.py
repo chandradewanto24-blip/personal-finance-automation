@@ -15,7 +15,7 @@ Aturan bisnis utama:
 from __future__ import annotations
 
 from datetime import date
-from decimal import Decimal
+from decimal import ROUND_FLOOR, Decimal
 
 from config.settings import REWARD_POLICY, RewardPolicyConfig
 from models.domain import (
@@ -25,47 +25,62 @@ from models.domain import (
     Transaction,
 )
 from utils.date_utils import get_month_date_range, resolve_elapsed_days
-from utils.formatting import format_percentage, format_rupiah, safe_float
+from utils.formatting import (
+    MoneyAmount,
+    format_percentage,
+    format_rupiah,
+    safe_float,
+    to_money_decimal,
+    to_money_number,
+)
 
 
 def compute_savings_allocation_split(
-    verified_monthly_savings: int,
+    verified_monthly_savings: MoneyAmount,
     *,
     savings_percentage: int,
     reward_percentage: int,
     next_month_buffer_percentage: int,
-    maximum_reward: int,
-) -> tuple[int, int, int, bool]:
-    """Menghitung pembagian integer rupiah: (savings, reward, next_month_buffer, cap_applied).
+    maximum_reward: MoneyAmount,
+) -> tuple[MoneyAmount, MoneyAmount, MoneyAmount, bool]:
+    """Menghitung pembagian rupiah (mendukung presisi sen): (savings, reward, next_month_buffer, cap_applied).
 
-    Metode pembulatan terdokumentasi:
-    1. Jika verified_monthly_savings <= 0: seluruh alokasi bernilai 0.
-    2. raw_reward = (verified_monthly_savings * reward_percentage) // 100  (floor integer)
-    3. reward_allowance = min(raw_reward, maximum_reward)
-    4. next_month_buffer = (verified_monthly_savings * next_month_buffer_percentage) // 100
-    5. savings_allocation = verified_monthly_savings - reward_allowance - next_month_buffer
-
-    Dengan metode ini:
-    - Reward tidak pernah melebihi persentase target maupun cap `maximum_reward`.
-    - Sisa pembulatan (residual rounding) dan kelebihan akibat cap otomatis masuk
-      ke `savings_allocation` sehingga total alokasi selalu tepat sama dengan
-      `verified_monthly_savings`.
+    Untuk nominal bulat, pembulatan tetap tepat ke satuan rupiah (floor integer) sehingga
+    seluruh invarian matematis lama tetap 100% identik; untuk nominal dengan sen, pembulatan
+    tepat ke 2 angka desimal (0,01) dengan sisa pembulatan masuk ke tabungan.
     """
     if savings_percentage + reward_percentage + next_month_buffer_percentage != 100:
         raise ValueError(
             "Total persentase alokasi (savings + reward + next_month_buffer) harus tepat 100%."
         )
 
-    if verified_monthly_savings <= 0:
+    savings_d = to_money_decimal(verified_monthly_savings)
+    if savings_d <= Decimal("0.00"):
         return 0, 0, 0, False
 
-    raw_reward = (verified_monthly_savings * reward_percentage) // 100
-    cap_applied = raw_reward > maximum_reward
-    reward_allowance = min(raw_reward, maximum_reward)
-    next_month_buffer = (verified_monthly_savings * next_month_buffer_percentage) // 100
-    savings_allocation = verified_monthly_savings - reward_allowance - next_month_buffer
+    max_reward_d = to_money_decimal(maximum_reward)
+    unit = (
+        Decimal("1")
+        if savings_d == savings_d.to_integral_value() and max_reward_d == max_reward_d.to_integral_value()
+        else Decimal("0.01")
+    )
 
-    return savings_allocation, reward_allowance, next_month_buffer, cap_applied
+    raw_reward_d = ((savings_d * Decimal(reward_percentage)) / Decimal(100)).quantize(
+        unit, rounding=ROUND_FLOOR
+    )
+    cap_applied = raw_reward_d > max_reward_d
+    reward_d = min(raw_reward_d, max_reward_d)
+    buffer_d = ((savings_d * Decimal(next_month_buffer_percentage)) / Decimal(100)).quantize(
+        unit, rounding=ROUND_FLOOR
+    )
+    savings_alloc_d = savings_d - reward_d - buffer_d
+
+    return (
+        to_money_number(savings_alloc_d),
+        to_money_number(reward_d),
+        to_money_number(buffer_d),
+        cap_applied,
+    )
 
 
 def evaluate_reward(
@@ -92,10 +107,11 @@ def evaluate_reward(
     incomplete_count = sum(1 for tx in active_month_txs if not tx.is_complete)
     uncategorized_count = sum(1 for tx in active_month_txs if tx.category_id is None)
     invalid_amount_count = sum(
-        1 for tx in active_month_txs if isinstance(tx.amount, bool) or tx.amount <= 0
+        1 for tx in active_month_txs if isinstance(tx.amount, bool) or to_money_decimal(tx.amount) <= Decimal("0.00")
     )
 
-    verified_savings = period.monthly_budget - monthly_summary.expenses_to_date
+    verified_savings_d = to_money_decimal(period.monthly_budget) - to_money_decimal(monthly_summary.expenses_to_date)
+    verified_savings = to_money_number(verified_savings_d)
     min_adherence = reward_policy.min_daily_adherence_pct
     min_adherence_float = safe_float(min_adherence)
 

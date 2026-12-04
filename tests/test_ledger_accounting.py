@@ -29,8 +29,8 @@ def test_account_crud_and_expense_balance_lifecycle(
         service.create_account(name="bank bca", account_type="bank", initial_balance=0)
     with pytest.raises(ValidationError, match="Tipe akun"):
         service.create_account(name="Crypto", account_type="crypto", initial_balance=0)
-    with pytest.raises(ValidationError, match="float|desimal"):
-        service.create_account(name="Dompet", account_type="cash", initial_balance=10_000.5)  # type: ignore[arg-type]
+    with pytest.raises(ValidationError, match="2 angka di belakang koma|desimal"):
+        service.create_account(name="Dompet", account_type="cash", initial_balance=10_000.555)
 
     # Catat pengeluaran Rp75.000 dari Bank BCA
     tx = service.record_expense(
@@ -365,4 +365,4 @@ def test_migration_003_idempotent_and_upgrades_legacy_v002_database(tmp_path: Pa
     conn = sqlite3.connect(str(db_file))
     versions = [r[0] for r in conn.execute("SELECT version FROM schema_migrations ORDER BY version;").fetchall()]
     conn.close()
-    assert versions == ["001", "002", "003", "004"]
+    assert versions == ["001", "002", "003", "004", "005"]

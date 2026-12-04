@@ -15,7 +15,9 @@ from models.domain import (
     BudgetFundingSource,
     BudgetPeriod,
     Category,
+    FinancialGoal,
     IncomeEntry,
+    MoneyAmount,
     NetWorthSnapshot,
     ReimbursementEntry,
     Transaction,
@@ -35,7 +37,7 @@ from repositories.interfaces import (
     TransferRepository,
     WealthRepository,
 )
-
+from utils.formatting import to_money_number
 
 
 def _utc_now_iso() -> str:
@@ -62,12 +64,12 @@ class SQLiteBudgetPeriodRepository(BudgetPeriodRepository):
             id=int(row["id"]),
             year=int(row["year"]),
             month=int(row["month"]),
-            monthly_budget=int(row["monthly_budget"]),
-            default_daily_budget=int(row["default_daily_budget"]),
+            monthly_budget=to_money_number(row["monthly_budget"]),
+            default_daily_budget=to_money_number(row["default_daily_budget"]),
             savings_percentage=int(row["savings_percentage"]),
             reward_percentage=int(row["reward_percentage"]),
             next_month_buffer_percentage=int(row["next_month_buffer_percentage"]),
-            maximum_reward=int(row["maximum_reward"]),
+            maximum_reward=to_money_number(row["maximum_reward"]),
             period_closed=bool(row["period_closed"]) if "period_closed" in keys else False,
             closed_at=_parse_dt(row["closed_at"]) if "closed_at" in keys else None,
             rollover_release_percentage=(
@@ -75,9 +77,9 @@ class SQLiteBudgetPeriodRepository(BudgetPeriodRepository):
                 if "rollover_release_percentage" in keys and row["rollover_release_percentage"] is not None
                 else 100
             ),
-            max_daily_rollover_cap=int(raw_cap) if raw_cap is not None else None,
+            max_daily_rollover_cap=to_money_number(raw_cap) if raw_cap is not None else None,
             protected_savings_buffer=(
-                int(row["protected_savings_buffer"])
+                to_money_number(row["protected_savings_buffer"])
                 if "protected_savings_buffer" in keys and row["protected_savings_buffer"] is not None
                 else 0
             ),
@@ -368,7 +370,7 @@ class SQLiteTransactionRepository(TransactionRepository):
             id=int(row["id"]),
             transaction_date=date.fromisoformat(str(row["transaction_date"])),
             transaction_type=str(row["transaction_type"]),
-            amount=int(row["amount"]),
+            amount=to_money_number(row["amount"]),
             category_id=int(row["category_id"]) if row["category_id"] is not None else None,
             description=str(row["description"]),
             is_reward=bool(row["is_reward"]),
@@ -597,8 +599,8 @@ class SQLiteAccountRepository(AccountRepository):
             id=int(row["id"]),
             name=str(row["name"]),
             account_type=str(row["account_type"]),
-            initial_balance=int(row["initial_balance"]),
-            current_balance=int(row["current_balance"]),
+            initial_balance=to_money_number(row["initial_balance"]),
+            current_balance=to_money_number(row["current_balance"]),
             is_active=bool(row["is_active"]),
             created_at=_parse_dt(row["created_at"]),
             updated_at=_parse_dt(row["updated_at"]),
@@ -629,6 +631,7 @@ class SQLiteAccountRepository(AccountRepository):
 
     def create(self, account: Account) -> Account:
         now_iso = _utc_now_iso()
+        init_bal = to_money_number(account.initial_balance)
         with self._cm.connection() as conn:
             cursor = conn.execute(
                 """
@@ -641,8 +644,8 @@ class SQLiteAccountRepository(AccountRepository):
                 (
                     account.name.strip(),
                     account.account_type,
-                    account.initial_balance,
-                    account.initial_balance,
+                    init_bal,
+                    init_bal,
                     1 if account.is_active else 0,
                     now_iso,
                     now_iso,
@@ -660,10 +663,11 @@ class SQLiteAccountRepository(AccountRepository):
         *,
         name: str,
         account_type: str,
-        initial_balance: int,
+        initial_balance: MoneyAmount,
         is_active: bool,
     ) -> Account:
         now_iso = _utc_now_iso()
+        clean_init = to_money_number(initial_balance)
         with self._cm.connection() as conn:
             cursor = conn.execute(
                 """
@@ -671,7 +675,7 @@ class SQLiteAccountRepository(AccountRepository):
                 SET name = ?, account_type = ?, initial_balance = ?, is_active = ?, updated_at = ?
                 WHERE id = ?;
                 """,
-                (name.strip(), account_type, int(initial_balance), 1 if is_active else 0, now_iso, account_id),
+                (name.strip(), account_type, clean_init, 1 if is_active else 0, now_iso, account_id),
             )
             if cursor.rowcount == 0:
                 raise LookupError(f"Akun ID {account_id} tidak ditemukan.")
@@ -795,7 +799,7 @@ class SQLiteAccountRepository(AccountRepository):
 
         if calc_row is None:
             raise LookupError(f"Akun ID {account_id} tidak ditemukan.")
-        computed = int(calc_row["computed_balance"])
+        computed = to_money_number(calc_row["computed_balance"])
         conn.execute(
             """
             UPDATE accounts
@@ -840,7 +844,7 @@ class SQLiteIncomeRepository(IncomeRepository):
             period_id=int(row["period_id"]) if row["period_id"] is not None else None,
             account_id=int(row["account_id"]),
             entry_date=date.fromisoformat(str(row["date"])),
-            amount=int(row["amount"]),
+            amount=to_money_number(row["amount"]),
             source=str(row["source"]),
             notes=str(row["notes"]),
             is_deleted=bool(row["is_deleted"]),
@@ -868,7 +872,7 @@ class SQLiteIncomeRepository(IncomeRepository):
                     income.period_id,
                     income.account_id,
                     income.entry_date.isoformat(),
-                    income.amount,
+                    to_money_number(income.amount),
                     income.source,
                     income.notes,
                     income.idempotency_hash,
@@ -958,8 +962,8 @@ class SQLiteTransferRepository(TransferRepository):
             from_account_id=int(row["from_account_id"]),
             to_account_id=int(row["to_account_id"]),
             transfer_date=date.fromisoformat(str(row["date"])),
-            amount=int(row["amount"]),
-            fee_amount=int(row["fee_amount"]),
+            amount=to_money_number(row["amount"]),
+            fee_amount=to_money_number(row["fee_amount"]),
             notes=str(row["notes"]),
             fee_transaction_id=(
                 int(row["fee_transaction_id"]) if row["fee_transaction_id"] is not None else None
@@ -988,8 +992,8 @@ class SQLiteTransferRepository(TransferRepository):
                     transfer.from_account_id,
                     transfer.to_account_id,
                     transfer.transfer_date.isoformat(),
-                    transfer.amount,
-                    transfer.fee_amount,
+                    to_money_number(transfer.amount),
+                    to_money_number(transfer.fee_amount),
                     transfer.fee_transaction_id,
                     transfer.notes,
                     now_iso,
@@ -1043,9 +1047,9 @@ class SQLiteReconciliationRepository(ReconciliationRepository):
             id=int(row["id"]),
             account_id=int(row["account_id"]),
             reconciliation_date=date.fromisoformat(str(row["date"])),
-            system_balance=int(row["system_balance"]),
-            actual_balance=int(row["actual_balance"]),
-            discrepancy_amount=int(row["discrepancy_amount"]),
+            system_balance=to_money_number(row["system_balance"]),
+            actual_balance=to_money_number(row["actual_balance"]),
+            discrepancy_amount=to_money_number(row["discrepancy_amount"]),
             notes=str(row["notes"]),
             created_at=_parse_dt(row["created_at"]),
             account_name=str(row["account_name"]) if row["account_name"] is not None else None,
@@ -1065,9 +1069,9 @@ class SQLiteReconciliationRepository(ReconciliationRepository):
                 (
                     reconciliation.account_id,
                     reconciliation.reconciliation_date.isoformat(),
-                    reconciliation.system_balance,
-                    reconciliation.actual_balance,
-                    reconciliation.discrepancy_amount,
+                    to_money_number(reconciliation.system_balance),
+                    to_money_number(reconciliation.actual_balance),
+                    to_money_number(reconciliation.discrepancy_amount),
                     reconciliation.notes,
                     now_iso,
                 ),
@@ -1105,7 +1109,7 @@ class SQLiteBudgetPlannerRepository(BudgetPlannerRepository):
             month=int(row["month"]),
             category_id=int(row["category_id"]),
             percentage=int(row["percentage"]),
-            allocated_amount=int(row["allocated_amount"]),
+            allocated_amount=to_money_number(row["allocated_amount"]),
             category_name=str(row["category_name"]) if row["category_name"] is not None else None,
             updated_at=_parse_dt(row["updated_at"]),
         )
@@ -1118,7 +1122,7 @@ class SQLiteBudgetPlannerRepository(BudgetPlannerRepository):
             month=int(row["month"]),
             account_id=int(row["account_id"]),
             percentage=int(row["percentage"]),
-            drawn_amount=int(row["drawn_amount"]),
+            drawn_amount=to_money_number(row["drawn_amount"]),
             account_name=str(row["account_name"]) if row["account_name"] is not None else None,
             updated_at=_parse_dt(row["updated_at"]),
         )
@@ -1180,7 +1184,7 @@ class SQLiteBudgetPlannerRepository(BudgetPlannerRepository):
                         month,
                         int(item.category_id),
                         int(item.percentage),
-                        int(item.allocated_amount),
+                        to_money_number(item.allocated_amount),
                         now_iso,
                     ),
                 )
@@ -1243,7 +1247,7 @@ class SQLiteBudgetPlannerRepository(BudgetPlannerRepository):
                         month,
                         int(item.account_id),
                         int(item.percentage),
-                        int(item.drawn_amount),
+                        to_money_number(item.drawn_amount),
                         now_iso,
                     ),
                 )
@@ -1277,9 +1281,9 @@ class SQLiteReimbursementRepository(ReimbursementRepository):
             counterparty=str(row["counterparty"]),
             description=str(row["description"]),
             category_id=int(row["category_id"]) if row["category_id"] is not None else None,
-            total_amount=int(row["total_amount"]),
-            personal_share=int(row["personal_share"]),
-            reimbursable_amount=int(row["reimbursable_amount"]),
+            total_amount=to_money_number(row["total_amount"]),
+            personal_share=to_money_number(row["personal_share"]),
+            reimbursable_amount=to_money_number(row["reimbursable_amount"]),
             split_count=int(row["split_count"]),
             account_id=int(row["account_id"]) if row["account_id"] is not None else None,
             linked_transaction_id=(
@@ -1367,9 +1371,9 @@ class SQLiteReimbursementRepository(ReimbursementRepository):
                     entry.counterparty,
                     entry.description,
                     entry.category_id,
-                    int(entry.total_amount),
-                    int(entry.personal_share),
-                    int(entry.reimbursable_amount),
+                    to_money_number(entry.total_amount),
+                    to_money_number(entry.personal_share),
+                    to_money_number(entry.reimbursable_amount),
                     int(entry.split_count),
                     entry.account_id,
                     entry.linked_transaction_id,
@@ -1416,9 +1420,9 @@ class SQLiteReimbursementRepository(ReimbursementRepository):
                     entry.counterparty,
                     entry.description,
                     entry.category_id,
-                    int(entry.total_amount),
-                    int(entry.personal_share),
-                    int(entry.reimbursable_amount),
+                    to_money_number(entry.total_amount),
+                    to_money_number(entry.personal_share),
+                    to_money_number(entry.reimbursable_amount),
                     int(entry.split_count),
                     entry.account_id,
                     entry.linked_transaction_id,
@@ -1511,7 +1515,7 @@ class SQLiteReimbursementRepository(ReimbursementRepository):
 
 
 class SQLiteWealthRepository(WealthRepository):
-    """Implementasi SQLite untuk `wealth_assets`, `wealth_liabilities`, dan `net_worth_snapshots`."""
+    """Implementasi SQLite untuk `wealth_assets`, `wealth_liabilities`, `net_worth_snapshots`, dan `financial_goals`."""
 
     def __init__(self, conn_manager: SQLiteConnectionManager) -> None:
         self._cm = conn_manager
@@ -1523,8 +1527,8 @@ class SQLiteWealthRepository(WealthRepository):
             asset_group=str(row["asset_group"]),
             category=str(row["category"]),
             name=str(row["name"]),
-            current_value=int(row["current_value"]),
-            acquisition_value=int(row["acquisition_value"]),
+            current_value=to_money_number(row["current_value"]),
+            acquisition_value=to_money_number(row["acquisition_value"]),
             updated_date=date.fromisoformat(str(row["updated_date"])),
             notes=str(row["notes"]),
             created_at=_parse_dt(row["created_at"]),
@@ -1538,8 +1542,8 @@ class SQLiteWealthRepository(WealthRepository):
             liability_group=str(row["liability_group"]),
             category=str(row["category"]),
             name=str(row["name"]),
-            remaining_amount=int(row["remaining_amount"]),
-            monthly_installment=int(row["monthly_installment"]),
+            remaining_amount=to_money_number(row["remaining_amount"]),
+            monthly_installment=to_money_number(row["monthly_installment"]),
             due_date=date.fromisoformat(str(row["due_date"])) if row["due_date"] else None,
             notes=str(row["notes"]),
             created_at=_parse_dt(row["created_at"]),
@@ -1553,14 +1557,29 @@ class SQLiteWealthRepository(WealthRepository):
             year=int(row["year"]),
             month=int(row["month"]),
             snapshot_date=date.fromisoformat(str(row["snapshot_date"])),
-            cash_assets=int(row["cash_assets"]),
-            investment_assets=int(row["investment_assets"]),
-            fixed_assets=int(row["fixed_assets"]),
-            total_assets=int(row["total_assets"]),
-            short_term_liabilities=int(row["short_term_liabilities"]),
-            long_term_liabilities=int(row["long_term_liabilities"]),
-            total_liabilities=int(row["total_liabilities"]),
-            net_worth=int(row["net_worth"]),
+            cash_assets=to_money_number(row["cash_assets"]),
+            investment_assets=to_money_number(row["investment_assets"]),
+            fixed_assets=to_money_number(row["fixed_assets"]),
+            total_assets=to_money_number(row["total_assets"]),
+            short_term_liabilities=to_money_number(row["short_term_liabilities"]),
+            long_term_liabilities=to_money_number(row["long_term_liabilities"]),
+            total_liabilities=to_money_number(row["total_liabilities"]),
+            net_worth=to_money_number(row["net_worth"]),
+            notes=str(row["notes"]),
+            created_at=_parse_dt(row["created_at"]),
+            updated_at=_parse_dt(row["updated_at"]),
+        )
+
+    @staticmethod
+    def _row_to_goal(row: sqlite3.Row) -> FinancialGoal:
+        return FinancialGoal(
+            id=int(row["id"]),
+            name=str(row["name"]),
+            category=str(row["category"]),
+            target_amount=to_money_number(row["target_amount"]),
+            current_amount=to_money_number(row["current_amount"]),
+            monthly_contribution=to_money_number(row["monthly_contribution"]),
+            target_date=date.fromisoformat(str(row["target_date"])) if row["target_date"] else None,
             notes=str(row["notes"]),
             created_at=_parse_dt(row["created_at"]),
             updated_at=_parse_dt(row["updated_at"]),
@@ -1598,8 +1617,8 @@ class SQLiteWealthRepository(WealthRepository):
                     asset.asset_group,
                     asset.category,
                     asset.name,
-                    int(asset.current_value),
-                    int(asset.acquisition_value),
+                    to_money_number(asset.current_value),
+                    to_money_number(asset.acquisition_value),
                     upd_dt,
                     asset.notes,
                     now_iso,
@@ -1627,8 +1646,8 @@ class SQLiteWealthRepository(WealthRepository):
                     asset.asset_group,
                     asset.category,
                     asset.name,
-                    int(asset.current_value),
-                    int(asset.acquisition_value),
+                    to_money_number(asset.current_value),
+                    to_money_number(asset.acquisition_value),
                     upd_dt,
                     asset.notes,
                     now_iso,
@@ -1678,8 +1697,8 @@ class SQLiteWealthRepository(WealthRepository):
                     liability.liability_group,
                     liability.category,
                     liability.name,
-                    int(liability.remaining_amount),
-                    int(liability.monthly_installment),
+                    to_money_number(liability.remaining_amount),
+                    to_money_number(liability.monthly_installment),
                     due_iso,
                     liability.notes,
                     now_iso,
@@ -1707,8 +1726,8 @@ class SQLiteWealthRepository(WealthRepository):
                     liability.liability_group,
                     liability.category,
                     liability.name,
-                    int(liability.remaining_amount),
-                    int(liability.monthly_installment),
+                    to_money_number(liability.remaining_amount),
+                    to_money_number(liability.monthly_installment),
                     due_iso,
                     liability.notes,
                     now_iso,
@@ -1770,14 +1789,14 @@ class SQLiteWealthRepository(WealthRepository):
                     snapshot.year,
                     snapshot.month,
                     snapshot.snapshot_date.isoformat(),
-                    int(snapshot.cash_assets),
-                    int(snapshot.investment_assets),
-                    int(snapshot.fixed_assets),
-                    int(snapshot.total_assets),
-                    int(snapshot.short_term_liabilities),
-                    int(snapshot.long_term_liabilities),
-                    int(snapshot.total_liabilities),
-                    int(snapshot.net_worth),
+                    to_money_number(snapshot.cash_assets),
+                    to_money_number(snapshot.investment_assets),
+                    to_money_number(snapshot.fixed_assets),
+                    to_money_number(snapshot.total_assets),
+                    to_money_number(snapshot.short_term_liabilities),
+                    to_money_number(snapshot.long_term_liabilities),
+                    to_money_number(snapshot.total_liabilities),
+                    to_money_number(snapshot.net_worth),
                     snapshot.notes,
                     now_iso,
                     now_iso,
@@ -1796,5 +1815,87 @@ class SQLiteWealthRepository(WealthRepository):
                 "DELETE FROM net_worth_snapshots WHERE year = ? AND month = ?;",
                 (year, month),
             )
+        return cursor.rowcount > 0
+
+    def list_goals(self) -> list[FinancialGoal]:
+        with self._cm.connection() as conn:
+            rows = conn.execute(
+                "SELECT * FROM financial_goals ORDER BY id ASC;"
+            ).fetchall()
+        return [self._row_to_goal(r) for r in rows]
+
+    def get_goal(self, goal_id: int) -> FinancialGoal | None:
+        with self._cm.connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM financial_goals WHERE id = ?;", (goal_id,)
+            ).fetchone()
+        return self._row_to_goal(row) if row else None
+
+    def create_goal(self, goal: FinancialGoal) -> FinancialGoal:
+        now_iso = _utc_now_iso()
+        target_dt_iso = goal.target_date.isoformat() if goal.target_date is not None else None
+        with self._cm.connection() as conn:
+            cursor = conn.execute(
+                """
+                INSERT INTO financial_goals (
+                    name, category, target_amount, current_amount, monthly_contribution,
+                    target_date, notes, created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+                """,
+                (
+                    goal.name,
+                    goal.category,
+                    to_money_number(goal.target_amount),
+                    to_money_number(goal.current_amount),
+                    to_money_number(goal.monthly_contribution),
+                    target_dt_iso,
+                    goal.notes,
+                    now_iso,
+                    now_iso,
+                ),
+            )
+            row = conn.execute(
+                "SELECT * FROM financial_goals WHERE id = ?;", (cursor.lastrowid,)
+            ).fetchone()
+        assert row is not None
+        return self._row_to_goal(row)
+
+    def update_goal(self, goal: FinancialGoal) -> FinancialGoal:
+        if goal.id is None:
+            raise ValueError("ID target finansial wajib tersedia untuk pembaruan.")
+        now_iso = _utc_now_iso()
+        target_dt_iso = goal.target_date.isoformat() if goal.target_date is not None else None
+        with self._cm.connection() as conn:
+            cursor = conn.execute(
+                """
+                UPDATE financial_goals
+                SET name = ?, category = ?, target_amount = ?, current_amount = ?,
+                    monthly_contribution = ?, target_date = ?, notes = ?, updated_at = ?
+                WHERE id = ?;
+                """,
+                (
+                    goal.name,
+                    goal.category,
+                    to_money_number(goal.target_amount),
+                    to_money_number(goal.current_amount),
+                    to_money_number(goal.monthly_contribution),
+                    target_dt_iso,
+                    goal.notes,
+                    now_iso,
+                    goal.id,
+                ),
+            )
+            if cursor.rowcount == 0:
+                raise LookupError(f"Target finansial ID {goal.id} tidak ditemukan.")
+            row = conn.execute(
+                "SELECT * FROM financial_goals WHERE id = ?;", (goal.id,)
+            ).fetchone()
+        assert row is not None
+        return self._row_to_goal(row)
+
+    def delete_goal(self, goal_id: int) -> bool:
+        with self._cm.connection() as conn:
+            cursor = conn.execute("DELETE FROM financial_goals WHERE id = ?;", (goal_id,))
         return cursor.rowcount > 0
 

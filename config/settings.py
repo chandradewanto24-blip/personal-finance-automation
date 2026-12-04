@@ -85,6 +85,18 @@ REIMBURSEMENT_DIRECTION_LABELS: dict[str, str] = {
     "payable": "Ditalangin Teman (Utang)",
 }
 
+DEFAULT_GOAL_CATEGORIES: tuple[str, ...] = (
+    "Dana Darurat",
+    "Target Net Worth",
+    "Investasi & Pensiun",
+    "DP Rumah / Kendaraan",
+    "Liburan & Lifestyle",
+    "Pendidikan",
+    "Target Lainnya",
+)
+
+DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+
 
 
 @dataclass(frozen=True)
@@ -307,6 +319,23 @@ def get_app_pin() -> str | None:
     """Mengembalikan PIN aplikasi dari environment variable `APP_PIN` jika diatur."""
     raw = os.environ.get("APP_PIN", "").strip()
     return raw or None
+
+
+def get_gemini_api_key() -> str | None:
+    """Mengembalikan API key Gemini dari environment variable `GEMINI_API_KEY` jika diatur."""
+    raw = os.environ.get("GEMINI_API_KEY", "").strip()
+    return raw or None
+
+
+def get_gemini_model() -> str:
+    """Mengembalikan nama model Gemini Vision (bawaan: gemini-2.5-flash)."""
+    raw = os.environ.get("GEMINI_MODEL", "").strip()
+    return raw or DEFAULT_GEMINI_MODEL
+
+
+def is_receipt_scanner_configured() -> bool:
+    """Bernilai True jika GEMINI_API_KEY tersedia untuk fitur Scan Struk / Screenshot."""
+    return bool(get_gemini_api_key())
 
 
 def is_safe_dummy_db_path(db_path: str | Path) -> bool:

@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 
 from services.budget_service import BudgetControlService
 from utils.date_utils import get_month_date_range
-from utils.formatting import format_month_year, format_rupiah, format_signed_rupiah
+from utils.formatting import format_month_year, format_rupiah, format_signed_rupiah, sum_money
 from web.deps import (
     get_service,
     parse_iso_date,
@@ -65,6 +65,7 @@ def get_wallets(
     transfers = month_transfers if month_transfers else all_transfers[:20]
 
     recons = service.list_reconciliations()[:20]
+    incomes_total = sum_money(i.amount for i in incomes)
 
     return sanitize_payload(
         {
@@ -75,8 +76,8 @@ def get_wallets(
             "ledger_summary": serialize_ledger_summary(ledger),
             "accounts": accounts_payload,
             "incomes": [serialize_income(i) for i in incomes],
-            "incomes_total": sum(int(i.amount) for i in incomes),
-            "incomes_total_formatted": format_rupiah(sum(int(i.amount) for i in incomes)),
+            "incomes_total": incomes_total,
+            "incomes_total_formatted": format_rupiah(incomes_total),
             "transfers": [serialize_transfer(t) for t in transfers],
             "reconciliations": [serialize_reconciliation(r) for r in recons],
         }

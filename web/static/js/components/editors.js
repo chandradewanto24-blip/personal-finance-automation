@@ -1,7 +1,7 @@
 /* Panel Samping Geser / Bottom Sheet untuk Edit Instan (Transaksi, Akun, Budget, Kategori) */
 
 import { api } from "../api.js";
-import { closeDrawer, escapeHtml, openDrawer, showToast } from "../utils.js";
+import { closeDrawer, escapeHtml, formatNominalInputValue, openDrawer, parseNominal, showToast } from "../utils.js";
 
 export function openTransactionEditor(tx, { state, onSaved }) {
   const categories = state.meta?.categories || [];
@@ -19,7 +19,7 @@ export function openTransactionEditor(tx, { state, onSaved }) {
           </div>
           <div class="field">
             <label for="edit-tx-amount">Nominal (Rp)</label>
-            <input id="edit-tx-amount" name="amount" type="text" class="input num" value="${tx.amount}" inputmode="numeric" required />
+            <input id="edit-tx-amount" name="amount" type="text" class="input num" value="${formatNominalInputValue(tx.amount)}" placeholder="Contoh: 45.000 atau 745.142,89" inputmode="decimal" data-nominal required />
           </div>
           <div class="field field-full">
             <label for="edit-tx-cat">Kategori</label>
@@ -67,11 +67,16 @@ export function openTransactionEditor(tx, { state, onSaved }) {
         ev.preventDefault();
         const fd = new FormData(ev.currentTarget);
         const btn = ev.currentTarget.querySelector('button[type="submit"]');
+        const parsedAmount = parseNominal(fd.get("amount"));
+        if (!parsedAmount || parsedAmount <= 0) {
+          showToast("Isi nominal lebih dari Rp0 dulu ya.", { type: "error" });
+          return;
+        }
         btn.disabled = true;
         try {
           const res = await api.updateTransaction(tx.id, {
             transaction_date: String(fd.get("transaction_date") || ""),
-            amount: String(fd.get("amount") || ""),
+            amount: parsedAmount,
             category_id: fd.get("category_id") ? Number(fd.get("category_id")) : null,
             account_id: fd.get("account_id") ? Number(fd.get("account_id")) : null,
             description: String(fd.get("description") || ""),
@@ -126,7 +131,7 @@ export function openAccountEditor(account, { state, onSaved }) {
           </div>
           <div class="field field-full">
             <label for="acc-init-bal">Saldo Awal (Rp)</label>
-            <input id="acc-init-bal" name="initial_balance" type="text" class="input num" value="${account ? account.initial_balance : 0}" inputmode="numeric" required />
+            <input id="acc-init-bal" name="initial_balance" type="text" class="input num" value="${account ? formatNominalInputValue(account.initial_balance) : ""}" placeholder="Contoh: 0 atau 1.500.000,50" inputmode="decimal" data-nominal />
           </div>
           ${
             isNew
@@ -153,12 +158,18 @@ export function openAccountEditor(account, { state, onSaved }) {
         ev.preventDefault();
         const fd = new FormData(ev.currentTarget);
         const btn = ev.currentTarget.querySelector('button[type="submit"]');
+        const rawInit = String(fd.get("initial_balance") || "").trim();
+        const initBal = rawInit ? parseNominal(rawInit) : 0;
+        if (initBal === null) {
+          showToast("Format saldo awal tidak valid.", { type: "error" });
+          return;
+        }
         btn.disabled = true;
         try {
           const payload = {
             name: String(fd.get("name") || "").trim(),
             account_type: String(fd.get("account_type") || "bank"),
-            initial_balance: String(fd.get("initial_balance") || "0"),
+            initial_balance: initBal,
           };
           const res = isNew
             ? await api.createAccount(payload)
@@ -180,6 +191,7 @@ export function openAccountEditor(account, { state, onSaved }) {
 }
 
 export function openBudgetPeriodEditor(period, { onSaved }) {
+  const isExisting = Boolean(period.exists ?? period.id ?? period.monthly_budget > 0);
   openDrawer({
     title: `Atur Target Budget ${period.label}`,
     subtitle: "Menentukan jatah harian, kontrol rollover, dan pembagian sisa akhir bulan.",
@@ -188,11 +200,11 @@ export function openBudgetPeriodEditor(period, { onSaved }) {
         <div class="form-grid">
           <div class="field">
             <label for="bp-monthly">Target Budget Bulanan (Rp)</label>
-            <input id="bp-monthly" name="monthly_budget" type="text" class="input num" value="${period.monthly_budget || 3000000}" inputmode="numeric" required />
+            <input id="bp-monthly" name="monthly_budget" type="text" class="input num" value="${isExisting ? formatNominalInputValue(period.monthly_budget, { keepZero: false }) : ""}" placeholder="Contoh: 3.000.000" inputmode="decimal" data-nominal required />
           </div>
           <div class="field">
             <label for="bp-daily">Budget Dasar Harian (Rp)</label>
-            <input id="bp-daily" name="default_daily_budget" type="text" class="input num" value="${period.default_daily_budget || 100000}" inputmode="numeric" required />
+            <input id="bp-daily" name="default_daily_budget" type="text" class="input num" value="${isExisting ? formatNominalInputValue(period.default_daily_budget, { keepZero: false }) : ""}" placeholder="Contoh: 100.000" inputmode="decimal" data-nominal required />
           </div>
           <div class="field">
             <label for="bp-sav">Porsi Tabungan (%)</label>
@@ -208,19 +220,19 @@ export function openBudgetPeriodEditor(period, { onSaved }) {
           </div>
           <div class="field">
             <label for="bp-maxrew">Batas Maksimal Reward (Rp)</label>
-            <input id="bp-maxrew" name="maximum_reward" type="text" class="input num" value="${period.maximum_reward ?? 100000}" inputmode="numeric" required />
+            <input id="bp-maxrew" name="maximum_reward" type="text" class="input num" value="${isExisting ? formatNominalInputValue(period.maximum_reward) : ""}" placeholder="Contoh: 100.000" inputmode="decimal" data-nominal />
           </div>
           <div class="field">
             <label for="bp-roll-pct">Pelepasan Rollover (%)</label>
             <input id="bp-roll-pct" name="rollover_release_percentage" type="number" class="input num" value="${period.rollover_release_percentage ?? 100}" min="0" max="100" required />
           </div>
           <div class="field">
-            <label for="bp-roll-cap">Batas Tambahan Harian (Rp, 0=bebas)</label>
-            <input id="bp-roll-cap" name="max_daily_rollover_cap" type="text" class="input num" value="${period.max_daily_rollover_cap ?? 0}" inputmode="numeric" />
+            <label for="bp-roll-cap">Batas Tambahan Harian (Rp, kosong=bebas)</label>
+            <input id="bp-roll-cap" name="max_daily_rollover_cap" type="text" class="input num" value="${isExisting && period.max_daily_rollover_cap ? formatNominalInputValue(period.max_daily_rollover_cap, { keepZero: false }) : ""}" placeholder="Contoh: 150.000 (opsional)" inputmode="decimal" data-nominal />
           </div>
           <div class="field field-full">
             <label for="bp-prot">Dana Tabungan Dikunci (Rp)</label>
-            <input id="bp-prot" name="protected_savings_buffer" type="text" class="input num" value="${period.protected_savings_buffer ?? 0}" inputmode="numeric" />
+            <input id="bp-prot" name="protected_savings_buffer" type="text" class="input num" value="${isExisting && period.protected_savings_buffer ? formatNominalInputValue(period.protected_savings_buffer, { keepZero: false }) : ""}" placeholder="Contoh: 500.000 (opsional)" inputmode="decimal" data-nominal />
           </div>
         </div>
         <div class="form-actions">
@@ -235,18 +247,27 @@ export function openBudgetPeriodEditor(period, { onSaved }) {
         ev.preventDefault();
         const fd = new FormData(ev.currentTarget);
         const btn = ev.currentTarget.querySelector('button[type="submit"]');
+        const monthlyVal = parseNominal(fd.get("monthly_budget"));
+        const dailyVal = parseNominal(fd.get("default_daily_budget"));
+        if (!monthlyVal || monthlyVal <= 0 || !dailyVal || dailyVal <= 0) {
+          showToast("Target bulanan dan budget harian wajib lebih dari Rp0.", { type: "error" });
+          return;
+        }
+        const maxRewRaw = String(fd.get("maximum_reward") || "").trim();
+        const rollCapRaw = String(fd.get("max_daily_rollover_cap") || "").trim();
+        const protRaw = String(fd.get("protected_savings_buffer") || "").trim();
         btn.disabled = true;
         try {
           const res = await api.saveBudgetPeriod(period.year, period.month, {
-            monthly_budget: String(fd.get("monthly_budget") || ""),
-            default_daily_budget: String(fd.get("default_daily_budget") || ""),
+            monthly_budget: monthlyVal,
+            default_daily_budget: dailyVal,
             savings_percentage: Number(fd.get("savings_percentage") || 80),
             reward_percentage: Number(fd.get("reward_percentage") || 10),
             next_month_buffer_percentage: Number(fd.get("next_month_buffer_percentage") || 10),
-            maximum_reward: String(fd.get("maximum_reward") || "100000"),
+            maximum_reward: maxRewRaw ? (parseNominal(maxRewRaw) ?? 0) : 100000,
             rollover_release_percentage: Number(fd.get("rollover_release_percentage") || 100),
-            max_daily_rollover_cap: String(fd.get("max_daily_rollover_cap") || "0"),
-            protected_savings_buffer: String(fd.get("protected_savings_buffer") || "0"),
+            max_daily_rollover_cap: rollCapRaw ? (parseNominal(rollCapRaw) ?? 0) : 0,
+            protected_savings_buffer: protRaw ? (parseNominal(protRaw) ?? 0) : 0,
           });
           showToast(res.message, { type: "success" });
           closeDrawer();

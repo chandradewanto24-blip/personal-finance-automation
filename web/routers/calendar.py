@@ -23,6 +23,7 @@ from utils.formatting import (
     format_month_year,
     format_rupiah,
     format_signed_rupiah,
+    to_money_number,
 )
 from web.deps import (
     get_service,
@@ -71,36 +72,41 @@ def get_calendar(
                 continue
             iso = cell.target_date.isoformat()
             is_today = cell.target_date == ref_date
+            actual_val = to_money_number(cell.actual_today)
+            eff_val = to_money_number(cell.effective_available_today)
+            base_val = to_money_number(cell.daily_base_budget)
+            roll_val = to_money_number(cell.closing_rollover)
+            rew_val = to_money_number(cell.reward_spending_today)
+
             if not period_exists:
                 status_label = "Belum Diatur"
                 status_code = "future"
-                primary_text = format_rupiah_short(int(cell.actual_today)) if cell.actual_today > 0 else "Rp0"
-                mobile_text = format_rupiah_mobile_cell(int(cell.actual_today)) if cell.actual_today > 0 else "-"
+                primary_text = format_rupiah_short(actual_val) if actual_val > 0 else "Rp0"
+                mobile_text = format_rupiah_mobile_cell(actual_val) if actual_val > 0 else "-"
                 sub_text = "Target belum diatur"
                 roll_text = "Rp0"
                 roll_sign = "zero"
-                tooltip = f"{iso} | Terpakai {format_rupiah(int(cell.actual_today))} | Target budget belum diatur"
+                tooltip = f"{iso} | Terpakai {format_rupiah(actual_val)} | Target budget belum diatur"
             else:
                 status_label, status_code = classify_calendar_day_status(cell)
                 if cell.is_elapsed:
-                    primary_text = format_rupiah_short(int(cell.actual_today))
-                    mobile_text = format_rupiah_mobile_cell(int(cell.actual_today))
-                    sub_text = f"Batas {format_rupiah_compact_sub(int(cell.effective_available_today))}"
-                    roll_val = int(cell.closing_rollover)
+                    primary_text = format_rupiah_short(actual_val)
+                    mobile_text = format_rupiah_mobile_cell(actual_val)
+                    sub_text = f"Batas {format_rupiah_compact_sub(eff_val)}"
                     roll_text = format_signed_compact(roll_val)
                     roll_sign = "pos" if roll_val > 0 else ("neg" if roll_val < 0 else "zero")
                     tooltip = (
-                        f"{iso} | Terpakai {format_rupiah(int(cell.actual_today))} | "
-                        f"Jatah {format_rupiah(int(cell.effective_available_today))} | "
+                        f"{iso} | Terpakai {format_rupiah(actual_val)} | "
+                        f"Jatah {format_rupiah(eff_val)} | "
                         f"Sisa besok {roll_text}"
                     )
                 else:
-                    primary_text = format_rupiah_short(int(cell.daily_base_budget))
+                    primary_text = format_rupiah_short(base_val)
                     mobile_text = "-"
                     sub_text = "Budget dasar"
                     roll_text = "Belum jalan"
                     roll_sign = "zero"
-                    tooltip = f"{iso} | Belum berjalan | Budget dasar {format_rupiah(int(cell.daily_base_budget))}"
+                    tooltip = f"{iso} | Belum berjalan | Budget dasar {format_rupiah(base_val)}"
 
             row.append(
                 {
@@ -117,12 +123,12 @@ def get_calendar(
                     "sub_text": sub_text,
                     "roll_text": roll_text,
                     "roll_sign": roll_sign,
-                    "actual_today": int(cell.actual_today),
-                    "effective_available_today": int(cell.effective_available_today) if period_exists else 0,
-                    "daily_base_budget": int(cell.daily_base_budget) if period_exists else 0,
-                    "closing_rollover": int(cell.closing_rollover) if period_exists else 0,
-                    "reward_spending_today": int(cell.reward_spending_today),
-                    "has_reward": bool(cell.reward_spending_today > 0),
+                    "actual_today": actual_val,
+                    "effective_available_today": eff_val if period_exists else 0,
+                    "daily_base_budget": base_val if period_exists else 0,
+                    "closing_rollover": roll_val if period_exists else 0,
+                    "reward_spending_today": rew_val,
+                    "has_reward": bool(rew_val > 0),
                     "tx_count": tx_counts.get(iso, 0),
                     "income_count": inc_counts.get(iso, 0),
                 }
@@ -192,6 +198,13 @@ def get_calendar_day(
         if inc.entry_date == picked
     ]
 
+    base_v = to_money_number(day.daily_base_budget) if period_exists else 0
+    open_roll_v = to_money_number(day.usable_opening_rollover) if period_exists else 0
+    eff_v = to_money_number(day.effective_available_today) if period_exists else 0
+    act_v = to_money_number(day.actual_today)
+    rew_v = to_money_number(day.reward_spending_today)
+    close_roll_v = to_money_number(day.closing_rollover) if period_exists else 0
+
     return sanitize_payload(
         {
             "date": picked.isoformat(),
@@ -203,23 +216,21 @@ def get_calendar_day(
                 "is_elapsed": bool(day.is_elapsed),
                 "status_label": status_label,
                 "status_code": status_code,
-                "daily_base_budget": int(day.daily_base_budget) if period_exists else 0,
-                "daily_base_formatted": format_rupiah(int(day.daily_base_budget) if period_exists else 0),
-                "usable_opening_rollover": int(day.usable_opening_rollover) if period_exists else 0,
+                "daily_base_budget": base_v,
+                "daily_base_formatted": format_rupiah(base_v),
+                "usable_opening_rollover": open_roll_v,
                 "usable_opening_formatted": (
-                    format_signed_rupiah(int(day.usable_opening_rollover)) if period_exists else format_rupiah(0)
+                    format_signed_rupiah(open_roll_v) if period_exists else format_rupiah(0)
                 ),
-                "effective_available_today": int(day.effective_available_today) if period_exists else 0,
-                "effective_available_formatted": format_rupiah(
-                    int(day.effective_available_today) if period_exists else 0
-                ),
-                "actual_today": int(day.actual_today),
-                "actual_formatted": format_rupiah(int(day.actual_today)),
-                "reward_spending_today": int(day.reward_spending_today),
-                "reward_formatted": format_rupiah(int(day.reward_spending_today)),
-                "closing_rollover": int(day.closing_rollover) if period_exists else 0,
+                "effective_available_today": eff_v,
+                "effective_available_formatted": format_rupiah(eff_v),
+                "actual_today": act_v,
+                "actual_formatted": format_rupiah(act_v),
+                "reward_spending_today": rew_v,
+                "reward_formatted": format_rupiah(rew_v),
+                "closing_rollover": close_roll_v,
                 "closing_rollover_formatted": (
-                    format_signed_rupiah(int(day.closing_rollover)) if period_exists else format_rupiah(0)
+                    format_signed_rupiah(close_roll_v) if period_exists else format_rupiah(0)
                 ),
                 "guardrail_message": sanitize_copy(day.guardrail_message) if day.guardrail_message else None,
             },
