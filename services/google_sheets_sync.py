@@ -21,6 +21,7 @@ import json
 import os
 import re
 import threading
+import time
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
@@ -185,7 +186,76 @@ _ACCOUNT_LABEL_TO_TYPE.update(
     }
 )
 
+DEFAULT_SYNC_DEBOUNCE_SECONDS = 1.5
+
+# Pemetaan aksi tulis web ke tab Google Sheets yang benar-benar berubah (hemat kuota & cepat)
+REASON_TABS_MAP: dict[str, tuple[str, ...]] = {
+    "create_account": (TAB_ACCOUNTS,),
+    "update_account": (TAB_ACCOUNTS,),
+    "delete_account": (TAB_ACCOUNTS,),
+    "create_reconciliation": (TAB_ACCOUNTS, TAB_TRANSACTIONS),
+    "create_transaction": (TAB_SUMMARY, TAB_CALENDAR, TAB_TRANSACTIONS, TAB_ACCOUNTS),
+    "update_transaction": (TAB_SUMMARY, TAB_CALENDAR, TAB_TRANSACTIONS, TAB_ACCOUNTS),
+    "delete_transaction": (TAB_SUMMARY, TAB_CALENDAR, TAB_TRANSACTIONS, TAB_ACCOUNTS),
+    "restore_transaction": (TAB_SUMMARY, TAB_CALENDAR, TAB_TRANSACTIONS, TAB_ACCOUNTS),
+    "quick_expense": (TAB_SUMMARY, TAB_CALENDAR, TAB_TRANSACTIONS, TAB_ACCOUNTS),
+    "quick_income": (TAB_SUMMARY, TAB_CALENDAR, TAB_TRANSACTIONS, TAB_ACCOUNTS),
+    "quick_transfer": (TAB_SUMMARY, TAB_CALENDAR, TAB_TRANSACTIONS, TAB_ACCOUNTS),
+    "csv_import": (TAB_SUMMARY, TAB_CALENDAR, TAB_TRANSACTIONS, TAB_ACCOUNTS),
+    "create_income": (TAB_SUMMARY, TAB_CALENDAR, TAB_TRANSACTIONS, TAB_ACCOUNTS),
+    "delete_income": (TAB_SUMMARY, TAB_CALENDAR, TAB_TRANSACTIONS, TAB_ACCOUNTS),
+    "restore_income": (TAB_SUMMARY, TAB_CALENDAR, TAB_TRANSACTIONS, TAB_ACCOUNTS),
+    "create_transfer": (TAB_SUMMARY, TAB_CALENDAR, TAB_TRANSACTIONS, TAB_ACCOUNTS),
+    "disburse_reward": (TAB_SUMMARY, TAB_CALENDAR, TAB_TRANSACTIONS, TAB_ACCOUNTS),
+    "save_budget_period": (TAB_SUMMARY, TAB_CALENDAR, TAB_SETTINGS),
+    "delete_budget_period": (TAB_SUMMARY, TAB_CALENDAR, TAB_SETTINGS),
+    "close_period": (TAB_SUMMARY, TAB_CALENDAR, TAB_SETTINGS),
+    "reopen_period": (TAB_SUMMARY, TAB_CALENDAR, TAB_SETTINGS),
+    "save_defaults": (TAB_SETTINGS,),
+    "create_category": (TAB_SETTINGS,),
+    "update_category": (TAB_SETTINGS, TAB_TRANSACTIONS),
+    "delete_category": (TAB_SETTINGS,),
+    "reset_zero": ALL_TABS,
+    "load_demo": ALL_TABS,
+    "init_5_tabs": ALL_TABS,
+    "manual_push": ALL_TABS,
+}
+
+
+def resolve_tabs_for_reason(reason: str | None) -> tuple[str, ...]:
+    """Menentukan daftar tab Google Sheets yang relevan untuk diperbarui."""
+    if not reason:
+        return ALL_TABS
+    return REASON_TABS_MAP.get(reason, ALL_TABS)
+
+
+def _get_debounce_seconds(override: float | None = None) -> float:
+    if override is not None:
+        return max(0.0, float(override))
+    raw = os.environ.get("SHEETS_SYNC_DEBOUNCE_SECONDS", "").strip()
+    if raw:
+        try:
+            return max(0.0, float(raw))
+        except ValueError:
+            pass
+    return DEFAULT_SYNC_DEBOUNCE_SECONDS
+
+
 SHEETS_SYNC_LOCK = threading.RLock()
+_QUEUE_LOCK = threading.Lock()
+_KNOWN_TABS_CACHE: dict[str, set[str]] = {}
+
+_QUEUE_STATE: dict[str, Any] = {
+    "pending_tabs": set(),
+    "pending_reasons": [],
+    "pending_as_of_date": None,
+    "pending_db_path": None,
+    "pending_writes": 0,
+    "timer": None,
+    "in_progress": False,
+    "idle_event": threading.Event(),
+}
+_QUEUE_STATE["idle_event"].set()
 
 # Status sinkronisasi runtime (terbaca oleh endpoint /api/sync/status dan UI Pengaturan)
 _RUNTIME_STATE: dict[str, Any] = {
@@ -195,6 +265,7 @@ _RUNTIME_STATE: dict[str, Any] = {
     "last_sync_message": "Belum ada sinkronisasi.",
     "last_error": None,
     "counts": {},
+    "last_updated_tabs": [],
 }
 
 
@@ -462,6 +533,23 @@ def _read_worksheet_rows(spreadsheet: Any, title: str) -> list[list[str]]:
     return [[str(c) for c in row] for row in raw_rows]
 
 
+def _cache_key_for_spreadsheet(spreadsheet: Any) -> str:
+    sid = getattr(spreadsheet, "id", None)
+    return f"{sid or 'mem'}:{id(spreadsheet)}"
+
+
+def _ensure_tabs_exist_fast(spreadsheet: Any, required_tabs: tuple[str, ...] | list[str]) -> None:
+    """Memastikan tab yang dibutuhkan tersedia tanpa berulang kali membaca seluruh sel."""
+    cache_key = _cache_key_for_spreadsheet(spreadsheet)
+    known = _KNOWN_TABS_CACHE.setdefault(cache_key, set())
+    missing = [t for t in required_tabs if t not in known]
+    if not missing:
+        return
+    for tab in missing:
+        _get_or_create_worksheet(spreadsheet, tab)
+        known.add(tab)
+
+
 def _ensure_five_tabs_exist(spreadsheet: Any) -> dict[str, Any]:
     """Memastikan seluruh 5 tab standar tersedia dan memiliki header jika masih kosong."""
     headers_by_tab = {
@@ -471,286 +559,352 @@ def _ensure_five_tabs_exist(spreadsheet: Any) -> dict[str, Any]:
         TAB_ACCOUNTS: ACCOUNT_HEADERS,
         TAB_SETTINGS: SETTINGS_PERIOD_HEADERS,
     }
+    cache_key = _cache_key_for_spreadsheet(spreadsheet)
+    known = _KNOWN_TABS_CACHE.setdefault(cache_key, set())
     worksheets: dict[str, Any] = {}
+    empty_tabs: list[str] = []
+
     for tab in ALL_TABS:
         ws = _get_or_create_worksheet(spreadsheet, tab)
+        known.add(tab)
         existing = ws.get_all_values()
         if not existing or not any(cell.strip() for row in existing for cell in row):
-            _write_worksheet_rows(ws, [headers_by_tab[tab]])
+            empty_tabs.append(tab)
         worksheets[tab] = ws
+
+    if empty_tabs:
+        init_payloads = {tab: [headers_by_tab[tab]] for tab in empty_tabs}
+        _write_tabs_batch(spreadsheet, init_payloads, empty_tabs, worksheets=worksheets)
     return worksheets
+
+
+def _write_tabs_batch(
+    spreadsheet: Any,
+    payloads: dict[str, list[list[Any]]],
+    ordered_tabs: list[str] | tuple[str, ...],
+    *,
+    worksheets: dict[str, Any] | None = None,
+) -> str:
+    """Menulis tab relevan ke Google Sheets secara batch (1x batch clear + 1x batch_update).
+
+    Mengembalikan mode penulisan ('batch_update' atau 'worksheet_fallback').
+    """
+    target_tabs = [t for t in ordered_tabs if t in payloads]
+    if not target_tabs:
+        return "noop"
+
+    _ensure_tabs_exist_fast(spreadsheet, target_tabs)
+
+    if hasattr(spreadsheet, "values_batch_clear") and hasattr(spreadsheet, "values_batch_update"):
+        clear_ranges = [f"'{tab}'!A1:Z" for tab in target_tabs]
+        spreadsheet.values_batch_clear({"ranges": clear_ranges})
+        data_items = [
+            {"range": f"'{tab}'!A1", "values": payloads[tab]}
+            for tab in target_tabs
+            if payloads[tab]
+        ]
+        if data_items:
+            spreadsheet.values_batch_update(
+                {
+                    "valueInputOption": "RAW",
+                    "data": data_items,
+                }
+            )
+        return "batch_update"
+
+    # Fallback ramah untuk mock sederhana yang belum mengimplementasikan values_batch_update
+    for tab in target_tabs:
+        ws = worksheets[tab] if (worksheets and tab in worksheets) else _get_or_create_worksheet(spreadsheet, tab)
+        _write_worksheet_rows(ws, payloads[tab])
+    return "worksheet_fallback"
 
 
 def _build_sheet_payloads(
     service: BudgetControlService,
     *,
     as_of_date: date | None = None,
+    tabs: tuple[str, ...] | list[str] | set[str] | None = None,
 ) -> dict[str, list[list[Any]]]:
-    """Menyusun seluruh isi 5 tab Google Sheets dari state aplikasi saat ini."""
+    """Menyusun isi tab Google Sheets yang diminta saja dari state aplikasi saat ini."""
+    requested = set(tabs) if tabs is not None else set(ALL_TABS)
     ref_date = as_of_date or date.today()
     now_str = _utc_now_iso()
 
-    periods = sorted(service.list_budget_periods(), key=lambda p: (p.year, p.month))
-    categories = service.list_categories(active_only=False)
-    accounts = service.list_accounts(active_only=False)
-    sandbox_mode = service.get_sandbox_mode()
+    result: dict[str, list[list[Any]]] = {}
 
-    def_y, def_m = resolve_default_active_period(periods, ref_date)
-    target_ym_list = [(p.year, p.month, True) for p in periods]
-    if not target_ym_list:
-        target_ym_list = [(def_y, def_m, False)]
+    need_periods = bool(requested & {TAB_SUMMARY, TAB_CALENDAR, TAB_SETTINGS})
+    periods = (
+        sorted(service.list_budget_periods(), key=lambda p: (p.year, p.month))
+        if need_periods
+        else []
+    )
 
     # ------------------------------------------------------------------
-    # 1. Tab Ringkasan & 2. Tab Kalender_Harian
+    # 1. Tab Ringkasan & 2. Tab Kalender_Harian (hanya dihitung bila diminta)
     # ------------------------------------------------------------------
-    summary_rows: list[list[Any]] = [SUMMARY_HEADERS]
-    calendar_rows: list[list[Any]] = [CALENDAR_HEADERS]
+    if requested & {TAB_SUMMARY, TAB_CALENDAR}:
+        def_y, def_m = resolve_default_active_period(periods, ref_date)
+        target_ym_list = [(p.year, p.month, True) for p in periods]
+        if not target_ym_list:
+            target_ym_list = [(def_y, def_m, False)]
 
-    active_snapshot = None
-    active_exists = False
+        summary_rows: list[list[Any]] = [SUMMARY_HEADERS]
+        calendar_rows: list[list[Any]] = [CALENDAR_HEADERS]
 
-    for y, m, exists in target_ym_list:
-        snap = service.get_dashboard_snapshot(y, m, as_of_date=ref_date)
-        if (y, m) == (def_y, def_m) or active_snapshot is None:
-            active_snapshot = snap
-            active_exists = exists
+        active_snapshot = None
+        active_exists = False
 
-        ms = snap.monthly_summary
-        rw = snap.reward_evaluation
-        period_label = format_month_year(y, m)
-        status_p = (
-            "Belum Diatur"
-            if not exists
-            else ("Tertutup" if snap.budget_period.period_closed else "Terbuka")
-        )
-        summary_rows.append(
-            [
-                period_label,
-                status_p,
-                int(ms.monthly_budget) if exists else 0,
-                int(ms.default_daily_budget) if exists else 0,
-                int(ms.core_budget_expense),
-                int(ms.reward_expense),
-                int(ms.total_cash_outflow),
-                int(ms.total_cash_inflow),
-                int(ms.net_cash_flow),
-                int(ms.remaining_budget) if exists else 0,
-                f"{ms.pacing_index:.2f}x" if (exists and ms.pacing_index is not None) else "Belum Tersedia",
-                f"{ms.daily_adherence_pct:.1f}%" if (exists and ms.daily_adherence_pct is not None) else "Belum Tersedia",
-                f"{ms.weekly_adherence_pct:.1f}%" if (exists and ms.weekly_adherence_pct is not None) else "Belum Tersedia",
-                "Belum Diatur" if not exists else _clean_text(rw.status_label),
-                int(rw.savings_allocation) if exists else 0,
-                int(rw.reward_allowance) if exists else 0,
-                int(rw.next_month_buffer) if exists else 0,
-                now_str,
-            ]
-        )
+        for y, m, exists in target_ym_list:
+            snap = service.get_dashboard_snapshot(y, m, as_of_date=ref_date)
+            if (y, m) == (def_y, def_m) or active_snapshot is None:
+                active_snapshot = snap
+                active_exists = exists
 
-        for day in snap.daily_summaries:
-            st_lbl, _ = classify_calendar_day_status(day)
-            weekday_name = INDONESIAN_WEEKDAYS[day.target_date.weekday()]
-            calendar_rows.append(
-                [
-                    period_label,
-                    day.target_date.isoformat(),
-                    weekday_name,
-                    "Belum Diatur" if not exists else st_lbl,
-                    int(day.daily_base_budget) if exists else 0,
-                    int(day.usable_opening_rollover) if (exists and day.is_elapsed) else 0,
-                    int(day.effective_available_today) if (exists and day.is_elapsed) else 0,
-                    int(day.actual_today),
-                    int(day.reward_spending_today),
-                    int(day.total_cash_outflow_today),
-                    int(day.closing_rollover) if (exists and day.is_elapsed) else 0,
-                ]
+            ms = snap.monthly_summary
+            rw = snap.reward_evaluation
+            period_label = format_month_year(y, m)
+            status_p = (
+                "Belum Diatur"
+                if not exists
+                else ("Tertutup" if snap.budget_period.period_closed else "Terbuka")
             )
+            if TAB_SUMMARY in requested:
+                summary_rows.append(
+                    [
+                        period_label,
+                        status_p,
+                        int(ms.monthly_budget) if exists else 0,
+                        int(ms.default_daily_budget) if exists else 0,
+                        int(ms.core_budget_expense),
+                        int(ms.reward_expense),
+                        int(ms.total_cash_outflow),
+                        int(ms.total_cash_inflow),
+                        int(ms.net_cash_flow),
+                        int(ms.remaining_budget) if exists else 0,
+                        f"{ms.pacing_index:.2f}x" if (exists and ms.pacing_index is not None) else "Belum Tersedia",
+                        f"{ms.daily_adherence_pct:.1f}%" if (exists and ms.daily_adherence_pct is not None) else "Belum Tersedia",
+                        f"{ms.weekly_adherence_pct:.1f}%" if (exists and ms.weekly_adherence_pct is not None) else "Belum Tersedia",
+                        "Belum Diatur" if not exists else _clean_text(rw.status_label),
+                        int(rw.savings_allocation) if exists else 0,
+                        int(rw.reward_allowance) if exists else 0,
+                        int(rw.next_month_buffer) if exists else 0,
+                        now_str,
+                    ]
+                )
 
-    if active_snapshot is not None:
-        summary_rows.append([])
-        summary_rows.append(
-            [
-                f"Indikator Kesehatan ({format_month_year(active_snapshot.budget_period.year, active_snapshot.budget_period.month)})",
-                "Nilai",
-                "Status",
-                "Catatan",
-            ]
-        )
-        for metric in active_snapshot.kpi_report.as_list():
+            if TAB_CALENDAR in requested:
+                for day in snap.daily_summaries:
+                    st_lbl, _ = classify_calendar_day_status(day)
+                    weekday_name = INDONESIAN_WEEKDAYS[day.target_date.weekday()]
+                    calendar_rows.append(
+                        [
+                            period_label,
+                            day.target_date.isoformat(),
+                            weekday_name,
+                            "Belum Diatur" if not exists else st_lbl,
+                            int(day.daily_base_budget) if exists else 0,
+                            int(day.usable_opening_rollover) if (exists and day.is_elapsed) else 0,
+                            int(day.effective_available_today) if (exists and day.is_elapsed) else 0,
+                            int(day.actual_today),
+                            int(day.reward_spending_today),
+                            int(day.total_cash_outflow_today),
+                            int(day.closing_rollover) if (exists and day.is_elapsed) else 0,
+                        ]
+                    )
+
+        if TAB_SUMMARY in requested and active_snapshot is not None:
+            summary_rows.append([])
             summary_rows.append(
                 [
-                    _clean_text(metric.label),
-                    "Rp0" if not active_exists else _clean_text(metric.formatted_value),
-                    "Belum Diatur" if not active_exists else _clean_text(metric.status_label),
-                    _clean_text(metric.explanation),
+                    f"Indikator Kesehatan ({format_month_year(active_snapshot.budget_period.year, active_snapshot.budget_period.month)})",
+                    "Nilai",
+                    "Status",
+                    "Catatan",
                 ]
             )
+            for metric in active_snapshot.kpi_report.as_list():
+                summary_rows.append(
+                    [
+                        _clean_text(metric.label),
+                        "Rp0" if not active_exists else _clean_text(metric.formatted_value),
+                        "Belum Diatur" if not active_exists else _clean_text(metric.status_label),
+                        _clean_text(metric.explanation),
+                    ]
+                )
+
+        if TAB_SUMMARY in requested:
+            result[TAB_SUMMARY] = summary_rows
+        if TAB_CALENDAR in requested:
+            result[TAB_CALENDAR] = calendar_rows
 
     # ------------------------------------------------------------------
     # 3. Tab Transaksi (Pengeluaran, Pemasukan, Transfer, Penyesuaian Saldo)
     # ------------------------------------------------------------------
-    all_transfers = service.list_transfers()
-    fee_tx_ids = {t.fee_transaction_id for t in all_transfers if t.fee_transaction_id is not None}
+    if TAB_TRANSACTIONS in requested:
+        all_transfers = service.list_transfers()
+        fee_tx_ids = {t.fee_transaction_id for t in all_transfers if t.fee_transaction_id is not None}
 
-    all_expenses = service.transaction_repo.list_by_date_range(
-        date(2000, 1, 1),
-        date(2100, 12, 31),
-        include_deleted=False,
-    )
-    all_incomes = (
-        service.income_repo.list_by_date_range(
+        all_expenses = service.transaction_repo.list_by_date_range(
             date(2000, 1, 1),
             date(2100, 12, 31),
             include_deleted=False,
         )
-        if service.income_repo is not None
-        else []
-    )
-    all_recons = service.list_reconciliations()
+        all_incomes = (
+            service.income_repo.list_by_date_range(
+                date(2000, 1, 1),
+                date(2100, 12, 31),
+                include_deleted=False,
+            )
+            if service.income_repo is not None
+            else []
+        )
+        all_recons = service.list_reconciliations()
 
-    combined_entries: list[tuple[date, int, int, list[Any]]] = []
+        combined_entries: list[tuple[date, int, int, list[Any]]] = []
 
-    for tx in all_expenses:
-        if tx.id is not None and tx.id in fee_tx_ids:
-            # Biaya admin transfer sudah tersimpan pada baris Transfer agar tidak dobel saat pull.
-            continue
-        combined_entries.append(
-            (
-                tx.transaction_date,
-                1,
-                tx.id or 0,
-                [
-                    tx.transaction_date.isoformat(),
-                    "Pengeluaran",
-                    _clean_text(tx.category_name or "Lainnya"),
-                    _clean_text(tx.description),
-                    int(tx.amount),
-                    _clean_text(tx.account_name or ""),
-                    "",
+        for tx in all_expenses:
+            if tx.id is not None and tx.id in fee_tx_ids:
+                # Biaya admin transfer sudah tersimpan pada baris Transfer agar tidak dobel saat pull.
+                continue
+            combined_entries.append(
+                (
+                    tx.transaction_date,
+                    1,
+                    tx.id or 0,
+                    [
+                        tx.transaction_date.isoformat(),
+                        "Pengeluaran",
+                        _clean_text(tx.category_name or "Lainnya"),
+                        _clean_text(tx.description),
+                        int(tx.amount),
+                        _clean_text(tx.account_name or ""),
+                        "",
+                        0,
+                        "Ya" if tx.is_reward else "Tidak",
+                    ],
+                )
+            )
+
+        for inc in all_incomes:
+            combined_entries.append(
+                (
+                    inc.entry_date,
                     0,
-                    "Ya" if tx.is_reward else "Tidak",
-                ],
+                    inc.id or 0,
+                    [
+                        inc.entry_date.isoformat(),
+                        "Pemasukan",
+                        _clean_text(inc.source or "Lainnya"),
+                        _clean_text(inc.notes),
+                        int(inc.amount),
+                        _clean_text(inc.account_name or ""),
+                        "",
+                        0,
+                        "Tidak",
+                    ],
+                )
             )
-        )
 
-    for inc in all_incomes:
-        combined_entries.append(
-            (
-                inc.entry_date,
-                0,
-                inc.id or 0,
-                [
-                    inc.entry_date.isoformat(),
-                    "Pemasukan",
-                    _clean_text(inc.source or "Lainnya"),
-                    _clean_text(inc.notes),
-                    int(inc.amount),
-                    _clean_text(inc.account_name or ""),
-                    "",
-                    0,
-                    "Tidak",
-                ],
+        for tr in all_transfers:
+            combined_entries.append(
+                (
+                    tr.transfer_date,
+                    2,
+                    tr.id or 0,
+                    [
+                        tr.transfer_date.isoformat(),
+                        "Transfer",
+                        "",
+                        _clean_text(tr.notes),
+                        int(tr.amount),
+                        _clean_text(tr.from_account_name or ""),
+                        _clean_text(tr.to_account_name or ""),
+                        int(tr.fee_amount),
+                        "Tidak",
+                    ],
+                )
             )
-        )
 
-    for tr in all_transfers:
-        combined_entries.append(
-            (
-                tr.transfer_date,
-                2,
-                tr.id or 0,
-                [
-                    tr.transfer_date.isoformat(),
-                    "Transfer",
-                    "",
-                    _clean_text(tr.notes),
-                    int(tr.amount),
-                    _clean_text(tr.from_account_name or ""),
-                    _clean_text(tr.to_account_name or ""),
-                    int(tr.fee_amount),
-                    "Tidak",
-                ],
+        for rec in all_recons:
+            combined_entries.append(
+                (
+                    rec.reconciliation_date,
+                    3,
+                    rec.id or 0,
+                    [
+                        rec.reconciliation_date.isoformat(),
+                        "Penyesuaian Saldo",
+                        "",
+                        _clean_text(rec.notes),
+                        int(rec.actual_balance),
+                        _clean_text(rec.account_name or ""),
+                        "",
+                        0,
+                        "Tidak",
+                    ],
+                )
             )
-        )
 
-    for rec in all_recons:
-        combined_entries.append(
-            (
-                rec.reconciliation_date,
-                3,
-                rec.id or 0,
-                [
-                    rec.reconciliation_date.isoformat(),
-                    "Penyesuaian Saldo",
-                    "",
-                    _clean_text(rec.notes),
-                    int(rec.actual_balance),
-                    _clean_text(rec.account_name or ""),
-                    "",
-                    0,
-                    "Tidak",
-                ],
-            )
-        )
-
-    combined_entries.sort(key=lambda item: (item[0], item[1], item[2]))
-    tx_rows: list[list[Any]] = [TRANSACTION_HEADERS] + [item[3] for item in combined_entries]
+        combined_entries.sort(key=lambda item: (item[0], item[1], item[2]))
+        result[TAB_TRANSACTIONS] = [TRANSACTION_HEADERS] + [item[3] for item in combined_entries]
 
     # ------------------------------------------------------------------
     # 4. Tab Dompet_Akun
     # ------------------------------------------------------------------
-    acc_rows: list[list[Any]] = [ACCOUNT_HEADERS]
-    for acc in accounts:
-        acc_rows.append(
-            [
-                _clean_text(acc.name),
-                ACCOUNT_TYPE_LABELS.get(acc.account_type, acc.account_type),
-                int(acc.initial_balance),
-                int(acc.current_balance),
-                "Aktif" if acc.is_active else "Nonaktif",
-            ]
-        )
+    if TAB_ACCOUNTS in requested:
+        accounts = service.list_accounts(active_only=False)
+        acc_rows: list[list[Any]] = [ACCOUNT_HEADERS]
+        for acc in accounts:
+            acc_rows.append(
+                [
+                    _clean_text(acc.name),
+                    ACCOUNT_TYPE_LABELS.get(acc.account_type, acc.account_type),
+                    int(acc.initial_balance),
+                    int(acc.current_balance),
+                    "Aktif" if acc.is_active else "Nonaktif",
+                ]
+            )
+        result[TAB_ACCOUNTS] = acc_rows
 
     # ------------------------------------------------------------------
     # 5. Tab Pengaturan (Periode Budget + Daftar Kategori + Metadata Sandbox)
     # ------------------------------------------------------------------
-    settings_rows: list[list[Any]] = [SETTINGS_PERIOD_HEADERS]
-    for p in periods:
-        settings_rows.append(
-            [
-                int(p.month),
-                int(p.year),
-                int(p.monthly_budget),
-                int(p.default_daily_budget),
-                int(p.maximum_reward),
-                int(p.savings_percentage),
-                int(p.reward_percentage),
-                int(p.next_month_buffer_percentage),
-                "Tertutup" if p.period_closed else "Terbuka",
-                int(p.rollover_release_percentage),
-                int(p.max_daily_rollover_cap or 0),
-                int(p.protected_savings_buffer),
-            ]
-        )
+    if TAB_SETTINGS in requested:
+        categories = service.list_categories(active_only=False)
+        sandbox_mode = service.get_sandbox_mode()
+        settings_rows: list[list[Any]] = [SETTINGS_PERIOD_HEADERS]
+        for p in periods:
+            settings_rows.append(
+                [
+                    int(p.month),
+                    int(p.year),
+                    int(p.monthly_budget),
+                    int(p.default_daily_budget),
+                    int(p.maximum_reward),
+                    int(p.savings_percentage),
+                    int(p.reward_percentage),
+                    int(p.next_month_buffer_percentage),
+                    "Tertutup" if p.period_closed else "Terbuka",
+                    int(p.rollover_release_percentage),
+                    int(p.max_daily_rollover_cap or 0),
+                    int(p.protected_savings_buffer),
+                ]
+            )
 
-    settings_rows.append([])
-    settings_rows.append([SECTION_CATEGORIES_MARKER])
-    settings_rows.append(["Nama Kategori", "Status"])
-    for cat in categories:
-        settings_rows.append([_clean_text(cat.name), "Aktif" if cat.is_active else "Nonaktif"])
+        settings_rows.append([])
+        settings_rows.append([SECTION_CATEGORIES_MARKER])
+        settings_rows.append(["Nama Kategori", "Status"])
+        for cat in categories:
+            settings_rows.append([_clean_text(cat.name), "Aktif" if cat.is_active else "Nonaktif"])
 
-    settings_rows.append([])
-    settings_rows.append([SECTION_META_MARKER])
-    settings_rows.append(["Kunci", "Nilai"])
-    settings_rows.append(["sandbox_mode", sandbox_mode])
-    settings_rows.append(["terakhir_sinkron", now_str])
+        settings_rows.append([])
+        settings_rows.append([SECTION_META_MARKER])
+        settings_rows.append(["Kunci", "Nilai"])
+        settings_rows.append(["sandbox_mode", sandbox_mode])
+        settings_rows.append(["terakhir_sinkron", now_str])
+        result[TAB_SETTINGS] = settings_rows
 
-    return {
-        TAB_SUMMARY: summary_rows,
-        TAB_CALENDAR: calendar_rows,
-        TAB_TRANSACTIONS: tx_rows,
-        TAB_ACCOUNTS: acc_rows,
-        TAB_SETTINGS: settings_rows,
-    }
+    return result
 
 
 def _parse_settings_sheet(rows: list[list[str]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, str]]:
@@ -936,6 +1090,7 @@ def _update_runtime_state(
     message: str,
     error: str | None = None,
     counts: dict[str, int] | None = None,
+    updated_tabs: list[str] | None = None,
 ) -> None:
     _RUNTIME_STATE["last_sync_at"] = _utc_now_iso()
     _RUNTIME_STATE["last_sync_direction"] = direction
@@ -944,6 +1099,8 @@ def _update_runtime_state(
     _RUNTIME_STATE["last_error"] = _clean_text(error) if error else None
     if counts is not None:
         _RUNTIME_STATE["counts"] = counts
+    if updated_tabs is not None:
+        _RUNTIME_STATE["last_updated_tabs"] = list(updated_tabs)
 
 
 def push_to_sheets(
@@ -952,8 +1109,9 @@ def push_to_sheets(
     as_of_date: date | None = None,
     spreadsheet: Any | None = None,
     reason: str = "web_update",
+    tabs: tuple[str, ...] | list[str] | set[str] | None = None,
 ) -> dict[str, Any]:
-    """Menyalin state terbaru dari Web ke seluruh 5 tab di Google Sheets."""
+    """Menyalin state terbaru dari Web ke Google Sheets secara batch untuk tab yang relevan saja."""
     config = get_google_sheets_config()
     if spreadsheet is None and not config.is_configured:
         return {
@@ -962,26 +1120,42 @@ def push_to_sheets(
             "message": "Google Sheets belum dipasang. Data tetap tersimpan di SQLite lokal.",
         }
 
+    if tabs is not None:
+        req_set = set(tabs)
+        target_tabs = [t for t in ALL_TABS if t in req_set]
+        if not target_tabs:
+            target_tabs = list(ALL_TABS)
+    else:
+        target_tabs = list(resolve_tabs_for_reason(reason))
+
     with SHEETS_SYNC_LOCK:
         try:
             svc = service or BudgetControlService.from_env()
             wb = spreadsheet or _open_spreadsheet(config)
-            worksheets = _ensure_five_tabs_exist(wb)
-            payloads = _build_sheet_payloads(svc, as_of_date=as_of_date)
+            payloads = _build_sheet_payloads(svc, as_of_date=as_of_date, tabs=target_tabs)
+            write_mode = _write_tabs_batch(wb, payloads, target_tabs)
 
-            for tab_name in ALL_TABS:
-                _write_worksheet_rows(worksheets[tab_name], payloads[tab_name])
+            counts = dict(_RUNTIME_STATE.get("counts") or {})
+            if TAB_SETTINGS in payloads:
+                counts["periods"] = max(0, len(svc.list_budget_periods()))
+            if TAB_ACCOUNTS in payloads:
+                counts["accounts"] = max(0, len(payloads[TAB_ACCOUNTS]) - 1)
+            if TAB_TRANSACTIONS in payloads:
+                counts["transactions"] = max(0, len(payloads[TAB_TRANSACTIONS]) - 1)
 
-            counts = {
-                "periods": max(0, len(svc.list_budget_periods())),
-                "accounts": max(0, len(svc.list_accounts(active_only=False))),
-                "transactions": max(0, len(payloads[TAB_TRANSACTIONS]) - 1),
-            }
             msg = f"Data berhasil dikirim ke Google Sheets ({reason})."
-            _update_runtime_state(direction="web_to_sheets", status="ok", message=msg, counts=counts)
+            _update_runtime_state(
+                direction="web_to_sheets",
+                status="ok",
+                message=msg,
+                counts=counts,
+                updated_tabs=target_tabs,
+            )
             return {
                 "synced": True,
                 "direction": "web_to_sheets",
+                "updated_tabs": target_tabs,
+                "write_mode": write_mode,
                 "counts": counts,
                 "synced_at": _RUNTIME_STATE["last_sync_at"],
                 "message": msg,
@@ -1023,6 +1197,9 @@ def pull_from_sheets(
             "message": "Google Sheets belum dipasang. Aplikasi berjalan memakai SQLite lokal.",
         }
 
+    # Batalkan antrean tulis lama yang tertunda agar tidak menimpa data yang baru ditarik dari Sheets.
+    cancel_pending_sheets_sync()
+
     with SHEETS_SYNC_LOCK:
         try:
             wb = spreadsheet or _open_spreadsheet(config)
@@ -1043,7 +1220,13 @@ def pull_from_sheets(
             # Spreadsheet baru masih kosong total -> buat 5 tab & push data lokal
             if _is_spreadsheet_uninitialized(wb):
                 _ensure_five_tabs_exist(wb)
-                push_res = push_to_sheets(svc, as_of_date=as_of_date, spreadsheet=wb, reason="init_5_tabs")
+                push_res = push_to_sheets(
+                    svc,
+                    as_of_date=as_of_date,
+                    spreadsheet=wb,
+                    reason="init_5_tabs",
+                    tabs=ALL_TABS,
+                )
                 return {
                     **push_res,
                     "initialized_blank_sheet": True,
@@ -1243,12 +1426,11 @@ def pull_from_sheets(
             else:
                 svc.set_sandbox_mode(target_mode)
 
-            # 7. Perbarui tab turunan (Ringkasan, Kalender_Harian, & Saldo Saat Ini di Dompet_Akun)
+            # 7. Perbarui tab turunan secara batch (Ringkasan, Kalender_Harian, & Saldo Saat Ini di Dompet_Akun)
+            derived_tabs = (TAB_SUMMARY, TAB_CALENDAR, TAB_ACCOUNTS)
             if refresh_derived_tabs:
-                derived = _build_sheet_payloads(svc, as_of_date=as_of_date)
-                for tab_name in (TAB_SUMMARY, TAB_CALENDAR, TAB_ACCOUNTS):
-                    ws = _get_or_create_worksheet(wb, tab_name)
-                    _write_worksheet_rows(ws, derived[tab_name])
+                derived = _build_sheet_payloads(svc, as_of_date=as_of_date, tabs=derived_tabs)
+                _write_tabs_batch(wb, derived, derived_tabs)
 
             counts = {
                 "periods": len(parsed_periods),
@@ -1260,7 +1442,13 @@ def pull_from_sheets(
                 f"Sinkronisasi dari Google Sheets selesai: {counts['periods']} periode, "
                 f"{counts['accounts']} akun, dan {counts['transactions']} transaksi."
             )
-            _update_runtime_state(direction="sheets_to_web", status="ok", message=msg, counts=counts)
+            _update_runtime_state(
+                direction="sheets_to_web",
+                status="ok",
+                message=msg,
+                counts=counts,
+                updated_tabs=list(derived_tabs) if refresh_derived_tabs else [],
+            )
             return {
                 "synced": True,
                 "direction": "sheets_to_web",
@@ -1283,6 +1471,190 @@ def pull_from_sheets(
                 "error": err_msg,
                 "message": _RUNTIME_STATE["last_sync_message"],
             }
+
+
+def _is_sync_queue_active() -> bool:
+    """Mengembalikan True apabila ada jadwal debounce atau proses kirim ke Sheets yang aktif."""
+    with _QUEUE_LOCK:
+        return bool(
+            _QUEUE_STATE["in_progress"]
+            or _QUEUE_STATE["pending_tabs"]
+            or _QUEUE_STATE["timer"] is not None
+        )
+
+
+def _execute_queued_sync(*, force: bool = False) -> dict[str, Any] | None:
+    """Worker latar belakang yang menggabungkan dan mengirim tab kotor ke Google Sheets via batch_update."""
+    caller = threading.current_thread()
+    last_result: dict[str, Any] | None = None
+
+    while True:
+        with _QUEUE_LOCK:
+            current_timer = _QUEUE_STATE["timer"]
+            if not force and current_timer is not None and caller is not current_timer:
+                # Timer lama ini sudah digantikan oleh jadwal debounce yang lebih baru.
+                return last_result
+
+            if _QUEUE_STATE["in_progress"]:
+                # Worker lain sedang mengirim batch; kosongkan slot timer agar worker aktif lanjut menyapu tab baru.
+                if current_timer is caller:
+                    _QUEUE_STATE["timer"] = None
+                return last_result
+
+            if not _QUEUE_STATE["pending_tabs"]:
+                if current_timer is caller or force:
+                    _QUEUE_STATE["timer"] = None
+                _QUEUE_STATE["idle_event"].set()
+                return last_result
+
+            snap_tabs = [t for t in ALL_TABS if t in _QUEUE_STATE["pending_tabs"]]
+            snap_reasons = list(_QUEUE_STATE["pending_reasons"])
+            snap_as_of_date = _QUEUE_STATE["pending_as_of_date"]
+            snap_db_path = _QUEUE_STATE["pending_db_path"]
+
+            _QUEUE_STATE["pending_tabs"].clear()
+            _QUEUE_STATE["pending_reasons"].clear()
+            _QUEUE_STATE["pending_as_of_date"] = None
+            _QUEUE_STATE["pending_writes"] = 0
+            _QUEUE_STATE["timer"] = None
+            _QUEUE_STATE["in_progress"] = True
+            _QUEUE_STATE["idle_event"].clear()
+
+        try:
+            if not is_sheets_sync_configured():
+                last_result = None
+            else:
+                if get_database_backend() == "sqlite" and snap_db_path is not None:
+                    svc = BudgetControlService.from_sqlite(snap_db_path)
+                else:
+                    svc = BudgetControlService.from_env()
+                merged_reason = ",".join(snap_reasons) if snap_reasons else "web_update"
+                last_result = push_to_sheets(
+                    svc,
+                    as_of_date=snap_as_of_date,
+                    reason=merged_reason,
+                    tabs=snap_tabs,
+                )
+        except Exception as exc:
+            err_msg = f"Gagal menjalankan antrean sinkronisasi Google Sheets: {exc}"
+            _update_runtime_state(
+                direction="web_to_sheets",
+                status="error",
+                message="Perubahan tersimpan lokal, tetapi sinkronisasi ke Google Sheets tertunda.",
+                error=err_msg,
+            )
+            last_result = {"synced": False, "error": err_msg}
+        finally:
+            with _QUEUE_LOCK:
+                _QUEUE_STATE["in_progress"] = False
+                should_loop = bool(_QUEUE_STATE["pending_tabs"] and _QUEUE_STATE["timer"] is None)
+                if not _QUEUE_STATE["pending_tabs"] and _QUEUE_STATE["timer"] is None:
+                    _QUEUE_STATE["idle_event"].set()
+
+        if should_loop:
+            force = True
+            continue
+        return last_result
+
+
+def trigger_sheets_sync_after_write(
+    service: BudgetControlService | None = None,
+    *,
+    as_of_date: date | None = None,
+    reason: str = "web_update",
+    tabs: tuple[str, ...] | list[str] | set[str] | None = None,
+    debounce_seconds: float | None = None,
+) -> dict[str, Any] | None:
+    """Menjadwalkan sinkronisasi non-blocking ke Google Sheets memakai antrean debounce (default 1,5 detik).
+
+    Respons endpoint FastAPI langsung kembali ke browser segera setelah SQLite tersimpan.
+    Beberapa aksi tulis beruntun otomatis digabung menjadi 1 kali `batch_update` untuk tab relevan saja.
+    """
+    _ = service  # Worker membuka koneksi SQLite thread-safe baru saat flush
+    if not is_sheets_sync_configured():
+        return None
+
+    target_tabs = tuple(tabs) if tabs is not None else resolve_tabs_for_reason(reason)
+    delay = _get_debounce_seconds(debounce_seconds)
+    db_path = get_database_path() if get_database_backend() == "sqlite" else None
+
+    with _QUEUE_LOCK:
+        _QUEUE_STATE["pending_tabs"].update(target_tabs)
+        if reason not in _QUEUE_STATE["pending_reasons"]:
+            _QUEUE_STATE["pending_reasons"].append(reason)
+        if as_of_date is not None:
+            _QUEUE_STATE["pending_as_of_date"] = as_of_date
+        if db_path is not None:
+            _QUEUE_STATE["pending_db_path"] = db_path
+        _QUEUE_STATE["pending_writes"] += 1
+        _QUEUE_STATE["idle_event"].clear()
+
+        existing_timer: threading.Timer | None = _QUEUE_STATE["timer"]
+        if existing_timer is not None:
+            existing_timer.cancel()
+
+        timer = threading.Timer(delay, _execute_queued_sync)
+        timer.daemon = True
+        timer.name = "sheets-sync-worker"
+        _QUEUE_STATE["timer"] = timer
+        timer.start()
+
+        queued_tabs = [t for t in ALL_TABS if t in _QUEUE_STATE["pending_tabs"]]
+        queued_writes = int(_QUEUE_STATE["pending_writes"])
+
+    return {
+        "queued": True,
+        "syncing": True,
+        "debounce_seconds": delay,
+        "pending_tabs": queued_tabs,
+        "pending_writes": queued_writes,
+        "message": "Menyimpan ke Sheets...",
+    }
+
+
+def flush_pending_sheets_sync(timeout: float = 10.0) -> dict[str, Any] | None:
+    """Menjalankan antrean sinkronisasi Google Sheets segera tanpa menunggu timer debounce."""
+    last_result: dict[str, Any] | None = None
+    deadline = time.monotonic() + max(0.1, float(timeout))
+
+    while True:
+        with _QUEUE_LOCK:
+            timer: threading.Timer | None = _QUEUE_STATE["timer"]
+            if timer is not None:
+                timer.cancel()
+                _QUEUE_STATE["timer"] = None
+            has_pending = bool(_QUEUE_STATE["pending_tabs"])
+            in_prog = bool(_QUEUE_STATE["in_progress"])
+            idle_ev: threading.Event = _QUEUE_STATE["idle_event"]
+
+        if has_pending and not in_prog:
+            last_result = _execute_queued_sync(force=True)
+            continue
+
+        if in_prog or has_pending:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return last_result
+            idle_ev.wait(timeout=min(0.05, remaining))
+            continue
+
+        return last_result
+
+
+def cancel_pending_sheets_sync() -> None:
+    """Membatalkan jadwal debounce yang tertunda (misalnya sebelum pull atau reset state pengujian)."""
+    with _QUEUE_LOCK:
+        timer: threading.Timer | None = _QUEUE_STATE["timer"]
+        if timer is not None:
+            timer.cancel()
+            _QUEUE_STATE["timer"] = None
+        _QUEUE_STATE["pending_tabs"].clear()
+        _QUEUE_STATE["pending_reasons"].clear()
+        _QUEUE_STATE["pending_as_of_date"] = None
+        _QUEUE_STATE["pending_db_path"] = None
+        _QUEUE_STATE["pending_writes"] = 0
+        if not _QUEUE_STATE["in_progress"]:
+            _QUEUE_STATE["idle_event"].set()
 
 
 def generate_apps_script_snippet(webhook_url: str = "https://<NAMA-APP-KAMU>.onrender.com/api/sync/sheets-webhook") -> str:
@@ -1332,12 +1704,28 @@ def get_sync_status_payload(base_url: str | None = None) -> dict[str, Any]:
         sid = config.sheet_id
         masked_id = f"{sid[:6]}...{sid[-4:]}" if len(sid) > 12 else sid
 
+    with _QUEUE_LOCK:
+        syncing = bool(
+            config.is_configured
+            and (
+                _QUEUE_STATE["in_progress"]
+                or _QUEUE_STATE["pending_tabs"]
+                or _QUEUE_STATE["timer"] is not None
+            )
+        )
+        pending_tabs = [t for t in ALL_TABS if t in _QUEUE_STATE["pending_tabs"]]
+        pending_writes = int(_QUEUE_STATE["pending_writes"])
+
     if config.is_configured:
-        status_label = "Google Sheets Terhubung"
-        badge_label = "Google Sheets Terhubung"
+        if syncing:
+            status_label = "Menyimpan ke Sheets..."
+            badge_label = "Menyimpan ke Sheets..."
+        else:
+            status_label = "Google Sheets Terhubung"
+            badge_label = "Google Sheets Terhubung"
         description = (
             "Penyimpanan utama tersinkron dua arah dengan Google Sheets (5 tab otomatis). "
-            "Data tetap aman saat server restart atau Render bangun dari tidur."
+            "Perubahan dikirim di latar belakang secara batch agar aplikasi selalu responsif."
         )
     elif config.config_error:
         status_label = "Konfigurasi Google Sheets Belum Lengkap"
@@ -1354,6 +1742,11 @@ def get_sync_status_payload(base_url: str | None = None) -> dict[str, Any]:
     return {
         "configured": config.is_configured,
         "connected": config.is_configured and _RUNTIME_STATE["last_sync_status"] != "error",
+        "syncing": syncing,
+        "pending_tabs": pending_tabs,
+        "pending_writes": pending_writes,
+        "last_updated_tabs": list(_RUNTIME_STATE.get("last_updated_tabs") or []),
+        "debounce_seconds": _get_debounce_seconds(),
         "status_label": status_label,
         "badge_label": badge_label,
         "description": description,
@@ -1374,7 +1767,12 @@ def get_sync_status_payload(base_url: str | None = None) -> dict[str, Any]:
 
 
 def reset_runtime_sync_state() -> None:
-    """Mengatur ulang status runtime in-memory (khusus untuk pengujian unit)."""
+    """Mengatur ulang status runtime in-memory dan antrean background (khusus untuk pengujian unit)."""
+    cancel_pending_sheets_sync()
+    with _QUEUE_LOCK:
+        idle_ev: threading.Event = _QUEUE_STATE["idle_event"]
+    idle_ev.wait(timeout=2.0)
+    _KNOWN_TABS_CACHE.clear()
     _RUNTIME_STATE.update(
         {
             "last_sync_at": None,
@@ -1383,5 +1781,6 @@ def reset_runtime_sync_state() -> None:
             "last_sync_message": "Belum ada sinkronisasi.",
             "last_error": None,
             "counts": {},
+            "last_updated_tabs": [],
         }
     )

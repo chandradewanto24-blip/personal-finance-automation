@@ -1,7 +1,7 @@
 /* Orkestrator SPA Catatan Keuangan: Navigasi Instan 5 Menu, State, Shortcut Keyboard & Tema */
 
 import { api } from "./api.js";
-import { closeDrawer, confirmDialog, initTheme, isDrawerOpen, showToast, toggleTheme } from "./utils.js";
+import { closeDrawer, confirmDialog, escapeHtml, initTheme, isDrawerOpen, showToast, toggleTheme } from "./utils.js";
 import { renderCalendarView } from "./views/calendar.js";
 import { renderDashboardView } from "./views/dashboard.js";
 import { renderSettingsView } from "./views/settings.js";
@@ -33,6 +33,174 @@ const state = {
 };
 
 let renderToken = 0;
+let syncPollTimer = null;
+let syncHideTimer = null;
+let syncPollCount = 0;
+let syncUiState = "idle"; // "idle" | "syncing" | "done" | "error"
+
+function stopSyncPolling() {
+  if (syncPollTimer !== null) {
+    clearTimeout(syncPollTimer);
+    syncPollTimer = null;
+  }
+}
+
+function updateStorageVisuals({
+  configured = false,
+  syncing = false,
+  badgeLabel = "SQLite Lokal",
+  modeLabel = "Mode Bersih (Mulai dari 0)",
+  hasError = false,
+  lastSyncAt = null,
+  lastSyncMessage = null,
+  pillPhase = null,
+} = {}) {
+  const sbCard = document.getElementById("sidebar-storage-card");
+  const sbDot = document.getElementById("sidebar-storage-dot");
+  const sbLabel = document.getElementById("sidebar-storage-label");
+  const sbMode = document.getElementById("sidebar-storage-mode");
+  const tbBadge = document.getElementById("topbar-storage-badge");
+
+  const activeLabel = configured && syncing ? "Menyimpan ke Sheets..." : badgeLabel;
+  const activeMode = configured && syncing ? "Mengirim perubahan di latar belakang..." : modeLabel;
+
+  if (sbCard) sbCard.classList.toggle("is-syncing", Boolean(configured && syncing));
+  if (sbDot) {
+    sbDot.classList.toggle("is-syncing", Boolean(configured && syncing));
+    sbDot.classList.toggle("is-error", Boolean(configured && !syncing && hasError));
+  }
+  if (sbLabel) sbLabel.textContent = activeLabel;
+  if (sbMode) sbMode.textContent = activeMode;
+  if (tbBadge) {
+    tbBadge.textContent = activeLabel;
+    tbBadge.classList.toggle("is-syncing", Boolean(configured && syncing));
+  }
+
+  // Perbarui badge di halaman Pengaturan secara halus jika sedang terbuka
+  const settingsBadge = document.getElementById("settings-storage-badge");
+  const syncPill = document.getElementById("sync-connection-pill");
+  const syncLastInfo = document.getElementById("sync-last-info");
+  [settingsBadge, syncPill].forEach((el) => {
+    if (!el || !configured) return;
+    el.textContent = activeLabel;
+    el.classList.remove("badge-green", "badge-yellow", "badge-teal", "is-syncing");
+    if (syncing) {
+      el.classList.add("is-syncing");
+    } else if (hasError) {
+      el.classList.add("badge-yellow");
+    } else {
+      el.classList.add("badge-green");
+    }
+  });
+  if (syncLastInfo && configured && !syncing && lastSyncAt) {
+    syncLastInfo.innerHTML = `Sinkron terakhir: <strong>${escapeHtml(lastSyncAt)}</strong>${lastSyncMessage ? ` (${escapeHtml(lastSyncMessage)})` : ""}`;
+  }
+
+  // Indikator pojok halus (hanya tampil saat Google Sheets terhubung & sedang/baru selesai kirim)
+  const pillEl = document.getElementById("sync-indicator-pill");
+  const pillText = document.getElementById("sync-indicator-text");
+  if (!pillEl || !pillText) return;
+
+  if (!configured) {
+    clearTimeout(syncHideTimer);
+    pillEl.hidden = true;
+    return;
+  }
+
+  if (syncing) {
+    clearTimeout(syncHideTimer);
+    pillEl.className = "sync-indicator-pill is-syncing";
+    pillText.textContent = "Menyimpan ke Sheets...";
+    pillEl.hidden = false;
+  } else if (pillPhase === "done") {
+    clearTimeout(syncHideTimer);
+    pillEl.className = "sync-indicator-pill is-done";
+    pillText.textContent = "Google Sheets Terhubung";
+    pillEl.hidden = false;
+    syncHideTimer = setTimeout(() => {
+      pillEl.hidden = true;
+      syncUiState = "idle";
+    }, 1800);
+  } else if (pillPhase === "error") {
+    clearTimeout(syncHideTimer);
+    pillEl.className = "sync-indicator-pill is-error";
+    pillText.textContent = "Sinkron ke Sheets tertunda";
+    pillEl.hidden = false;
+    syncHideTimer = setTimeout(() => {
+      pillEl.hidden = true;
+      syncUiState = "idle";
+    }, 3200);
+  }
+}
+
+function startSyncStatusWatcher() {
+  const st = state.meta?.storage;
+  if (!st || !st.sheets_configured) return;
+
+  syncUiState = "syncing";
+  syncPollCount = 0;
+  st.sheets_syncing = true;
+
+  updateStorageVisuals({
+    configured: true,
+    syncing: true,
+    badgeLabel: "Menyimpan ke Sheets...",
+    modeLabel: st.mode_label,
+  });
+
+  stopSyncPolling();
+
+  const poll = async () => {
+    syncPollCount += 1;
+    try {
+      const status = await api.getSyncStatus();
+      if (!status.configured) {
+        stopSyncPolling();
+        syncUiState = "idle";
+        updateStorageVisuals({ configured: false });
+        return;
+      }
+
+      if (status.syncing && syncPollCount < 45) {
+        syncPollTimer = setTimeout(poll, 550);
+        return;
+      }
+
+      stopSyncPolling();
+      const hasError = status.last_sync_status === "error";
+      const resolvedMode =
+        st.sandbox_mode === "clean"
+          ? "Google Sheets (Mode Bersih)"
+          : "Google Sheets (Sinkron 2 Arah)";
+
+      st.sheets_syncing = false;
+      st.sheets_connected = Boolean(status.connected);
+      st.badge_label = status.badge_label || "Google Sheets Terhubung";
+      st.mode_label = resolvedMode;
+      syncUiState = hasError ? "error" : "done";
+
+      updateStorageVisuals({
+        configured: true,
+        syncing: false,
+        badgeLabel: st.badge_label,
+        modeLabel: resolvedMode,
+        hasError,
+        lastSyncAt: status.last_sync_at,
+        lastSyncMessage: status.last_sync_message,
+        pillPhase: hasError ? "error" : "done",
+      });
+    } catch (_err) {
+      if (syncPollCount < 10) {
+        syncPollTimer = setTimeout(poll, 1000);
+      } else {
+        stopSyncPolling();
+        syncUiState = "idle";
+      }
+    }
+  };
+
+  syncPollTimer = setTimeout(poll, 600);
+}
 
 function updateShellChrome() {
   const meta = state.meta;
@@ -78,15 +246,22 @@ function updateShellChrome() {
   // Info penyimpanan & tombol sandbox sidebar
   const st = meta.storage;
   if (st) {
-    const sbLabel = document.getElementById("sidebar-storage-label");
-    const sbMode = document.getElementById("sidebar-storage-mode");
-    const tbBadge = document.getElementById("topbar-storage-badge");
     const sbActions = document.getElementById("sidebar-sandbox-actions");
+    const isSyncingNow = Boolean(st.sheets_configured && (st.sheets_syncing || syncUiState === "syncing"));
 
-    if (sbLabel) sbLabel.textContent = st.badge_label;
-    if (sbMode) sbMode.textContent = st.mode_label;
-    if (tbBadge) tbBadge.textContent = st.badge_label;
+    updateStorageVisuals({
+      configured: Boolean(st.sheets_configured),
+      syncing: isSyncingNow,
+      badgeLabel: st.badge_label,
+      modeLabel: st.mode_label,
+      hasError: Boolean(st.sheets_configured && !st.sheets_connected),
+    });
+
     if (sbActions) sbActions.hidden = !st.can_reset_sandbox;
+
+    if (st.sheets_configured && st.sheets_syncing && syncPollTimer === null) {
+      startSyncStatusWatcher();
+    }
   }
 }
 
@@ -248,6 +423,11 @@ function bindGlobalEvents() {
   // Drawer Close
   document.getElementById("drawer-close")?.addEventListener("click", closeDrawer);
   document.getElementById("drawer-backdrop")?.addEventListener("click", closeDrawer);
+
+  // Pantau status kirim Google Sheets di latar belakang setiap ada aksi tulis
+  window.addEventListener("pfa:write-completed", () => {
+    startSyncStatusWatcher();
+  });
 
   // Keyboard Shortcuts Desktop (/, 1-5, Esc)
   document.addEventListener("keydown", (ev) => {

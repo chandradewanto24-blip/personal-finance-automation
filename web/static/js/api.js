@@ -35,6 +35,17 @@ async function request(method, path, body = null) {
     err.payload = payload;
     throw err;
   }
+
+  if (
+    method !== "GET" &&
+    !path.startsWith("/api/sync/") &&
+    !path.endsWith("/parse") &&
+    !path.endsWith("/preview") &&
+    typeof window !== "undefined"
+  ) {
+    window.dispatchEvent(new CustomEvent("pfa:write-completed", { detail: { method, path } }));
+  }
+
   return payload;
 }
 

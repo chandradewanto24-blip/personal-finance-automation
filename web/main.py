@@ -19,8 +19,11 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    from services.google_sheets_sync import flush_pending_sheets_sync
+
     ensure_web_database_ready()
     yield
+    flush_pending_sheets_sync(timeout=5.0)
 
 
 def create_app() -> FastAPI:

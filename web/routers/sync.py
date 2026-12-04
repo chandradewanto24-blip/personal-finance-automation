@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from services.budget_service import BudgetControlService
 from services.google_sheets_sync import (
     READ_ONLY_TABS,
+    cancel_pending_sheets_sync,
     get_sync_status_payload,
     is_sheets_sync_configured,
     pull_from_sheets,
@@ -54,6 +55,7 @@ def sync_now(
 
     with SANDBOX_LOCK:
         if direction == "push":
+            cancel_pending_sheets_sync()
             result = push_to_sheets(service, as_of_date=ref_date, reason="manual_push")
         else:
             # Default ("pull" atau "both"): tarik perubahan terbaru dari Sheets lalu segarkan tab ringkasan & saldo

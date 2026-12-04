@@ -31,9 +31,11 @@ export async function renderSettingsView(container, app) {
   };
 
   const syncBadgeClass = sync.configured
-    ? sync.last_sync_status === "error"
-      ? "badge-yellow"
-      : "badge-green"
+    ? sync.syncing
+      ? "is-syncing"
+      : sync.last_sync_status === "error"
+        ? "badge-yellow"
+        : "badge-green"
     : "badge-teal";
 
   container.innerHTML = `

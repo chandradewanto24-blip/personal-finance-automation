@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -11,8 +12,14 @@ import pytest
 from fastapi.testclient import TestClient
 
 import services.google_sheets_sync as gsync
-from services.budget_service import BudgetControlService
 from web.main import create_app
+
+
+def _extract_tab_from_a1(range_str: str) -> str:
+    head = range_str.split("!", 1)[0].strip()
+    if head.startswith("'") and head.endswith("'") and len(head) >= 2:
+        return head[1:-1]
+    return head
 
 
 class FakeWorksheet:
@@ -21,6 +28,7 @@ class FakeWorksheet:
     def __init__(self, title: str) -> None:
         self.title = title
         self.rows: list[list[Any]] = []
+        self.update_calls: int = 0
 
     def clear(self) -> None:
         self.rows = []
@@ -31,16 +39,26 @@ class FakeWorksheet:
         else:
             data = range_or_values
         self.rows = [list(r) for r in (data or [])]
+        self.update_calls += 1
 
     def get_all_values(self) -> list[list[str]]:
         return [[str(c) for c in row] for row in self.rows]
 
 
 class FakeSpreadsheet:
-    """Mock spreadsheet gspread yang mendukung 5 tab dinamis."""
+    """Mock spreadsheet gspread yang mendukung 5 tab dinamis serta values_batch_clear/update."""
 
-    def __init__(self, initial_tabs: dict[str, list[list[Any]]] | None = None) -> None:
+    def __init__(
+        self,
+        initial_tabs: dict[str, list[list[Any]]] | None = None,
+        *,
+        write_delay_seconds: float = 0.0,
+    ) -> None:
+        self.id = "fake-spreadsheet-id"
+        self.write_delay_seconds = write_delay_seconds
         self.worksheets_map: dict[str, FakeWorksheet] = {}
+        self.batch_clear_calls: list[list[str]] = []
+        self.batch_update_calls: list[list[str]] = []
         for title, rows in (initial_tabs or {}).items():
             ws = FakeWorksheet(title)
             ws.rows = [list(r) for r in rows]
@@ -55,6 +73,28 @@ class FakeSpreadsheet:
         ws = FakeWorksheet(title)
         self.worksheets_map[title] = ws
         return ws
+
+    def values_batch_clear(self, body: dict[str, Any]) -> dict[str, Any]:
+        ranges = list(body.get("ranges") or [])
+        tabs = [_extract_tab_from_a1(r) for r in ranges]
+        self.batch_clear_calls.append(tabs)
+        for tab in tabs:
+            if tab in self.worksheets_map:
+                self.worksheets_map[tab].clear()
+        return {"clearedRanges": ranges}
+
+    def values_batch_update(self, body: dict[str, Any]) -> dict[str, Any]:
+        if self.write_delay_seconds > 0:
+            time.sleep(self.write_delay_seconds)
+        items = list(body.get("data") or [])
+        tabs: list[str] = []
+        for item in items:
+            tab = _extract_tab_from_a1(str(item.get("range") or ""))
+            tabs.append(tab)
+            ws = self.worksheets_map.get(tab) or self.add_worksheet(tab)
+            ws.rows = [list(r) for r in (item.get("values") or [])]
+        self.batch_update_calls.append(tabs)
+        return {"totalUpdatedSheets": len(tabs)}
 
 
 DUMMY_SA_JSON = json.dumps(
@@ -74,6 +114,7 @@ def _reset_sync_state(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.delenv("GOOGLE_SERVICE_ACCOUNT_JSON", raising=False)
     monkeypatch.delenv("SYNC_SECRET", raising=False)
     monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.delenv("SHEETS_SYNC_DEBOUNCE_SECONDS", raising=False)
     yield
     gsync.reset_runtime_sync_state()
 
@@ -108,6 +149,7 @@ def test_fallback_mode_without_google_sheet_id_runs_cleanly(
     with TestClient(create_app()) as client:
         status = client.get("/api/sync/status").json()
         assert status["configured"] is False
+        assert status["syncing"] is False
         assert status["badge_label"] == "SQLite Lokal"
         assert "onEditSync" in status["apps_script_code"]
         assert "\u2014" not in status["apps_script_code"]
@@ -218,6 +260,9 @@ def test_auto_create_5_tabs_and_two_way_roundtrip_without_double_counting_fee(
             ).status_code
             == 200
         )
+
+        # Jalankan antrean debounce sekarang agar isi spreadsheet terverifikasi deterministik
+        gsync.flush_pending_sheets_sync()
 
         # Pastikan tab Transaksi di Sheets berisi tepat 3 baris (1 income, 1 expense, 1 transfer) tanpa duplikat fee
         tx_rows = fake_wb.worksheet(gsync.TAB_TRANSACTIONS).get_all_values()
@@ -352,6 +397,7 @@ def test_webhook_real_time_sync_from_manual_sheet_edit_and_security(
 
         # 6. Reset ke 0 juga ikut mengosongkan Google Sheets dan tetap 0 setelah pull ulang
         assert client.post("/api/settings/reset-zero").status_code == 200
+        gsync.flush_pending_sheets_sync()
         assert len(fake_wb.worksheet(gsync.TAB_TRANSACTIONS).get_all_values()) == 1  # hanya header
         assert len(fake_wb.worksheet(gsync.TAB_ACCOUNTS).get_all_values()) == 1  # hanya header
 
@@ -375,3 +421,189 @@ def test_webhook_rejects_when_sync_secret_env_missing(
             json={"sheet_name": "Transaksi"},
         )
         assert res.status_code == 403
+
+
+def test_write_endpoint_is_non_blocking_with_slow_sheets_api_and_status_indicator(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Endpoint tulis langsung kembali instan tanpa menunggu API Google Sheets yang lambat, lalu indikator kembali terhubung."""
+    monkeypatch.setenv("GOOGLE_SHEET_ID", "1NonBlockingSheet_101")
+    monkeypatch.setenv("GOOGLE_SERVICE_ACCOUNT_JSON", DUMMY_SA_JSON)
+    monkeypatch.setenv("SHEETS_SYNC_DEBOUNCE_SECONDS", "0.08")
+
+    fake_wb = FakeSpreadsheet(write_delay_seconds=0.0)
+    monkeypatch.setattr(gsync, "_open_spreadsheet", lambda _cfg: fake_wb)
+
+    db_file = tmp_path / "nonblocking_sandbox.db"
+    monkeypatch.setenv("PFA_DB_PATH", str(db_file))
+
+    with TestClient(create_app()) as client:
+        # Aktifkan simulasi latensi jaringan Google Sheets 450ms setelah startup
+        fake_wb.write_delay_seconds = 0.45
+
+        t0 = time.perf_counter()
+        resp = client.post(
+            "/api/wallets/accounts",
+            json={"name": "Bank Jago", "account_type": "bank", "initial_balance": 1_500_000},
+        )
+        elapsed = time.perf_counter() - t0
+
+        assert resp.status_code == 200
+        # Harus jauh lebih cepat daripada latensi Sheets 450ms (karena non-blocking!)
+        assert elapsed < 0.25
+
+        # Segera setelah aksi tulis, status sinkronisasi menampilkan "Menyimpan ke Sheets..."
+        during = client.get("/api/sync/status").json()
+        assert during["configured"] is True
+        assert during["syncing"] is True
+        assert during["badge_label"] == "Menyimpan ke Sheets..."
+        assert during["status_label"] == "Menyimpan ke Sheets..."
+
+        # Tunggu worker latar belakang selesai tanpa memblokir event loop
+        deadline = time.monotonic() + 3.0
+        while gsync._is_sync_queue_active() and time.monotonic() < deadline:
+            time.sleep(0.03)
+
+        after = client.get("/api/sync/status").json()
+        assert after["syncing"] is False
+        assert after["badge_label"] == "Google Sheets Terhubung"
+        assert after["status_label"] == "Google Sheets Terhubung"
+        assert after["last_updated_tabs"] == [gsync.TAB_ACCOUNTS]
+
+        acc_rows = fake_wb.worksheet(gsync.TAB_ACCOUNTS).get_all_values()
+        assert any(row[0] == "Bank Jago" for row in acc_rows[1:])
+
+
+def test_debounce_coalesces_rapid_writes_into_single_batch_update(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Beberapa aksi tulis beruntun dalam jendela debounce digabung jadi 1 kali values_batch_update."""
+    monkeypatch.setenv("GOOGLE_SHEET_ID", "1DebounceSheet_202")
+    monkeypatch.setenv("GOOGLE_SERVICE_ACCOUNT_JSON", DUMMY_SA_JSON)
+    monkeypatch.setenv("SHEETS_SYNC_DEBOUNCE_SECONDS", "0.25")
+
+    fake_wb = FakeSpreadsheet()
+    monkeypatch.setattr(gsync, "_open_spreadsheet", lambda _cfg: fake_wb)
+
+    db_file = tmp_path / "debounce_sandbox.db"
+    monkeypatch.setenv("PFA_DB_PATH", str(db_file))
+
+    with TestClient(create_app()) as client:
+        fake_wb.batch_clear_calls.clear()
+        fake_wb.batch_update_calls.clear()
+
+        cats = client.get("/api/meta").json()["categories"]
+        makan_id = next(c["id"] for c in cats if "Makanan" in c["name"])
+
+        # 3 aksi tulis cepat berturut-turut
+        acc_id = client.post(
+            "/api/wallets/accounts",
+            json={"name": "OVO", "account_type": "ewallet", "initial_balance": 500_000},
+        ).json()["account"]["id"]
+        tx_id = client.post(
+            "/api/transactions",
+            json={
+                "transaction_date": "2026-11-05",
+                "amount": 25_000,
+                "category_id": makan_id,
+                "account_id": acc_id,
+                "description": "Kopi susu",
+                "is_reward": False,
+            },
+        ).json()["transaction"]["id"]
+        assert (
+            client.put(
+                f"/api/transactions/{tx_id}",
+                json={
+                    "transaction_date": "2026-11-05",
+                    "amount": 30_000,
+                    "category_id": makan_id,
+                    "account_id": acc_id,
+                    "description": "Kopi susu jumbo",
+                    "is_reward": False,
+                },
+            ).status_code
+            == 200
+        )
+
+        # Selama jendela debounce, belum ada batch_update yang ditembakkan
+        assert len(fake_wb.batch_update_calls) == 0
+        mid_status = client.get("/api/sync/status").json()
+        assert mid_status["syncing"] is True
+        assert mid_status["pending_writes"] == 3
+
+        # Biarkan timer debounce berjalan otomatis di background
+        deadline = time.monotonic() + 2.5
+        while gsync._is_sync_queue_active() and time.monotonic() < deadline:
+            time.sleep(0.02)
+
+        # Tepat 1 kali batch_update untuk gabungan tab relevan, dan Pengaturan tidak ikut ditulis ulang!
+        assert len(fake_wb.batch_update_calls) == 1
+        assert len(fake_wb.batch_clear_calls) == 1
+        assert fake_wb.batch_update_calls[0] == [
+            gsync.TAB_SUMMARY,
+            gsync.TAB_CALENDAR,
+            gsync.TAB_TRANSACTIONS,
+            gsync.TAB_ACCOUNTS,
+        ]
+        assert gsync.TAB_SETTINGS not in fake_wb.batch_update_calls[0]
+
+        tx_rows = fake_wb.worksheet(gsync.TAB_TRANSACTIONS).get_all_values()
+        assert any("Kopi susu jumbo" in row and "30000" in row for row in tx_rows[1:])
+
+
+def test_selective_tab_batch_update_only_touches_relevant_tabs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Setiap aksi tulis hanya memperbarui tab Google Sheets yang benar-benar relevan via batch_update."""
+    monkeypatch.setenv("GOOGLE_SHEET_ID", "1SelectiveTabsSheet_303")
+    monkeypatch.setenv("GOOGLE_SERVICE_ACCOUNT_JSON", DUMMY_SA_JSON)
+    monkeypatch.setenv("SHEETS_SYNC_DEBOUNCE_SECONDS", "1.5")
+
+    fake_wb = FakeSpreadsheet()
+    monkeypatch.setattr(gsync, "_open_spreadsheet", lambda _cfg: fake_wb)
+
+    db_file = tmp_path / "selective_sandbox.db"
+    monkeypatch.setenv("PFA_DB_PATH", str(db_file))
+
+    with TestClient(create_app()) as client:
+        fake_wb.batch_clear_calls.clear()
+        fake_wb.batch_update_calls.clear()
+
+        # 1. Tambah akun -> hanya tab Dompet_Akun yang diperbarui
+        assert (
+            client.post(
+                "/api/wallets/accounts",
+                json={"name": "SeaBank", "account_type": "savings", "initial_balance": 2_000_000},
+            ).status_code
+            == 200
+        )
+        gsync.flush_pending_sheets_sync()
+        assert fake_wb.batch_update_calls[-1] == [gsync.TAB_ACCOUNTS]
+
+        # 2. Tambah kategori -> hanya tab Pengaturan yang diperbarui
+        assert client.post("/api/settings/categories", json={"name": "Langganan Cloud"}).status_code == 200
+        gsync.flush_pending_sheets_sync()
+        assert fake_wb.batch_update_calls[-1] == [gsync.TAB_SETTINGS]
+
+        # 3. Simpan target budget -> hanya Ringkasan, Kalender_Harian, dan Pengaturan (bukan Transaksi/Dompet_Akun)
+        assert (
+            client.put(
+                "/api/settings/periods/2026/12",
+                json={
+                    "monthly_budget": 3_100_000,
+                    "default_daily_budget": 100_000,
+                    "savings_percentage": 80,
+                    "reward_percentage": 10,
+                    "next_month_buffer_percentage": 10,
+                    "maximum_reward": 100_000,
+                },
+            ).status_code
+            == 200
+        )
+        gsync.flush_pending_sheets_sync()
+        assert fake_wb.batch_update_calls[-1] == [
+            gsync.TAB_SUMMARY,
+            gsync.TAB_CALENDAR,
+            gsync.TAB_SETTINGS,
+        ]

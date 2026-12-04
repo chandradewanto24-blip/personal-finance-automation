@@ -128,13 +128,10 @@ def trigger_sheets_sync_after_write(
     as_of_date: date | None = None,
     reason: str = "web_update",
 ) -> dict[str, Any] | None:
-    """Mengirim pembaruan ke Google Sheets setelah aksi tulis di web (no-op jika Sheets belum dipasang)."""
-    from services.google_sheets_sync import is_sheets_sync_configured, push_to_sheets
+    """Menjadwalkan sinkronisasi non-blocking ke Google Sheets setelah aksi tulis di web."""
+    from services.google_sheets_sync import trigger_sheets_sync_after_write as _enqueue_sync
 
-    if not is_sheets_sync_configured():
-        return None
-    with SANDBOX_LOCK:
-        return push_to_sheets(service, as_of_date=as_of_date, reason=reason)
+    return _enqueue_sync(service, as_of_date=as_of_date, reason=reason)
 
 
 def get_service() -> BudgetControlService:
@@ -159,6 +156,7 @@ def get_storage_info(service: BudgetControlService) -> dict[str, Any]:
             "db_location": "DATABASE_URL (PostgreSQL)",
             "sheets_configured": sync_status["configured"],
             "sheets_connected": sync_status["connected"],
+            "sheets_syncing": sync_status["syncing"],
         }
 
     db_path = get_database_path()
@@ -167,11 +165,15 @@ def get_storage_info(service: BudgetControlService) -> dict[str, Any]:
 
     if sync_status["configured"]:
         mode_label = (
-            "Google Sheets (Mode Bersih)"
-            if sandbox_mode == "clean"
-            else "Google Sheets (Sinkron 2 Arah)"
+            "Menyimpan ke Google Sheets..."
+            if sync_status["syncing"]
+            else (
+                "Google Sheets (Mode Bersih)"
+                if sandbox_mode == "clean"
+                else "Google Sheets (Sinkron 2 Arah)"
+            )
         )
-        badge_label = "Google Sheets Terhubung"
+        badge_label = sync_status["badge_label"]
         description = sync_status["description"]
     else:
         if sandbox_mode == "clean":
@@ -196,6 +198,7 @@ def get_storage_info(service: BudgetControlService) -> dict[str, Any]:
         "db_location": db_path.name,
         "sheets_configured": sync_status["configured"],
         "sheets_connected": sync_status["connected"],
+        "sheets_syncing": sync_status["syncing"],
     }
 
 
