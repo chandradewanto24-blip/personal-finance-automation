@@ -146,3 +146,15 @@ class CategoryUpdateRequest(BaseModel):
 
 class LoadDemoRequest(BaseModel):
     reference_date: str | None = None
+
+
+class SheetsSyncNowRequest(BaseModel):
+    direction: str = "pull"  # pull | push | both
+    as_of_date: str | None = None
+
+
+class SheetsWebhookRequest(BaseModel):
+    sheet_name: str | None = None
+    range: str | None = None
+    source: str | None = None
+    secret: str | None = None

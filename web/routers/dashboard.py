@@ -29,6 +29,7 @@ from web.deps import (
     serialize_kpi,
     serialize_ledger_summary,
     serialize_period,
+    trigger_sheets_sync_after_write,
 )
 from web.schemas import ClosePeriodRequest, DisburseRequest
 
@@ -456,6 +457,7 @@ def close_period(
 ) -> dict:
     ref_date = parse_iso_date(body.as_of_date, fallback=None, field_name="Tanggal acuan") if body.as_of_date else None
     closed = service.close_budget_period(year, month, confirmed=body.confirmed, as_of_date=ref_date)
+    trigger_sheets_sync_after_write(service, as_of_date=ref_date, reason="close_period")
     return sanitize_payload(
         {
             "period": serialize_period(closed, exists=True),
@@ -471,6 +473,7 @@ def reopen_period(
     service: BudgetControlService = Depends(get_service),
 ) -> dict:
     reopened = service.reopen_budget_period(year, month)
+    trigger_sheets_sync_after_write(service, reason="reopen_period")
     return sanitize_payload(
         {
             "period": serialize_period(reopened, exists=True),
@@ -501,6 +504,7 @@ def disburse_period(
         disbursement_date=disb_date,
         as_of_date=ref_date,
     )
+    trigger_sheets_sync_after_write(service, as_of_date=ref_date, reason="disburse_reward")
     return sanitize_payload(
         {
             "period": serialize_period(result.period, exists=True),

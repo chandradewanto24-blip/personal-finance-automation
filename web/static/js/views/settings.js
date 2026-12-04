@@ -20,17 +20,32 @@ export async function renderSettingsView(container, app) {
   const ap = data.active_period;
   const def = data.defaults;
   const storage = data.storage;
+  const sync = data.sync_status || {
+    configured: false,
+    connected: false,
+    status_label: "SQLite Lokal",
+    badge_label: "SQLite Lokal",
+    description: storage.description,
+    apps_script_code: "",
+    tabs: ["Ringkasan", "Kalender_Harian", "Transaksi", "Dompet_Akun", "Pengaturan"],
+  };
+
+  const syncBadgeClass = sync.configured
+    ? sync.last_sync_status === "error"
+      ? "badge-yellow"
+      : "badge-green"
+    : "badge-teal";
 
   container.innerHTML = `
     <div class="page-header">
       <div>
         <h1>Pengaturan & Data</h1>
-        <p class="page-header-sub">Atur target budget, kelola kategori, unduh laporan Excel 6 sheet, atau reset data ke 0.</p>
+        <p class="page-header-sub">Atur target budget, kelola kategori, sinkronisasi Google Sheets 2 arah, ekspor Excel, atau reset ke 0.</p>
       </div>
-      <span class="badge ${storage.backend === "postgres" ? "badge-green" : "badge-teal"}">${escapeHtml(storage.badge_label)}</span>
+      <span class="badge ${syncBadgeClass}" id="settings-storage-badge">${escapeHtml(sync.badge_label)}</span>
     </div>
 
-    <!-- 1. Ekspor Excel + Data & Penyimpanan -->
+    <!-- 1. Ekspor Excel + Data Trial & Penyimpanan (Google Sheets / SQLite Lokal) -->
     <section class="grid-2">
       <div class="card">
         <div class="card-title-row">
@@ -57,15 +72,40 @@ export async function renderSettingsView(container, app) {
         </div>
       </div>
 
-      <div class="card">
+      <div class="card" id="card-storage-sync">
         <div class="card-title-row">
           <div>
             <h2>Data Trial & Penyimpanan</h2>
             <p class="text-muted" style="font-size:0.8rem;margin-top:2px;">${escapeHtml(storage.mode_label)} (${escapeHtml(storage.db_location)})</p>
           </div>
+          <span class="badge ${syncBadgeClass}" id="sync-connection-pill">${escapeHtml(sync.badge_label)}</span>
         </div>
-        <div class="callout" style="margin-bottom:12px;">${escapeHtml(storage.description)}</div>
+
+        <div class="callout ${sync.configured && sync.last_sync_status === "error" ? "callout-warn" : sync.configured ? "callout-ok" : ""}" style="margin-bottom:10px;">
+          ${escapeHtml(sync.description)}
+        </div>
+
+        <div class="sync-meta-row">
+          <span id="sync-last-info">
+            ${
+              sync.last_sync_at
+                ? `Sinkron terakhir: <strong>${escapeHtml(sync.last_sync_at)}</strong> (${escapeHtml(sync.last_sync_message || "")})`
+                : sync.configured
+                  ? "Siap sinkron 2 arah (5 tab: Ringkasan, Kalender_Harian, Transaksi, Dompet_Akun, Pengaturan)."
+                  : "Mode fallback aktif: aplikasi berjalan lancar di SQLite lokal tanpa butuh Google Sheets."
+            }
+          </span>
+          ${
+            sync.sheet_url
+              ? `<a href="${escapeHtml(sync.sheet_url)}" target="_blank" rel="noopener noreferrer" style="font-weight:700;">Buka Google Sheets →</a>`
+              : ""
+          }
+        </div>
+
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button type="button" class="btn btn-primary btn-sm" id="btn-sync-sheets-now" ${sync.configured ? "" : "title='Pasang GOOGLE_SHEET_ID dan GOOGLE_SERVICE_ACCOUNT_JSON dulu'"}>
+            Sinkronkan Sekarang
+          </button>
           <button type="button" class="btn btn-danger-soft btn-sm" id="btn-settings-reset-zero" ${storage.can_reset_sandbox ? "" : "disabled"}>
             Reset ke 0 (Mode Bersih)
           </button>
@@ -74,6 +114,30 @@ export async function renderSettingsView(container, app) {
           </button>
         </div>
       </div>
+    </section>
+
+    <!-- 1B. Panduan & Google Apps Script (Sinkron Otomatis dari Google Sheets ke Web) -->
+    <section class="section-block card" id="card-apps-script">
+      <div class="card-title-row">
+        <div>
+          <h2>Sinkron Otomatis dari Google Sheets ke Web (Apps Script)</h2>
+          <p class="text-muted" style="font-size:0.8rem;margin-top:2px;">
+            Pasang script ini di Google Sheets supaya setiap kamu edit manual tab <b>Transaksi</b>, <b>Dompet_Akun</b>, atau <b>Pengaturan</b>, web langsung ikut ter-update real-time.
+          </p>
+        </div>
+        <button type="button" class="btn btn-subtle btn-sm" id="btn-copy-apps-script">
+          Salin Script
+        </button>
+      </div>
+
+      <ol class="sync-steps">
+        <li>Siapkan Google Spreadsheet kosong, lalu bagikan akses <b>Editor</b> ke alamat <code>client_email</code> Service Account kamu.</li>
+        <li>Pasang environment variable <code>GOOGLE_SHEET_ID</code> (ID atau URL Sheets), <code>GOOGLE_SERVICE_ACCOUNT_JSON</code>, dan <code>SYNC_SECRET</code> di Render atau lokal.</li>
+        <li>Di Google Sheets, buka <b>Extensions -&gt; Apps Script</b>, tempel kode di bawah, lalu ganti <code>SYNC_SECRET</code> agar sama dengan server.</li>
+        <li>Buka menu <b>Triggers</b> (ikon jam) -&gt; <b>Add Trigger</b> -&gt; pilih fungsi <code>onEditSync</code>, sumber <b>From spreadsheet</b>, jenis <b>On edit</b>, lalu klik <b>Save</b>.</li>
+      </ol>
+
+      <pre class="code-snippet-box"><code id="apps-script-code">${escapeHtml(sync.apps_script_code)}</code></pre>
     </section>
 
     <!-- 2. Target Budget Bulanan & Daftar Periode -->
@@ -262,6 +326,74 @@ export async function renderSettingsView(container, app) {
     link.click();
     link.remove();
     showToast("File Excel 6 sheet sedang diunduh.", { type: "success" });
+  });
+
+  // Sinkronkan Google Sheets Sekarang
+  container.querySelector("#btn-sync-sheets-now")?.addEventListener("click", async (ev) => {
+    const btn = ev.currentTarget;
+    if (!sync.configured) {
+      showToast(
+        sync.config_error ||
+          "Google Sheets belum dihubungkan. Pasang GOOGLE_SHEET_ID dan GOOGLE_SERVICE_ACCOUNT_JSON dulu.",
+        { type: "error" }
+      );
+      return;
+    }
+    const origText = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = "Menyinkronkan...";
+    try {
+      const res = await api.syncNow({ direction: "pull", as_of_date: state.asOfDate });
+      showToast(res.message || "Sinkronisasi Google Sheets berhasil.", { type: "success" });
+      await app.refreshAll();
+    } catch (err) {
+      showToast(err.message || "Sinkronisasi Google Sheets gagal.", { type: "error" });
+    } finally {
+      btn.disabled = false;
+      btn.textContent = origText;
+    }
+  });
+
+  // Salin Google Apps Script ke Clipboard
+  container.querySelector("#btn-copy-apps-script")?.addEventListener("click", async (ev) => {
+    const btn = ev.currentTarget;
+    const code = container.querySelector("#apps-script-code")?.textContent || sync.apps_script_code || "";
+    let copied = false;
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(code);
+        copied = true;
+      }
+    } catch (_clipErr) {
+      copied = false;
+    }
+
+    if (!copied) {
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = code;
+        ta.setAttribute("readonly", "");
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        copied = document.execCommand("copy");
+        ta.remove();
+      } catch (_fallbackErr) {
+        copied = false;
+      }
+    }
+
+    if (copied) {
+      const orig = btn.textContent;
+      btn.textContent = "Tersalin!";
+      showToast("Google Apps Script berhasil disalin ke clipboard.", { type: "success" });
+      setTimeout(() => {
+        btn.textContent = orig;
+      }, 1800);
+    } else {
+      showToast("Gagal menyalin otomatis. Kamu bisa blok teks script dan salin manual.", { type: "error" });
+    }
   });
 
   // Reset ke 0 & Isi Data Contoh

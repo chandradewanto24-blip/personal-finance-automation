@@ -104,13 +104,37 @@ def sanitize_payload(value: Any) -> Any:
 
 
 def ensure_web_database_ready() -> dict[str, Any]:
-    """Menjamin skema database siap saat aplikasi web menyala dalam mode awal bersih 0."""
+    """Menjamin skema database siap saat aplikasi menyala, lalu menarik data Google Sheets bila aktif."""
+    from services.google_sheets_sync import is_sheets_sync_configured, pull_from_sheets
+
     backend = get_database_backend()
     if backend == "postgres":
-        return {"backend": "postgres", "sandbox_mode": "cloud"}
+        result: dict[str, Any] = {"backend": "postgres", "sandbox_mode": "cloud"}
+    else:
+        with SANDBOX_LOCK:
+            info = ensure_clean_database_ready()
+            result = {"backend": "sqlite", **info}
+
+    if is_sheets_sync_configured():
+        with SANDBOX_LOCK:
+            sync_res = pull_from_sheets(refresh_derived_tabs=True)
+            result["sheets_sync"] = sync_res
+    return result
+
+
+def trigger_sheets_sync_after_write(
+    service: BudgetControlService | None = None,
+    *,
+    as_of_date: date | None = None,
+    reason: str = "web_update",
+) -> dict[str, Any] | None:
+    """Mengirim pembaruan ke Google Sheets setelah aksi tulis di web (no-op jika Sheets belum dipasang)."""
+    from services.google_sheets_sync import is_sheets_sync_configured, push_to_sheets
+
+    if not is_sheets_sync_configured():
+        return None
     with SANDBOX_LOCK:
-        info = ensure_clean_database_ready()
-        return {"backend": "sqlite", **info}
+        return push_to_sheets(service, as_of_date=as_of_date, reason=reason)
 
 
 def get_service() -> BudgetControlService:
@@ -120,6 +144,9 @@ def get_service() -> BudgetControlService:
 
 def get_storage_info(service: BudgetControlService) -> dict[str, Any]:
     """Informasi ringkas penyimpanan aktif untuk badge di bar atas dan Pengaturan."""
+    from services.google_sheets_sync import get_sync_status_payload
+
+    sync_status = get_sync_status_payload()
     backend = get_database_backend()
     if backend == "postgres":
         return {
@@ -130,28 +157,45 @@ def get_storage_info(service: BudgetControlService) -> dict[str, Any]:
             "can_reset_sandbox": False,
             "sandbox_mode": "cloud",
             "db_location": "DATABASE_URL (PostgreSQL)",
+            "sheets_configured": sync_status["configured"],
+            "sheets_connected": sync_status["connected"],
         }
 
     db_path = get_database_path()
     can_reset = is_safe_dummy_db_path(db_path)
     sandbox_mode = service.get_sandbox_mode()
-    if sandbox_mode == "clean":
-        mode_label = "Mode Bersih (Mulai dari 0)"
-        badge_label = "SQLite Lokal"
+
+    if sync_status["configured"]:
+        mode_label = (
+            "Google Sheets (Mode Bersih)"
+            if sandbox_mode == "clean"
+            else "Google Sheets (Sinkron 2 Arah)"
+        )
+        badge_label = "Google Sheets Terhubung"
+        description = sync_status["description"]
     else:
-        mode_label = "Mode Data Contoh (Simulasi)"
-        badge_label = "Data Contoh"
+        if sandbox_mode == "clean":
+            mode_label = "Mode Bersih (Mulai dari 0)"
+            badge_label = "SQLite Lokal"
+        else:
+            mode_label = "Mode Data Contoh (Simulasi)"
+            badge_label = "SQLite Lokal"
+        description = (
+            "Data tersimpan di file SQLite lokal (mode fallback otomatis). "
+            "Hubungkan Google Sheets lewat GOOGLE_SHEET_ID dan GOOGLE_SERVICE_ACCOUNT_JSON "
+            "agar data tetap aman walau server Render tidur atau restart."
+        )
+
     return {
         "backend": "sqlite",
         "mode_label": mode_label,
         "badge_label": badge_label,
-        "description": (
-            "Data tersimpan di file SQLite lokal. Di komputer lokal atau refresh browser data tetap aman, "
-            "sedangkan di Render paket gratis bisa kembali awal setelah instance tidur jika DATABASE_URL belum dipasang."
-        ),
+        "description": description,
         "can_reset_sandbox": can_reset,
         "sandbox_mode": sandbox_mode,
         "db_location": db_path.name,
+        "sheets_configured": sync_status["configured"],
+        "sheets_connected": sync_status["connected"],
     }
 
 

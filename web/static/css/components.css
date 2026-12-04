@@ -1119,6 +1119,43 @@
   height: 96px;
 }
 
+/* Blok Kode Google Apps Script & Sinkronisasi */
+.code-snippet-box {
+  margin: 10px 0 0;
+  padding: 13px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface-soft);
+  color: var(--text-primary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.76rem;
+  line-height: 1.5;
+  overflow-x: auto;
+  max-height: 290px;
+  white-space: pre;
+}
+
+.sync-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  margin-bottom: 10px;
+}
+
+.sync-steps {
+  margin: 8px 0 12px;
+  padding-left: 18px;
+  font-size: 0.82rem;
+  color: var(--text-secondary);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
 @keyframes pulseFade {
   0%, 100% { opacity: 0.55; }
   50% { opacity: 0.9; }

@@ -18,6 +18,7 @@ from web.deps import (
     serialize_ledger_summary,
     serialize_reconciliation,
     serialize_transfer,
+    trigger_sheets_sync_after_write,
 )
 from web.schemas import (
     AccountCreateRequest,
@@ -93,6 +94,7 @@ def create_account(
         account_type=body.account_type,
         initial_balance=init_bal,
     )
+    trigger_sheets_sync_after_write(service, reason="create_account")
     return sanitize_payload(
         {
             "account": serialize_account(created),
@@ -115,6 +117,7 @@ def update_account(
         initial_balance=init_bal,
         is_active=bool(body.is_active),
     )
+    trigger_sheets_sync_after_write(service, reason="update_account")
     return sanitize_payload(
         {
             "account": serialize_account(updated),
@@ -131,6 +134,7 @@ def delete_account(
     deleted = service.delete_account(account_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="Akun tidak ditemukan.")
+    trigger_sheets_sync_after_write(service, reason="delete_account")
     return sanitize_payload(
         {
             "deleted": True,
@@ -154,6 +158,7 @@ def create_income(
         source=body.source,
         notes=body.notes,
     )
+    trigger_sheets_sync_after_write(service, reason="create_income")
     return sanitize_payload(
         {
             "income": serialize_income(created),
@@ -170,6 +175,7 @@ def delete_income(
     deleted = service.soft_delete_income(income_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="Catatan pemasukan tidak ditemukan.")
+    trigger_sheets_sync_after_write(service, reason="delete_income")
     return sanitize_payload(
         {
             "deleted": True,
@@ -187,6 +193,7 @@ def restore_income(
     restored = service.restore_income(income_id)
     if not restored:
         raise HTTPException(status_code=404, detail="Catatan pemasukan tidak ditemukan.")
+    trigger_sheets_sync_after_write(service, reason="restore_income")
     return sanitize_payload(
         {
             "restored": True,
@@ -212,6 +219,7 @@ def create_transfer(
         fee_amount=fee,
         notes=body.notes,
     )
+    trigger_sheets_sync_after_write(service, reason="create_transfer")
     return sanitize_payload(
         {
             "transfer": serialize_transfer(created),
@@ -242,6 +250,7 @@ def create_reconciliation(
         reconciliation_date=rec_dt,
         notes=body.notes,
     )
+    trigger_sheets_sync_after_write(service, reason="create_reconciliation")
     return sanitize_payload(
         {
             "reconciliation": serialize_reconciliation(created),

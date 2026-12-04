@@ -372,6 +372,7 @@ def test_zero_long_dashes_in_api_ui_and_docs(web_client) -> None:
         "/api/transactions?year=2026&month=11&as_of_date=2026-11-29",
         "/api/wallets?year=2026&month=11&as_of_date=2026-11-29",
         "/api/settings?year=2026&month=11&as_of_date=2026-11-29",
+        "/api/sync/status",
     ):
         resp = client.get(endpoint)
         assert resp.status_code == 200
@@ -381,6 +382,8 @@ def test_zero_long_dashes_in_api_ui_and_docs(web_client) -> None:
 
     scan_paths = [
         PROJECT_ROOT / "README.md",
+        PROJECT_ROOT / "render.yaml",
+        PROJECT_ROOT / "services" / "google_sheets_sync.py",
         *sorted((PROJECT_ROOT / "docs").glob("*.md")),
         *sorted((PROJECT_ROOT / "web").rglob("*.py")),
         *sorted((PROJECT_ROOT / "web" / "static").rglob("*.*")),

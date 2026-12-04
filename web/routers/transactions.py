@@ -24,6 +24,7 @@ from web.deps import (
     serialize_income,
     serialize_transaction,
     serialize_transfer,
+    trigger_sheets_sync_after_write,
 )
 from web.schemas import (
     CsvCommitRequest,
@@ -98,6 +99,7 @@ def quick_input_commit(
             is_complete=True,
             account_id=body.account_id,
         )
+        trigger_sheets_sync_after_write(service, reason="quick_expense")
         return sanitize_payload(
             {
                 "kind": "expense",
@@ -119,6 +121,7 @@ def quick_input_commit(
             source=body.income_source or "Lainnya",
             notes=body.description,
         )
+        trigger_sheets_sync_after_write(service, reason="quick_income")
         return sanitize_payload(
             {
                 "kind": "income",
@@ -139,6 +142,7 @@ def quick_input_commit(
             fee_amount=fee_val,
             notes=body.description,
         )
+        trigger_sheets_sync_after_write(service, reason="quick_transfer")
         return sanitize_payload(
             {
                 "kind": "transfer",
@@ -232,6 +236,7 @@ def create_transaction(
         is_complete=bool(body.is_complete),
         account_id=body.account_id,
     )
+    trigger_sheets_sync_after_write(service, reason="create_transaction")
     return sanitize_payload(
         {
             "transaction": serialize_transaction(created),
@@ -258,6 +263,7 @@ def update_transaction(
         is_complete=bool(body.is_complete),
         account_id=body.account_id,
     )
+    trigger_sheets_sync_after_write(service, reason="update_transaction")
     return sanitize_payload(
         {
             "transaction": serialize_transaction(updated),
@@ -274,6 +280,7 @@ def delete_transaction(
     deleted = service.soft_delete_transaction(tx_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="Transaksi tidak ditemukan atau sudah dihapus.")
+    trigger_sheets_sync_after_write(service, reason="delete_transaction")
     return sanitize_payload(
         {
             "deleted": True,
@@ -291,6 +298,7 @@ def restore_transaction(
     restored = service.restore_transaction(tx_id)
     if not restored:
         raise HTTPException(status_code=404, detail="Transaksi tidak ditemukan atau sudah aktif.")
+    trigger_sheets_sync_after_write(service, reason="restore_transaction")
     return sanitize_payload(
         {
             "restored": True,
@@ -457,6 +465,8 @@ def commit_csv(
     )
     selected = set(body.selected_row_numbers) if body.selected_row_numbers is not None else None
     result = commit_csv_import(preview, service=service, selected_row_numbers=selected)
+    if result.imported_expenses > 0 or result.imported_incomes > 0:
+        trigger_sheets_sync_after_write(service, reason="csv_import")
 
     return sanitize_payload(
         {

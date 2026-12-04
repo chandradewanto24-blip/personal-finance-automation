@@ -1,0 +1,1387 @@
+"""Integrasi sinkronisasi dua arah Google Sheets (gspread + google-auth).
+
+Aturan arsitektur:
+- Tidak mengubah rumus perhitungan budget, rollover, reward, maupun saldo akun
+  di `services/`, `models/`, dan `repositories/`.
+- Mode fallback otomatis: jika `GOOGLE_SHEET_ID` atau `GOOGLE_SERVICE_ACCOUNT_JSON`
+  belum dipasang, seluruh operasi sinkronisasi dilewati dengan aman tanpa error
+  sehingga aplikasi tetap berjalan normal memakai SQLite lokal.
+- Mendukung 5 tab otomatis di Google Sheets:
+  1. `Ringkasan` (Web -> Sheets, ringkasan KPI bulan aktif & per periode)
+  2. `Kalender_Harian` (Web -> Sheets, tabel rollover harian tanggal 1 sampai 31)
+  3. `Transaksi` (Dua Arah: Pengeluaran, Pemasukan, Transfer, Penyesuaian Saldo)
+  4. `Dompet_Akun` (Dua Arah: Nama Akun, Jenis, Saldo Awal, Saldo Saat Ini, Status)
+  5. `Pengaturan` (Dua Arah: Target Budget Bulanan, Daftar Kategori, & Mode Sandbox)
+"""
+
+from __future__ import annotations
+
+import hmac
+import json
+import os
+import re
+import threading
+from dataclasses import dataclass
+from datetime import date, datetime, timezone
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+from typing import Any
+
+from config.settings import (
+    ACCOUNT_TYPE_LABELS,
+    ALLOWED_ACCOUNT_TYPES,
+    DEFAULT_CATEGORIES,
+    get_database_backend,
+    get_database_path,
+)
+from database.bootstrap import SANDBOX_MODE_CLEAN, SANDBOX_MODE_DEMO, set_sandbox_mode
+from database.connection import SQLiteConnectionManager
+from database.migrations import initialize_database
+from services.budget_service import BudgetControlService
+from utils.budget_calendar import classify_calendar_day_status
+from utils.date_utils import INDONESIAN_MONTHS, INDONESIAN_WEEKDAYS
+from utils.formatting import format_month_year
+from utils.period_selection import resolve_default_active_period
+
+TAB_SUMMARY = "Ringkasan"
+TAB_CALENDAR = "Kalender_Harian"
+TAB_TRANSACTIONS = "Transaksi"
+TAB_ACCOUNTS = "Dompet_Akun"
+TAB_SETTINGS = "Pengaturan"
+
+ALL_TABS: tuple[str, ...] = (
+    TAB_SUMMARY,
+    TAB_CALENDAR,
+    TAB_TRANSACTIONS,
+    TAB_ACCOUNTS,
+    TAB_SETTINGS,
+)
+
+READ_ONLY_TABS: frozenset[str] = frozenset({TAB_SUMMARY, TAB_CALENDAR})
+EDITABLE_TABS: frozenset[str] = frozenset({TAB_TRANSACTIONS, TAB_ACCOUNTS, TAB_SETTINGS})
+
+SUMMARY_HEADERS: list[str] = [
+    "Periode",
+    "Status Periode",
+    "Target Bulanan",
+    "Budget Harian",
+    "Terpakai Budget",
+    "Pengeluaran Reward",
+    "Total Keluar",
+    "Total Pemasukan",
+    "Arus Kas Bersih",
+    "Sisa Budget",
+    "Laju Belanja",
+    "Konsistensi Harian",
+    "Konsistensi Mingguan",
+    "Status Reward",
+    "Jatah Tabungan",
+    "Jatah Reward",
+    "Cadangan Bulan Depan",
+    "Terakhir Sinkron",
+]
+
+CALENDAR_HEADERS: list[str] = [
+    "Periode",
+    "Tanggal",
+    "Hari",
+    "Status",
+    "Budget Dasar",
+    "Sisa Bawaan",
+    "Jatah Hari Ini",
+    "Terpakai Budget",
+    "Pengeluaran Reward",
+    "Total Keluar",
+    "Sisa ke Besok",
+]
+
+TRANSACTION_HEADERS: list[str] = [
+    "Tanggal",
+    "Tipe",
+    "Kategori",
+    "Keterangan",
+    "Nominal",
+    "Akun Utama",
+    "Akun Tujuan",
+    "Biaya Admin",
+    "Pakai Reward",
+]
+
+ACCOUNT_HEADERS: list[str] = [
+    "Nama Akun",
+    "Jenis",
+    "Saldo Awal",
+    "Saldo Saat Ini",
+    "Status",
+]
+
+SETTINGS_PERIOD_HEADERS: list[str] = [
+    "Bulan",
+    "Tahun",
+    "Target Bulanan",
+    "Budget Harian",
+    "Maksimal Reward",
+    "Porsi Tabungan",
+    "Porsi Reward",
+    "Porsi Cadangan",
+    "Status Periode",
+    "Pelepasan Rollover",
+    "Batas Rollover Harian",
+    "Tabungan Dikunci",
+]
+
+SECTION_CATEGORIES_MARKER = "DAFTAR_KATEGORI"
+SECTION_META_MARKER = "PENGATURAN_SISTEM"
+
+_SHEET_URL_RE = re.compile(r"/spreadsheets/d/([a-zA-Z0-9-_]+)")
+_SHEETS_SCOPES = (
+    "https://www.googleapis.com/auth/spreadsheets",
+    "https://www.googleapis.com/auth/drive",
+)
+
+_MONTH_NAME_TO_NUM: dict[str, int] = {
+    name.lower(): idx for idx, name in INDONESIAN_MONTHS.items()
+}
+_MONTH_NAME_TO_NUM.update(
+    {
+        "jan": 1,
+        "feb": 2,
+        "mar": 3,
+        "apr": 4,
+        "mei": 5,
+        "may": 5,
+        "jun": 6,
+        "jul": 7,
+        "agu": 8,
+        "agt": 8,
+        "aug": 8,
+        "sep": 9,
+        "okt": 10,
+        "oct": 10,
+        "nov": 11,
+        "des": 12,
+        "dec": 12,
+    }
+)
+
+_ACCOUNT_LABEL_TO_TYPE: dict[str, str] = {
+    label.lower(): code for code, label in ACCOUNT_TYPE_LABELS.items()
+}
+_ACCOUNT_LABEL_TO_TYPE.update(
+    {
+        "bank": "bank",
+        "rekening": "bank",
+        "ewallet": "ewallet",
+        "e-wallet": "ewallet",
+        "dompet digital": "ewallet",
+        "cash": "cash",
+        "tunai": "cash",
+        "kas": "cash",
+        "savings": "savings",
+        "tabungan": "savings",
+        "reward_wallet": "reward_wallet",
+        "reward": "reward_wallet",
+        "dompet reward": "reward_wallet",
+    }
+)
+
+SHEETS_SYNC_LOCK = threading.RLock()
+
+# Status sinkronisasi runtime (terbaca oleh endpoint /api/sync/status dan UI Pengaturan)
+_RUNTIME_STATE: dict[str, Any] = {
+    "last_sync_at": None,
+    "last_sync_direction": None,
+    "last_sync_status": "idle",  # idle | ok | error | fallback
+    "last_sync_message": "Belum ada sinkronisasi.",
+    "last_error": None,
+    "counts": {},
+}
+
+
+@dataclass(frozen=True)
+class GoogleSheetsConfig:
+    """Konfigurasi koneksi Google Sheets yang dibaca dari environment variables."""
+
+    sheet_id: str | None
+    service_account_info: dict[str, Any] | None
+    sync_secret: str | None
+    config_error: str | None = None
+
+    @property
+    def is_configured(self) -> bool:
+        return bool(self.sheet_id and self.service_account_info and not self.config_error)
+
+    @property
+    def sheet_url(self) -> str | None:
+        if not self.sheet_id:
+            return None
+        return f"https://docs.google.com/spreadsheets/d/{self.sheet_id}/edit"
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _clean_text(value: Any) -> str:
+    if value is None:
+        return ""
+    text = str(value).strip()
+    text = text.replace("Senin\u2013Minggu", "Senin sampai Minggu")
+    text = text.replace(" \u2014 ", ", ")
+    text = text.replace(" \u2013 ", " - ")
+    text = text.replace("\u2014", ", ")
+    text = text.replace("\u2013", "-")
+    return text
+
+
+def extract_google_sheet_id(raw: str | None) -> str | None:
+    """Mengekstrak ID spreadsheet dari ID polos maupun URL lengkap Google Sheets."""
+    if not raw:
+        return None
+    cleaned = raw.strip()
+    if not cleaned:
+        return None
+    match = _SHEET_URL_RE.search(cleaned)
+    if match:
+        return match.group(1)
+    # Hapus slash atau query jika pengguna menempel fragmen URL
+    candidate = cleaned.split("?")[0].split("#")[0].strip("/")
+    if "/" in candidate or " " in candidate:
+        return None
+    return candidate or None
+
+
+def parse_service_account_json(raw: str | None) -> tuple[dict[str, Any] | None, str | None]:
+    """Mengurai teks JSON service account dari environment variable `GOOGLE_SERVICE_ACCOUNT_JSON`."""
+    if not raw or not raw.strip():
+        return None, None
+    text = raw.strip()
+    try:
+        parsed = json.loads(text)
+    except json.JSONDecodeError as exc:
+        return None, f"Format GOOGLE_SERVICE_ACCOUNT_JSON bukan JSON valid: {exc.msg}."
+    if not isinstance(parsed, dict):
+        return None, "GOOGLE_SERVICE_ACCOUNT_JSON harus berupa objek JSON service account."
+    if "client_email" not in parsed or "private_key" not in parsed:
+        return None, "GOOGLE_SERVICE_ACCOUNT_JSON wajib berisi field 'client_email' dan 'private_key'."
+    if isinstance(parsed.get("private_key"), str):
+        parsed["private_key"] = parsed["private_key"].replace("\\n", "\n")
+    return parsed, None
+
+
+def get_google_sheets_config() -> GoogleSheetsConfig:
+    """Membaca konfigurasi Google Sheets dan webhook secret dari environment."""
+    raw_id = os.environ.get("GOOGLE_SHEET_ID", "").strip()
+    raw_sa = os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON", "").strip()
+    raw_secret = os.environ.get("SYNC_SECRET", "").strip()
+
+    sheet_id = extract_google_sheet_id(raw_id) if raw_id else None
+    sa_info, sa_err = parse_service_account_json(raw_sa)
+
+    config_error: str | None = None
+    if raw_id and not sheet_id:
+        config_error = "GOOGLE_SHEET_ID tidak valid. Masukkan ID spreadsheet atau URL lengkap Google Sheets."
+    elif sa_err:
+        config_error = sa_err
+    elif sheet_id and not sa_info:
+        config_error = "GOOGLE_SHEET_ID sudah diisi, tetapi GOOGLE_SERVICE_ACCOUNT_JSON belum dipasang."
+
+    return GoogleSheetsConfig(
+        sheet_id=sheet_id,
+        service_account_info=sa_info,
+        sync_secret=raw_secret or None,
+        config_error=config_error,
+    )
+
+
+def is_sheets_sync_configured() -> bool:
+    """Mengembalikan True hanya jika GOOGLE_SHEET_ID dan GOOGLE_SERVICE_ACCOUNT_JSON valid."""
+    return get_google_sheets_config().is_configured
+
+
+def verify_webhook_secret(provided_secret: str | None) -> tuple[bool, int, str]:
+    """Memverifikasi header/token webhook terhadap env `SYNC_SECRET` secara constant-time."""
+    expected = os.environ.get("SYNC_SECRET", "").strip()
+    if not expected:
+        return (
+            False,
+            403,
+            "SYNC_SECRET belum diatur di environment server. Pasang SYNC_SECRET dulu untuk mengaktifkan webhook.",
+        )
+    if not provided_secret or not hmac.compare_digest(provided_secret.strip(), expected):
+        return False, 401, "Token sinkronisasi tidak valid."
+    return True, 200, "OK"
+
+
+def _parse_int_cell(raw: Any, default: int = 0) -> int:
+    """Mengurai nilai angka rupiah bulat dari sel Google Sheets secara aman (tanpa float)."""
+    if raw is None or isinstance(raw, bool):
+        return default
+    if isinstance(raw, int):
+        return raw
+    text = str(raw).strip()
+    if not text or text in ("-", "--"):
+        return default
+    negative = False
+    if text.startswith("-"):
+        negative = True
+        text = text[1:].strip()
+    elif text.startswith("+"):
+        text = text[1:].strip()
+    text = re.sub(r"(?i)^rp\.?\s*", "", text).replace(" ", "")
+    if not text:
+        return default
+
+    if "," in text and "." in text:
+        if text.rfind(",") > text.rfind("."):
+            normalized = text.replace(".", "").replace(",", ".")
+        else:
+            normalized = text.replace(",", "")
+    elif "," in text:
+        parts = text.split(",")
+        if len(parts) == 2 and len(parts[1]) in (1, 2):
+            normalized = f"{parts[0]}.{parts[1]}"
+        else:
+            normalized = text.replace(",", "")
+    elif "." in text:
+        parts = text.split(".")
+        if len(parts) == 2 and len(parts[1]) in (1, 2):
+            normalized = text
+        else:
+            normalized = text.replace(".", "")
+    else:
+        normalized = text
+
+    try:
+        dec = Decimal(normalized)
+    except InvalidOperation:
+        return default
+    if not dec.is_finite():
+        return default
+    val = int(dec.to_integral_value())
+    return -val if negative else val
+
+
+def _parse_date_cell(raw: Any) -> date | None:
+    if isinstance(raw, date) and not isinstance(raw, datetime):
+        return raw
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    date_part = text.split("T")[0].split(" ")[0].strip()
+    for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y", "%Y/%m/%d", "%m/%d/%Y"):
+        try:
+            return datetime.strptime(date_part, fmt).date()
+        except ValueError:
+            continue
+    return None
+
+
+def _parse_month_cell(raw: Any) -> int | None:
+    text = str(raw or "").strip().lower()
+    if not text:
+        return None
+    if text.isdigit():
+        num = int(text)
+        return num if 1 <= num <= 12 else None
+    return _MONTH_NAME_TO_NUM.get(text)
+
+
+def _parse_bool_cell(raw: Any) -> bool:
+    if isinstance(raw, bool):
+        return raw
+    return str(raw or "").strip().lower() in ("ya", "yes", "true", "1", "aktif", "y", "reward")
+
+
+def _normalize_account_type(raw: Any) -> str:
+    key = str(raw or "").strip().lower()
+    mapped = _ACCOUNT_LABEL_TO_TYPE.get(key)
+    if mapped in ALLOWED_ACCOUNT_TYPES:
+        return mapped
+    return "bank"
+
+
+def _normalize_tx_kind(raw: Any) -> str:
+    key = str(raw or "").strip().lower()
+    if key in ("pemasukan", "income", "masuk", "kredit", "cr"):
+        return "income"
+    if key in ("transfer", "tf", "pindah", "pindah saldo"):
+        return "transfer"
+    if key in ("penyesuaian saldo", "rekonsiliasi", "reconciliation", "cocokkan saldo"):
+        return "reconciliation"
+    return "expense"
+
+
+def _open_spreadsheet(config: GoogleSheetsConfig) -> Any:
+    """Membuka objek spreadsheet gspread menggunakan kredensial service account."""
+    if not config.is_configured or not config.sheet_id or not config.service_account_info:
+        raise RuntimeError(config.config_error or "Konfigurasi Google Sheets belum lengkap.")
+
+    import gspread
+    from google.oauth2.service_account import Credentials
+
+    creds = Credentials.from_service_account_info(
+        config.service_account_info,
+        scopes=list(_SHEETS_SCOPES),
+    )
+    client = gspread.authorize(creds)
+    return client.open_by_key(config.sheet_id)
+
+
+def _get_or_create_worksheet(
+    spreadsheet: Any,
+    title: str,
+    *,
+    rows: int = 200,
+    cols: int = 20,
+) -> Any:
+    try:
+        return spreadsheet.worksheet(title)
+    except Exception:
+        return spreadsheet.add_worksheet(title=title, rows=rows, cols=cols)
+
+
+def _write_worksheet_rows(worksheet: Any, rows: list[list[Any]]) -> None:
+    """Menulis ulang seluruh baris worksheet secara bersih dengan mode RAW agar angka & tanggal eksak."""
+    worksheet.clear()
+    if not rows:
+        return
+    try:
+        worksheet.update(rows, "A1", value_input_option="RAW")
+    except TypeError:
+        # Kompatibilitas versi gspread lama maupun mock sederhana
+        worksheet.update("A1", rows)
+
+
+def _read_worksheet_rows(spreadsheet: Any, title: str) -> list[list[str]]:
+    try:
+        ws = spreadsheet.worksheet(title)
+    except Exception:
+        return []
+    raw_rows = ws.get_all_values()
+    return [[str(c) for c in row] for row in raw_rows]
+
+
+def _ensure_five_tabs_exist(spreadsheet: Any) -> dict[str, Any]:
+    """Memastikan seluruh 5 tab standar tersedia dan memiliki header jika masih kosong."""
+    headers_by_tab = {
+        TAB_SUMMARY: SUMMARY_HEADERS,
+        TAB_CALENDAR: CALENDAR_HEADERS,
+        TAB_TRANSACTIONS: TRANSACTION_HEADERS,
+        TAB_ACCOUNTS: ACCOUNT_HEADERS,
+        TAB_SETTINGS: SETTINGS_PERIOD_HEADERS,
+    }
+    worksheets: dict[str, Any] = {}
+    for tab in ALL_TABS:
+        ws = _get_or_create_worksheet(spreadsheet, tab)
+        existing = ws.get_all_values()
+        if not existing or not any(cell.strip() for row in existing for cell in row):
+            _write_worksheet_rows(ws, [headers_by_tab[tab]])
+        worksheets[tab] = ws
+    return worksheets
+
+
+def _build_sheet_payloads(
+    service: BudgetControlService,
+    *,
+    as_of_date: date | None = None,
+) -> dict[str, list[list[Any]]]:
+    """Menyusun seluruh isi 5 tab Google Sheets dari state aplikasi saat ini."""
+    ref_date = as_of_date or date.today()
+    now_str = _utc_now_iso()
+
+    periods = sorted(service.list_budget_periods(), key=lambda p: (p.year, p.month))
+    categories = service.list_categories(active_only=False)
+    accounts = service.list_accounts(active_only=False)
+    sandbox_mode = service.get_sandbox_mode()
+
+    def_y, def_m = resolve_default_active_period(periods, ref_date)
+    target_ym_list = [(p.year, p.month, True) for p in periods]
+    if not target_ym_list:
+        target_ym_list = [(def_y, def_m, False)]
+
+    # ------------------------------------------------------------------
+    # 1. Tab Ringkasan & 2. Tab Kalender_Harian
+    # ------------------------------------------------------------------
+    summary_rows: list[list[Any]] = [SUMMARY_HEADERS]
+    calendar_rows: list[list[Any]] = [CALENDAR_HEADERS]
+
+    active_snapshot = None
+    active_exists = False
+
+    for y, m, exists in target_ym_list:
+        snap = service.get_dashboard_snapshot(y, m, as_of_date=ref_date)
+        if (y, m) == (def_y, def_m) or active_snapshot is None:
+            active_snapshot = snap
+            active_exists = exists
+
+        ms = snap.monthly_summary
+        rw = snap.reward_evaluation
+        period_label = format_month_year(y, m)
+        status_p = (
+            "Belum Diatur"
+            if not exists
+            else ("Tertutup" if snap.budget_period.period_closed else "Terbuka")
+        )
+        summary_rows.append(
+            [
+                period_label,
+                status_p,
+                int(ms.monthly_budget) if exists else 0,
+                int(ms.default_daily_budget) if exists else 0,
+                int(ms.core_budget_expense),
+                int(ms.reward_expense),
+                int(ms.total_cash_outflow),
+                int(ms.total_cash_inflow),
+                int(ms.net_cash_flow),
+                int(ms.remaining_budget) if exists else 0,
+                f"{ms.pacing_index:.2f}x" if (exists and ms.pacing_index is not None) else "Belum Tersedia",
+                f"{ms.daily_adherence_pct:.1f}%" if (exists and ms.daily_adherence_pct is not None) else "Belum Tersedia",
+                f"{ms.weekly_adherence_pct:.1f}%" if (exists and ms.weekly_adherence_pct is not None) else "Belum Tersedia",
+                "Belum Diatur" if not exists else _clean_text(rw.status_label),
+                int(rw.savings_allocation) if exists else 0,
+                int(rw.reward_allowance) if exists else 0,
+                int(rw.next_month_buffer) if exists else 0,
+                now_str,
+            ]
+        )
+
+        for day in snap.daily_summaries:
+            st_lbl, _ = classify_calendar_day_status(day)
+            weekday_name = INDONESIAN_WEEKDAYS[day.target_date.weekday()]
+            calendar_rows.append(
+                [
+                    period_label,
+                    day.target_date.isoformat(),
+                    weekday_name,
+                    "Belum Diatur" if not exists else st_lbl,
+                    int(day.daily_base_budget) if exists else 0,
+                    int(day.usable_opening_rollover) if (exists and day.is_elapsed) else 0,
+                    int(day.effective_available_today) if (exists and day.is_elapsed) else 0,
+                    int(day.actual_today),
+                    int(day.reward_spending_today),
+                    int(day.total_cash_outflow_today),
+                    int(day.closing_rollover) if (exists and day.is_elapsed) else 0,
+                ]
+            )
+
+    if active_snapshot is not None:
+        summary_rows.append([])
+        summary_rows.append(
+            [
+                f"Indikator Kesehatan ({format_month_year(active_snapshot.budget_period.year, active_snapshot.budget_period.month)})",
+                "Nilai",
+                "Status",
+                "Catatan",
+            ]
+        )
+        for metric in active_snapshot.kpi_report.as_list():
+            summary_rows.append(
+                [
+                    _clean_text(metric.label),
+                    "Rp0" if not active_exists else _clean_text(metric.formatted_value),
+                    "Belum Diatur" if not active_exists else _clean_text(metric.status_label),
+                    _clean_text(metric.explanation),
+                ]
+            )
+
+    # ------------------------------------------------------------------
+    # 3. Tab Transaksi (Pengeluaran, Pemasukan, Transfer, Penyesuaian Saldo)
+    # ------------------------------------------------------------------
+    all_transfers = service.list_transfers()
+    fee_tx_ids = {t.fee_transaction_id for t in all_transfers if t.fee_transaction_id is not None}
+
+    all_expenses = service.transaction_repo.list_by_date_range(
+        date(2000, 1, 1),
+        date(2100, 12, 31),
+        include_deleted=False,
+    )
+    all_incomes = (
+        service.income_repo.list_by_date_range(
+            date(2000, 1, 1),
+            date(2100, 12, 31),
+            include_deleted=False,
+        )
+        if service.income_repo is not None
+        else []
+    )
+    all_recons = service.list_reconciliations()
+
+    combined_entries: list[tuple[date, int, int, list[Any]]] = []
+
+    for tx in all_expenses:
+        if tx.id is not None and tx.id in fee_tx_ids:
+            # Biaya admin transfer sudah tersimpan pada baris Transfer agar tidak dobel saat pull.
+            continue
+        combined_entries.append(
+            (
+                tx.transaction_date,
+                1,
+                tx.id or 0,
+                [
+                    tx.transaction_date.isoformat(),
+                    "Pengeluaran",
+                    _clean_text(tx.category_name or "Lainnya"),
+                    _clean_text(tx.description),
+                    int(tx.amount),
+                    _clean_text(tx.account_name or ""),
+                    "",
+                    0,
+                    "Ya" if tx.is_reward else "Tidak",
+                ],
+            )
+        )
+
+    for inc in all_incomes:
+        combined_entries.append(
+            (
+                inc.entry_date,
+                0,
+                inc.id or 0,
+                [
+                    inc.entry_date.isoformat(),
+                    "Pemasukan",
+                    _clean_text(inc.source or "Lainnya"),
+                    _clean_text(inc.notes),
+                    int(inc.amount),
+                    _clean_text(inc.account_name or ""),
+                    "",
+                    0,
+                    "Tidak",
+                ],
+            )
+        )
+
+    for tr in all_transfers:
+        combined_entries.append(
+            (
+                tr.transfer_date,
+                2,
+                tr.id or 0,
+                [
+                    tr.transfer_date.isoformat(),
+                    "Transfer",
+                    "",
+                    _clean_text(tr.notes),
+                    int(tr.amount),
+                    _clean_text(tr.from_account_name or ""),
+                    _clean_text(tr.to_account_name or ""),
+                    int(tr.fee_amount),
+                    "Tidak",
+                ],
+            )
+        )
+
+    for rec in all_recons:
+        combined_entries.append(
+            (
+                rec.reconciliation_date,
+                3,
+                rec.id or 0,
+                [
+                    rec.reconciliation_date.isoformat(),
+                    "Penyesuaian Saldo",
+                    "",
+                    _clean_text(rec.notes),
+                    int(rec.actual_balance),
+                    _clean_text(rec.account_name or ""),
+                    "",
+                    0,
+                    "Tidak",
+                ],
+            )
+        )
+
+    combined_entries.sort(key=lambda item: (item[0], item[1], item[2]))
+    tx_rows: list[list[Any]] = [TRANSACTION_HEADERS] + [item[3] for item in combined_entries]
+
+    # ------------------------------------------------------------------
+    # 4. Tab Dompet_Akun
+    # ------------------------------------------------------------------
+    acc_rows: list[list[Any]] = [ACCOUNT_HEADERS]
+    for acc in accounts:
+        acc_rows.append(
+            [
+                _clean_text(acc.name),
+                ACCOUNT_TYPE_LABELS.get(acc.account_type, acc.account_type),
+                int(acc.initial_balance),
+                int(acc.current_balance),
+                "Aktif" if acc.is_active else "Nonaktif",
+            ]
+        )
+
+    # ------------------------------------------------------------------
+    # 5. Tab Pengaturan (Periode Budget + Daftar Kategori + Metadata Sandbox)
+    # ------------------------------------------------------------------
+    settings_rows: list[list[Any]] = [SETTINGS_PERIOD_HEADERS]
+    for p in periods:
+        settings_rows.append(
+            [
+                int(p.month),
+                int(p.year),
+                int(p.monthly_budget),
+                int(p.default_daily_budget),
+                int(p.maximum_reward),
+                int(p.savings_percentage),
+                int(p.reward_percentage),
+                int(p.next_month_buffer_percentage),
+                "Tertutup" if p.period_closed else "Terbuka",
+                int(p.rollover_release_percentage),
+                int(p.max_daily_rollover_cap or 0),
+                int(p.protected_savings_buffer),
+            ]
+        )
+
+    settings_rows.append([])
+    settings_rows.append([SECTION_CATEGORIES_MARKER])
+    settings_rows.append(["Nama Kategori", "Status"])
+    for cat in categories:
+        settings_rows.append([_clean_text(cat.name), "Aktif" if cat.is_active else "Nonaktif"])
+
+    settings_rows.append([])
+    settings_rows.append([SECTION_META_MARKER])
+    settings_rows.append(["Kunci", "Nilai"])
+    settings_rows.append(["sandbox_mode", sandbox_mode])
+    settings_rows.append(["terakhir_sinkron", now_str])
+
+    return {
+        TAB_SUMMARY: summary_rows,
+        TAB_CALENDAR: calendar_rows,
+        TAB_TRANSACTIONS: tx_rows,
+        TAB_ACCOUNTS: acc_rows,
+        TAB_SETTINGS: settings_rows,
+    }
+
+
+def _parse_settings_sheet(rows: list[list[str]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, str]]:
+    """Mengurai tab Pengaturan menjadi (periods, categories, meta_map)."""
+    periods: list[dict[str, Any]] = []
+    categories: list[dict[str, Any]] = []
+    meta_map: dict[str, str] = {}
+
+    section = "periods"
+    skip_next_header = False
+
+    for idx, raw_row in enumerate(rows):
+        row = [c.strip() for c in raw_row]
+        if not any(row):
+            continue
+        first = row[0]
+
+        if first == SECTION_CATEGORIES_MARKER:
+            section = "categories"
+            skip_next_header = True
+            continue
+        if first == SECTION_META_MARKER:
+            section = "meta"
+            skip_next_header = True
+            continue
+
+        if idx == 0 and first.lower() == "bulan":
+            continue
+        if skip_next_header:
+            skip_next_header = False
+            if first.lower() in ("nama kategori", "kunci"):
+                continue
+
+        if section == "periods":
+            month = _parse_month_cell(row[0] if len(row) > 0 else "")
+            year = _parse_int_cell(row[1] if len(row) > 1 else "", default=0)
+            if month is None or not (2000 <= year <= 2100):
+                continue
+            monthly = _parse_int_cell(row[2] if len(row) > 2 else "", default=0)
+            daily = _parse_int_cell(row[3] if len(row) > 3 else "", default=0)
+            if monthly <= 0 or daily <= 0:
+                continue
+            max_rew = max(0, _parse_int_cell(row[4] if len(row) > 4 else "", default=100_000))
+            sav_pct = _parse_int_cell(row[5] if len(row) > 5 else "", default=80)
+            rew_pct = _parse_int_cell(row[6] if len(row) > 6 else "", default=10)
+            buf_pct = _parse_int_cell(row[7] if len(row) > 7 else "", default=10)
+            if sav_pct + rew_pct + buf_pct != 100 or min(sav_pct, rew_pct, buf_pct) < 0:
+                sav_pct, rew_pct, buf_pct = 80, 10, 10
+            status_raw = (row[8] if len(row) > 8 else "Terbuka").lower()
+            is_closed = status_raw in ("tertutup", "closed", "tutup", "true", "1")
+            roll_pct = _parse_int_cell(row[9] if len(row) > 9 else "", default=100)
+            roll_pct = min(100, max(0, roll_pct))
+            roll_cap = max(0, _parse_int_cell(row[10] if len(row) > 10 else "", default=0))
+            prot_buf = max(0, _parse_int_cell(row[11] if len(row) > 11 else "", default=0))
+            if prot_buf > monthly:
+                prot_buf = 0
+            periods.append(
+                {
+                    "year": year,
+                    "month": month,
+                    "monthly_budget": monthly,
+                    "default_daily_budget": min(daily, monthly),
+                    "maximum_reward": max_rew,
+                    "savings_percentage": sav_pct,
+                    "reward_percentage": rew_pct,
+                    "next_month_buffer_percentage": buf_pct,
+                    "period_closed": is_closed,
+                    "rollover_release_percentage": roll_pct,
+                    "max_daily_rollover_cap": roll_cap if roll_cap > 0 else None,
+                    "protected_savings_buffer": prot_buf,
+                }
+            )
+        elif section == "categories":
+            name = _clean_text(first)
+            if not name:
+                continue
+            status_raw = (row[1] if len(row) > 1 else "Aktif").lower()
+            is_active = status_raw not in ("nonaktif", "tidak aktif", "inactive", "false", "0")
+            categories.append({"name": name, "is_active": is_active})
+        elif section == "meta":
+            key = first.lower()
+            val = row[1] if len(row) > 1 else ""
+            if key:
+                meta_map[key] = val
+
+    return periods, categories, meta_map
+
+
+def _parse_accounts_sheet(rows: list[list[str]]) -> list[dict[str, Any]]:
+    accounts: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for idx, raw_row in enumerate(rows):
+        row = [c.strip() for c in raw_row]
+        if not any(row):
+            continue
+        if idx == 0 and row[0].lower() in ("nama akun", "name", "akun"):
+            continue
+        name = _clean_text(row[0])
+        if not name or name.lower() in seen:
+            continue
+        seen.add(name.lower())
+        acc_type = _normalize_account_type(row[1] if len(row) > 1 else "bank")
+        init_bal = max(0, _parse_int_cell(row[2] if len(row) > 2 else "0", default=0))
+        status_raw = (row[4] if len(row) > 4 else "Aktif").lower()
+        is_active = status_raw not in ("nonaktif", "tidak aktif", "inactive", "false", "0")
+        accounts.append(
+            {
+                "name": name,
+                "account_type": acc_type,
+                "initial_balance": init_bal,
+                "is_active": is_active,
+            }
+        )
+    return accounts
+
+
+def _parse_transactions_sheet(rows: list[list[str]]) -> list[dict[str, Any]]:
+    entries: list[dict[str, Any]] = []
+    for idx, raw_row in enumerate(rows):
+        row = [c.strip() for c in raw_row]
+        if not any(row):
+            continue
+        if idx == 0 and row[0].lower() in ("tanggal", "date"):
+            continue
+        dt = _parse_date_cell(row[0] if len(row) > 0 else "")
+        if dt is None:
+            continue
+        kind = _normalize_tx_kind(row[1] if len(row) > 1 else "Pengeluaran")
+        category = _clean_text(row[2] if len(row) > 2 else "")
+        description = _clean_text(row[3] if len(row) > 3 else "")
+        amount = _parse_int_cell(row[4] if len(row) > 4 else "0", default=0)
+        primary_acc = _clean_text(row[5] if len(row) > 5 else "")
+        target_acc = _clean_text(row[6] if len(row) > 6 else "")
+        fee_amount = max(0, _parse_int_cell(row[7] if len(row) > 7 else "0", default=0))
+        is_reward = _parse_bool_cell(row[8] if len(row) > 8 else "Tidak")
+
+        if kind != "reconciliation" and amount <= 0:
+            continue
+
+        entries.append(
+            {
+                "date": dt,
+                "kind": kind,
+                "category": category,
+                "description": description,
+                "amount": amount,
+                "primary_account": primary_acc,
+                "target_account": target_acc,
+                "fee_amount": fee_amount,
+                "is_reward": is_reward,
+            }
+        )
+
+    order_map = {"income": 0, "expense": 1, "transfer": 2, "reconciliation": 3}
+    entries.sort(key=lambda e: (e["date"], order_map.get(e["kind"], 9)))
+    return entries
+
+
+def _is_spreadsheet_uninitialized(spreadsheet: Any) -> bool:
+    """True apabila spreadsheet belum memiliki satu pun dari 3 tab dua arah atau semuanya kosong."""
+    for tab in EDITABLE_TABS:
+        rows = _read_worksheet_rows(spreadsheet, tab)
+        if any(cell.strip() for row in rows for cell in row):
+            return False
+    return True
+
+
+def _clear_sqlite_operational_tables(db_path: Path) -> None:
+    cm = SQLiteConnectionManager(db_path)
+    with cm.connection() as conn:
+        conn.execute("DELETE FROM balance_reconciliations;")
+        conn.execute("DELETE FROM account_transfers;")
+        conn.execute("DELETE FROM income_entries;")
+        conn.execute("DELETE FROM transactions;")
+        conn.execute("DELETE FROM accounts;")
+        conn.execute("DELETE FROM budget_periods;")
+
+
+def _update_runtime_state(
+    *,
+    direction: str,
+    status: str,
+    message: str,
+    error: str | None = None,
+    counts: dict[str, int] | None = None,
+) -> None:
+    _RUNTIME_STATE["last_sync_at"] = _utc_now_iso()
+    _RUNTIME_STATE["last_sync_direction"] = direction
+    _RUNTIME_STATE["last_sync_status"] = status
+    _RUNTIME_STATE["last_sync_message"] = _clean_text(message)
+    _RUNTIME_STATE["last_error"] = _clean_text(error) if error else None
+    if counts is not None:
+        _RUNTIME_STATE["counts"] = counts
+
+
+def push_to_sheets(
+    service: BudgetControlService | None = None,
+    *,
+    as_of_date: date | None = None,
+    spreadsheet: Any | None = None,
+    reason: str = "web_update",
+) -> dict[str, Any]:
+    """Menyalin state terbaru dari Web ke seluruh 5 tab di Google Sheets."""
+    config = get_google_sheets_config()
+    if spreadsheet is None and not config.is_configured:
+        return {
+            "synced": False,
+            "mode": "sqlite_fallback",
+            "message": "Google Sheets belum dipasang. Data tetap tersimpan di SQLite lokal.",
+        }
+
+    with SHEETS_SYNC_LOCK:
+        try:
+            svc = service or BudgetControlService.from_env()
+            wb = spreadsheet or _open_spreadsheet(config)
+            worksheets = _ensure_five_tabs_exist(wb)
+            payloads = _build_sheet_payloads(svc, as_of_date=as_of_date)
+
+            for tab_name in ALL_TABS:
+                _write_worksheet_rows(worksheets[tab_name], payloads[tab_name])
+
+            counts = {
+                "periods": max(0, len(svc.list_budget_periods())),
+                "accounts": max(0, len(svc.list_accounts(active_only=False))),
+                "transactions": max(0, len(payloads[TAB_TRANSACTIONS]) - 1),
+            }
+            msg = f"Data berhasil dikirim ke Google Sheets ({reason})."
+            _update_runtime_state(direction="web_to_sheets", status="ok", message=msg, counts=counts)
+            return {
+                "synced": True,
+                "direction": "web_to_sheets",
+                "counts": counts,
+                "synced_at": _RUNTIME_STATE["last_sync_at"],
+                "message": msg,
+            }
+        except Exception as exc:
+            err_msg = f"Gagal mengirim data ke Google Sheets: {exc}"
+            _update_runtime_state(
+                direction="web_to_sheets",
+                status="error",
+                message="Perubahan tersimpan lokal, tetapi sinkronisasi ke Google Sheets tertunda.",
+                error=err_msg,
+            )
+            return {
+                "synced": False,
+                "direction": "web_to_sheets",
+                "error": err_msg,
+                "message": _RUNTIME_STATE["last_sync_message"],
+            }
+
+
+def pull_from_sheets(
+    service: BudgetControlService | None = None,
+    *,
+    db_path: str | Path | None = None,
+    as_of_date: date | None = None,
+    spreadsheet: Any | None = None,
+    refresh_derived_tabs: bool = True,
+) -> dict[str, Any]:
+    """Membaca data terbaru dari tab Pengaturan, Dompet_Akun, dan Transaksi di Google Sheets ke Web.
+
+    Jika Google Sheets masih kosong total (baru pertama kali terhubung), fungsi ini akan
+    membuat 5 tab otomatis dan mengirim data lokal saat ini tanpa menghapus data lokal.
+    """
+    config = get_google_sheets_config()
+    if spreadsheet is None and not config.is_configured:
+        return {
+            "synced": False,
+            "mode": "sqlite_fallback",
+            "message": "Google Sheets belum dipasang. Aplikasi berjalan memakai SQLite lokal.",
+        }
+
+    with SHEETS_SYNC_LOCK:
+        try:
+            wb = spreadsheet or _open_spreadsheet(config)
+            resolved_db = (
+                get_database_path(db_path)
+                if get_database_backend() == "sqlite" or db_path is not None
+                else None
+            )
+            if resolved_db is not None:
+                initialize_database(resolved_db, seed_defaults=True)
+
+            svc = service or (
+                BudgetControlService.from_sqlite(resolved_db)
+                if resolved_db is not None
+                else BudgetControlService.from_env()
+            )
+
+            # Spreadsheet baru masih kosong total -> buat 5 tab & push data lokal
+            if _is_spreadsheet_uninitialized(wb):
+                _ensure_five_tabs_exist(wb)
+                push_res = push_to_sheets(svc, as_of_date=as_of_date, spreadsheet=wb, reason="init_5_tabs")
+                return {
+                    **push_res,
+                    "initialized_blank_sheet": True,
+                    "message": "Struktur 5 tab Google Sheets berhasil dibuat otomatis dan disinkronkan.",
+                }
+
+            _ensure_five_tabs_exist(wb)
+            raw_settings = _read_worksheet_rows(wb, TAB_SETTINGS)
+            raw_accounts = _read_worksheet_rows(wb, TAB_ACCOUNTS)
+            raw_txs = _read_worksheet_rows(wb, TAB_TRANSACTIONS)
+
+            parsed_periods, parsed_categories, meta_map = _parse_settings_sheet(raw_settings)
+            parsed_accounts = _parse_accounts_sheet(raw_accounts)
+            parsed_txs = _parse_transactions_sheet(raw_txs)
+
+            # Bersihkan tabel operasional SQLite sebelum menerapkan snapshot dari Sheets
+            if resolved_db is not None:
+                _clear_sqlite_operational_tables(resolved_db)
+
+            # 1. Sinkronisasi Kategori
+            existing_cats = {c.name.lower(): c for c in svc.list_categories(active_only=False)}
+            if parsed_categories:
+                for cat_info in parsed_categories:
+                    lower = cat_info["name"].lower()
+                    if lower in existing_cats and existing_cats[lower].id is not None:
+                        svc.update_category(
+                            int(existing_cats[lower].id),
+                            name=cat_info["name"],
+                            is_active=cat_info["is_active"],
+                        )
+                    else:
+                        created = svc.create_category(cat_info["name"])
+                        if not cat_info["is_active"] and created.id is not None:
+                            svc.update_category(int(created.id), name=created.name, is_active=False)
+            elif not existing_cats:
+                for default_name, _ in DEFAULT_CATEGORIES:
+                    svc.create_category(default_name)
+
+            # 2. Sinkronisasi Target Budget (semua dibuat terbuka dulu agar transaksi bulan tutup bisa masuk)
+            closed_periods: list[tuple[int, int]] = []
+            for p_info in parsed_periods:
+                svc.save_budget_period(
+                    year=p_info["year"],
+                    month=p_info["month"],
+                    monthly_budget=p_info["monthly_budget"],
+                    default_daily_budget=p_info["default_daily_budget"],
+                    savings_percentage=p_info["savings_percentage"],
+                    reward_percentage=p_info["reward_percentage"],
+                    next_month_buffer_percentage=p_info["next_month_buffer_percentage"],
+                    maximum_reward=p_info["maximum_reward"],
+                    rollover_release_percentage=p_info["rollover_release_percentage"],
+                    max_daily_rollover_cap=p_info["max_daily_rollover_cap"],
+                    protected_savings_buffer=p_info["protected_savings_buffer"],
+                )
+                if p_info["period_closed"]:
+                    closed_periods.append((p_info["year"], p_info["month"]))
+
+            # 3. Sinkronisasi Dompet & Akun (semua aktif dulu agar transaksi historis bisa ditautkan)
+            inactive_account_ids: list[int] = []
+            account_map: dict[str, int] = {}
+            for acc_info in parsed_accounts:
+                created_acc = svc.create_account(
+                    name=acc_info["name"],
+                    account_type=acc_info["account_type"],
+                    initial_balance=acc_info["initial_balance"],
+                )
+                assert created_acc.id is not None
+                account_map[created_acc.name.lower()] = int(created_acc.id)
+                if not acc_info["is_active"]:
+                    inactive_account_ids.append(int(created_acc.id))
+
+            # Helper auto-resolve kategori & akun saat pengguna mengetik nama baru langsung di Sheets
+            cat_map: dict[str, int] = {
+                c.name.lower(): int(c.id)
+                for c in svc.list_categories(active_only=False)
+                if c.id is not None
+            }
+
+            def _ensure_category_id(name: str) -> int:
+                clean = _clean_text(name) or "Lainnya"
+                key = clean.lower()
+                if key in cat_map:
+                    # Pastikan aktif saat merekam transaksi
+                    existing = svc.category_repo.get_by_id(cat_map[key])
+                    if existing is not None and not existing.is_active:
+                        svc.update_category(cat_map[key], name=existing.name, is_active=True)
+                    return cat_map[key]
+                created_cat = svc.create_category(clean)
+                assert created_cat.id is not None
+                cat_map[key] = int(created_cat.id)
+                return cat_map[key]
+
+            def _ensure_account_id(name: str, *, required: bool = False) -> int | None:
+                clean = _clean_text(name)
+                if not clean:
+                    if required:
+                        fallback_name = "Dompet Utama"
+                        if fallback_name.lower() not in account_map:
+                            created_a = svc.create_account(
+                                name=fallback_name, account_type="bank", initial_balance=0
+                            )
+                            assert created_a.id is not None
+                            account_map[fallback_name.lower()] = int(created_a.id)
+                        return account_map[fallback_name.lower()]
+                    return None
+                key = clean.lower()
+                if key in account_map:
+                    return account_map[key]
+                created_a = svc.create_account(name=clean, account_type="bank", initial_balance=0)
+                assert created_a.id is not None
+                account_map[key] = int(created_a.id)
+                return account_map[key]
+
+            # 4. Sinkronisasi Transaksi (Pengeluaran, Pemasukan, Transfer, Penyesuaian Saldo)
+            tx_imported = 0
+            skipped_rows: list[str] = []
+            for entry in parsed_txs:
+                try:
+                    kind = entry["kind"]
+                    if kind == "income":
+                        acc_id = _ensure_account_id(entry["primary_account"], required=True)
+                        assert acc_id is not None
+                        svc.record_income(
+                            account_id=acc_id,
+                            entry_date=entry["date"],
+                            amount=entry["amount"],
+                            source=entry["category"] or "Lainnya",
+                            notes=entry["description"],
+                        )
+                        tx_imported += 1
+                    elif kind == "transfer":
+                        from_id = _ensure_account_id(entry["primary_account"], required=True)
+                        to_id = _ensure_account_id(entry["target_account"], required=True)
+                        if from_id is None or to_id is None or from_id == to_id:
+                            skipped_rows.append(
+                                f"Transfer {entry['date'].isoformat()} dilewati (akun asal/tujuan sama)."
+                            )
+                            continue
+                        svc.record_transfer(
+                            from_account_id=from_id,
+                            to_account_id=to_id,
+                            transfer_date=entry["date"],
+                            amount=entry["amount"],
+                            fee_amount=entry["fee_amount"],
+                            notes=entry["description"],
+                        )
+                        tx_imported += 1
+                    elif kind == "reconciliation":
+                        acc_id = _ensure_account_id(entry["primary_account"], required=False)
+                        if acc_id is None:
+                            continue
+                        svc.reconcile_account_balance(
+                            account_id=acc_id,
+                            actual_balance=entry["amount"],
+                            reconciliation_date=entry["date"],
+                            notes=entry["description"],
+                        )
+                        tx_imported += 1
+                    else:
+                        cat_id = _ensure_category_id(entry["category"])
+                        acc_id = _ensure_account_id(entry["primary_account"], required=False)
+                        svc.record_expense(
+                            transaction_date=entry["date"],
+                            amount=entry["amount"],
+                            category_id=cat_id,
+                            description=entry["description"],
+                            is_reward=bool(entry["is_reward"]),
+                            is_complete=True,
+                            account_id=acc_id,
+                        )
+                        tx_imported += 1
+                except Exception as row_exc:
+                    skipped_rows.append(f"{entry['date'].isoformat()}: {row_exc}")
+
+            # 5. Kembalikan status nonaktif akun & status periode tertutup
+            for acc_id in inactive_account_ids:
+                svc.toggle_account_active(acc_id, is_active=False)
+
+            for y, m in closed_periods:
+                svc.period_repo.set_period_closed(
+                    y,
+                    m,
+                    period_closed=True,
+                    closed_at=datetime.now(timezone.utc),
+                )
+
+            # 6. Terapkan mode sandbox ('clean' jika kosong atau bertanda clean)
+            target_mode = meta_map.get("sandbox_mode", "").strip().lower()
+            if target_mode not in (SANDBOX_MODE_CLEAN, SANDBOX_MODE_DEMO):
+                target_mode = (
+                    SANDBOX_MODE_CLEAN
+                    if (not parsed_periods and not parsed_accounts and tx_imported == 0)
+                    else SANDBOX_MODE_DEMO
+                )
+            if resolved_db is not None:
+                set_sandbox_mode(resolved_db, target_mode)
+            else:
+                svc.set_sandbox_mode(target_mode)
+
+            # 7. Perbarui tab turunan (Ringkasan, Kalender_Harian, & Saldo Saat Ini di Dompet_Akun)
+            if refresh_derived_tabs:
+                derived = _build_sheet_payloads(svc, as_of_date=as_of_date)
+                for tab_name in (TAB_SUMMARY, TAB_CALENDAR, TAB_ACCOUNTS):
+                    ws = _get_or_create_worksheet(wb, tab_name)
+                    _write_worksheet_rows(ws, derived[tab_name])
+
+            counts = {
+                "periods": len(parsed_periods),
+                "accounts": len(account_map),
+                "transactions": tx_imported,
+                "skipped": len(skipped_rows),
+            }
+            msg = (
+                f"Sinkronisasi dari Google Sheets selesai: {counts['periods']} periode, "
+                f"{counts['accounts']} akun, dan {counts['transactions']} transaksi."
+            )
+            _update_runtime_state(direction="sheets_to_web", status="ok", message=msg, counts=counts)
+            return {
+                "synced": True,
+                "direction": "sheets_to_web",
+                "counts": counts,
+                "skipped_details": skipped_rows,
+                "synced_at": _RUNTIME_STATE["last_sync_at"],
+                "message": msg,
+            }
+        except Exception as exc:
+            err_msg = f"Gagal membaca data dari Google Sheets: {exc}"
+            _update_runtime_state(
+                direction="sheets_to_web",
+                status="error",
+                message="Gagal menarik data dari Google Sheets. Aplikasi tetap memakai data lokal.",
+                error=err_msg,
+            )
+            return {
+                "synced": False,
+                "direction": "sheets_to_web",
+                "error": err_msg,
+                "message": _RUNTIME_STATE["last_sync_message"],
+            }
+
+
+def generate_apps_script_snippet(webhook_url: str = "https://<NAMA-APP-KAMU>.onrender.com/api/sync/sheets-webhook") -> str:
+    """Menghasilkan potongan kode Google Apps Script (onEditSync) bebas tanda strip panjang."""
+    clean_url = webhook_url.strip() or "https://<NAMA-APP-KAMU>.onrender.com/api/sync/sheets-webhook"
+    return (
+        "// Tempel kode ini di Google Sheets -> Extensions -> Apps Script\n"
+        "// Lalu pasang Trigger (ikon jam): Fungsi 'onEditSync', Sumber 'Dari spreadsheet', Jenis 'Saat mengedit'\n"
+        f'const WEBHOOK_URL = "{clean_url}";\n'
+        'const SYNC_SECRET = "GANTI_DENGAN_SYNC_SECRET_KAMU";\n'
+        'const WATCHED_TABS = ["Transaksi", "Dompet_Akun", "Pengaturan"];\n\n'
+        "function onEditSync(e) {\n"
+        "  try {\n"
+        "    if (!e || !e.range) return;\n"
+        "    const sheetName = e.range.getSheet().getName();\n"
+        "    if (WATCHED_TABS.indexOf(sheetName) === -1) return;\n"
+        "    if (e.range.getRow() === 1) return;\n\n"
+        "    const payload = {\n"
+        "      sheet_name: sheetName,\n"
+        "      range: e.range.getA1Notation(),\n"
+        '      source: "google_sheets_apps_script"\n'
+        "    };\n\n"
+        "    UrlFetchApp.fetch(WEBHOOK_URL, {\n"
+        '      method: "post",\n'
+        '      contentType: "application/json",\n'
+        '      headers: { "X-Sync-Secret": SYNC_SECRET },\n'
+        "      payload: JSON.stringify(payload),\n"
+        "      muteHttpExceptions: true\n"
+        "    });\n"
+        "  } catch (err) {\n"
+        '    Logger.log("Gagal kirim webhook sinkronisasi: " + err);\n'
+        "  }\n"
+        "}\n"
+    )
+
+
+def get_sync_status_payload(base_url: str | None = None) -> dict[str, Any]:
+    """Menyusun status koneksi Google Sheets lengkap untuk API & halaman Pengaturan."""
+    config = get_google_sheets_config()
+    webhook_url = (
+        f"{base_url.rstrip('/')}/api/sync/sheets-webhook"
+        if base_url
+        else "https://<NAMA-APP-KAMU>.onrender.com/api/sync/sheets-webhook"
+    )
+    masked_id = None
+    if config.sheet_id:
+        sid = config.sheet_id
+        masked_id = f"{sid[:6]}...{sid[-4:]}" if len(sid) > 12 else sid
+
+    if config.is_configured:
+        status_label = "Google Sheets Terhubung"
+        badge_label = "Google Sheets Terhubung"
+        description = (
+            "Penyimpanan utama tersinkron dua arah dengan Google Sheets (5 tab otomatis). "
+            "Data tetap aman saat server restart atau Render bangun dari tidur."
+        )
+    elif config.config_error:
+        status_label = "Konfigurasi Google Sheets Belum Lengkap"
+        badge_label = "SQLite Lokal"
+        description = config.config_error
+    else:
+        status_label = "SQLite Lokal"
+        badge_label = "SQLite Lokal"
+        description = (
+            "Google Sheets belum dihubungkan (mode fallback otomatis). "
+            "Pasang GOOGLE_SHEET_ID dan GOOGLE_SERVICE_ACCOUNT_JSON untuk penyimpanan cloud permanen di Google Sheets."
+        )
+
+    return {
+        "configured": config.is_configured,
+        "connected": config.is_configured and _RUNTIME_STATE["last_sync_status"] != "error",
+        "status_label": status_label,
+        "badge_label": badge_label,
+        "description": description,
+        "config_error": config.config_error,
+        "sheet_id_masked": masked_id,
+        "sheet_url": config.sheet_url,
+        "tabs": list(ALL_TABS),
+        "webhook_secret_configured": bool(config.sync_secret),
+        "webhook_url": webhook_url,
+        "last_sync_at": _RUNTIME_STATE["last_sync_at"],
+        "last_sync_direction": _RUNTIME_STATE["last_sync_direction"],
+        "last_sync_status": _RUNTIME_STATE["last_sync_status"],
+        "last_sync_message": _RUNTIME_STATE["last_sync_message"],
+        "last_error": _RUNTIME_STATE["last_error"],
+        "counts": _RUNTIME_STATE["counts"],
+        "apps_script_code": generate_apps_script_snippet(webhook_url),
+    }
+
+
+def reset_runtime_sync_state() -> None:
+    """Mengatur ulang status runtime in-memory (khusus untuk pengujian unit)."""
+    _RUNTIME_STATE.update(
+        {
+            "last_sync_at": None,
+            "last_sync_direction": None,
+            "last_sync_status": "idle",
+            "last_sync_message": "Belum ada sinkronisasi.",
+            "last_error": None,
+            "counts": {},
+        }
+    )

@@ -12,7 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from config.settings import APP_NAME, APP_VERSION, get_database_backend
 from models.validators import ValidationError
 from web.deps import ensure_web_database_ready, sanitize_copy
-from web.routers import calendar, dashboard, settings, transactions, wallets
+from web.routers import calendar, dashboard, settings, sync, transactions, wallets
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -52,6 +52,7 @@ def create_app() -> FastAPI:
     application.include_router(transactions.router)
     application.include_router(wallets.router)
     application.include_router(settings.router)
+    application.include_router(sync.router)
 
     @application.get("/healthz", tags=["system"])
     def healthcheck() -> dict[str, str]:

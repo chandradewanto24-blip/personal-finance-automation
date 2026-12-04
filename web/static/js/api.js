@@ -152,4 +152,10 @@ export const api = {
   exportExcelUrl(params) {
     return `/api/settings/export/excel${buildQuery(params)}`;
   },
+  getSyncStatus() {
+    return request("GET", "/api/sync/status");
+  },
+  syncNow(body = { direction: "pull" }) {
+    return request("POST", "/api/sync/now", body);
+  },
 };

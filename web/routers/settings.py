@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 
 from config.settings import (
     DEFAULT_BUDGET_CONFIG,
@@ -13,6 +13,7 @@ from config.settings import (
 )
 from database.bootstrap import load_demo_sandbox, reset_to_clean_zero
 from services.budget_service import BudgetControlService
+from services.google_sheets_sync import get_sync_status_payload
 from utils.formatting import format_month_year
 from web.deps import (
     SANDBOX_LOCK,
@@ -26,6 +27,7 @@ from web.deps import (
     sanitize_payload,
     serialize_category,
     serialize_period,
+    trigger_sheets_sync_after_write,
 )
 from web.excel_export import build_excel_workbook_bytes
 from web.schemas import (
@@ -41,6 +43,7 @@ router = APIRouter(prefix="/api/settings", tags=["settings"])
 
 @router.get("")
 def get_settings(
+    request: Request,
     year: int | None = Query(default=None),
     month: int | None = Query(default=None),
     as_of_date: str | None = Query(default=None),
@@ -93,6 +96,7 @@ def get_settings(
         item["can_delete"] = usage == 0
         categories_payload.append(item)
 
+    base_url = str(request.base_url).rstrip("/")
     return sanitize_payload(
         {
             "year": y,
@@ -103,6 +107,7 @@ def get_settings(
             "defaults": defaults,
             "categories": categories_payload,
             "storage": get_storage_info(service),
+            "sync_status": get_sync_status_payload(base_url=base_url),
             "raw_settings": [
                 {
                     "key": s.key,
@@ -145,6 +150,7 @@ def save_budget_period(
         max_daily_rollover_cap=cap_val,
         protected_savings_buffer=prot_buf,
     )
+    trigger_sheets_sync_after_write(service, reason="save_budget_period")
     return sanitize_payload(
         {
             "period": serialize_period(saved, exists=True),
@@ -162,6 +168,7 @@ def delete_budget_period(
     deleted = service.delete_budget_period(year, month)
     if not deleted:
         raise HTTPException(status_code=404, detail="Target budget tidak ditemukan.")
+    trigger_sheets_sync_after_write(service, reason="delete_budget_period")
     return sanitize_payload(
         {
             "deleted": True,
@@ -199,6 +206,7 @@ def save_system_defaults(
             body.default_protected_savings_buffer, "Dana tabungan dikunci bawaan", allow_zero=True
         ),
     )
+    trigger_sheets_sync_after_write(service, reason="save_defaults")
     return sanitize_payload({"saved": True, "message": "Pengaturan bawaan untuk bulan baru berhasil diperbarui."})
 
 
@@ -208,6 +216,7 @@ def create_category(
     service: BudgetControlService = Depends(get_service),
 ) -> dict:
     created = service.create_category(body.name)
+    trigger_sheets_sync_after_write(service, reason="create_category")
     return sanitize_payload(
         {
             "category": serialize_category(created),
@@ -223,6 +232,7 @@ def update_category(
     service: BudgetControlService = Depends(get_service),
 ) -> dict:
     updated = service.update_category(category_id, name=body.name, is_active=bool(body.is_active))
+    trigger_sheets_sync_after_write(service, reason="update_category")
     return sanitize_payload(
         {
             "category": serialize_category(updated),
@@ -239,6 +249,7 @@ def delete_category(
     deleted = service.delete_category(category_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="Kategori tidak ditemukan.")
+    trigger_sheets_sync_after_write(service, reason="delete_category")
     return sanitize_payload(
         {
             "deleted": True,
@@ -264,6 +275,7 @@ def reset_zero() -> dict:
     with SANDBOX_LOCK:
         result = reset_to_clean_zero(db_path)
         svc = get_service()
+        trigger_sheets_sync_after_write(svc, reason="reset_zero")
         meta = build_meta_payload(svc)
     return sanitize_payload(
         {
@@ -295,6 +307,7 @@ def load_demo(body: LoadDemoRequest | None = None) -> dict:
     with SANDBOX_LOCK:
         result = load_demo_sandbox(db_path, reference_date=ref_dt)
         svc = get_service()
+        trigger_sheets_sync_after_write(svc, as_of_date=ref_dt, reason="load_demo")
         meta = build_meta_payload(svc, as_of_date=ref_dt)
     return sanitize_payload(
         {
