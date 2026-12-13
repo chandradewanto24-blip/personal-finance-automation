@@ -30,8 +30,19 @@ export async function renderSettingsView(container, app) {
   const def = data.defaults;
   const storage = data.storage;
   const pinEnabled = Boolean(data.pin_enabled);
-  const scanner = data.receipt_scanner || { configured: false, model: "gemini-2.5-flash" };
+  const scanner = data.receipt_scanner || { configured: false, model: "gemini-3.5-flash-lite" };
+  const aiConfig = data.ai_config || {
+    configured: Boolean(scanner.configured),
+    default_model: "gemini-3.5-flash-lite",
+    active_model: scanner.model || "gemini-3.5-flash-lite",
+    model_override: "",
+    fallback_models: ["gemini-2.5-flash", "gemini-2.5-flash-lite"],
+  };
   const currentTheme = getCurrentTheme();
+  const apMm = String(ap.month).padStart(2, "0");
+  const apMaxDay = String(new Date(ap.year, ap.month, 0).getDate()).padStart(2, "0");
+  const apMinDate = `${ap.year}-${apMm}-01`;
+  const apMaxDate = `${ap.year}-${apMm}-${apMaxDay}`;
   const sync = data.sync_status || {
     configured: false,
     connected: false,
@@ -46,7 +57,9 @@ export async function renderSettingsView(container, app) {
       "Dompet_Akun",
       "Pengaturan",
       "Alokasi_Budget",
-      "Talangan_Split",
+      "Pos_Terkunci",
+      "Utang_Piutang",
+      "Split_Bill",
       "Kekayaan_NetWorth",
     ],
   };
@@ -105,6 +118,11 @@ export async function renderSettingsView(container, app) {
             <div class="field">
               <label for="sp-daily">Budget Harian (Rp)</label>
               <input id="sp-daily" name="default_daily_budget" type="text" class="input num" value="${periodExists ? formatNominalInputValue(ap.default_daily_budget, { keepZero: false }) : ""}" placeholder="Contoh: 100.000" inputmode="decimal" data-nominal required />
+            </div>
+            <div class="field field-full">
+              <label for="sp-eff-start">Mulai Efektif Periode (Cutoff Tanggal Mulai, Opsional)</label>
+              <input id="sp-eff-start" name="effective_start_date" type="date" class="input" min="${apMinDate}" max="${apMaxDate}" value="${escapeHtml(ap.effective_start_date || "")}" />
+              <div class="form-hint">Kosongkan untuk mulai dari tanggal 1. Tanggal sebelum cutoff tidak memicu rollover maupun burn rate.</div>
             </div>
           </div>
 
@@ -313,7 +331,7 @@ export async function renderSettingsView(container, app) {
                     sync.last_sync_at
                       ? `Sinkron terakhir: <strong>${escapeHtml(sync.last_sync_at)}</strong> (${escapeHtml(sync.last_sync_message || "")})`
                       : sync.configured
-                        ? "Siap sinkron 2 arah (8 tab otomatis termasuk Target Finansial di Kekayaan_NetWorth)."
+                        ? "Siap sinkron 2 arah (10 tab otomatis termasuk Pos_Terkunci, Utang_Piutang, Split_Bill, dan Kekayaan)."
                         : "Aplikasi berjalan lancar di SQLite lokal tanpa butuh koneksi Google Sheets."
                   }
                 </span>
@@ -335,20 +353,30 @@ export async function renderSettingsView(container, app) {
               <div class="card-title-row">
                 <div>
                   <h3>AI Scan Struk & Ekspor Excel</h3>
-                  <p class="text-muted" style="font-size:0.78rem;margin-top:2px;">Status Gemini Vision & unduh laporan .xlsx (presisi 2 desimal).</p>
+                  <p class="text-muted" style="font-size:0.78rem;margin-top:2px;">Status Gemini Vision & unduh laporan .xlsx (10 sheet, presisi 2 desimal).</p>
                 </div>
-                <span class="badge ${scanner.configured ? "badge-green" : "badge-neutral"}" id="settings-ai-status-badge">
-                  ${scanner.configured ? "AI Aktif" : "AI Belum Diatur"}
+                <span class="badge ${aiConfig.configured ? "badge-green" : "badge-neutral"}" id="settings-ai-status-badge">
+                  ${aiConfig.configured ? "AI Aktif" : "AI Belum Diatur"}
                 </span>
               </div>
 
-              <div class="callout ${scanner.configured ? "callout-ok" : ""}" style="margin-bottom:12px;">
+              <div class="callout ${aiConfig.configured ? "callout-ok" : ""}" style="margin-bottom:10px;">
                 ${
-                  scanner.configured
-                    ? `Scan Struk / Screenshot aktif menggunakan model <strong>${escapeHtml(scanner.model)}</strong>.`
-                    : `Pasang variabel lingkungan <code>GEMINI_API_KEY</code> (opsional <code>GEMINI_MODEL</code>, default <code>${escapeHtml(scanner.model)}</code>) di pengaturan server untuk mengaktifkan scan otomatis.`
+                  aiConfig.configured
+                    ? `Model aktif: <strong>${escapeHtml(aiConfig.active_model)}</strong> (Cadangan otomatis: ${escapeHtml((aiConfig.fallback_models || []).join(", ") || "tidak ada")}).`
+                    : `Pasang variabel lingkungan <code>GEMINI_API_KEY</code> (default <code>${escapeHtml(aiConfig.default_model)}</code>) di pengaturan server untuk mengaktifkan scan otomatis.`
                 }
               </div>
+
+              <form id="settings-ai-form" class="form-grid" style="align-items:end;margin-bottom:12px;">
+                <div class="field">
+                  <label for="ai-model-override">Override Model AI (Opsional)</label>
+                  <input id="ai-model-override" name="model_override" type="text" class="input" value="${escapeHtml(aiConfig.model_override || "")}" placeholder="Kosong = default (${escapeHtml(aiConfig.default_model)})" />
+                </div>
+                <div class="field">
+                  <button type="submit" class="btn btn-subtle btn-block" id="btn-save-ai-config">Simpan Model AI</button>
+                </div>
+              </form>
 
               <div class="form-grid" style="align-items:end;">
                 <div class="field">
@@ -477,7 +505,24 @@ export async function renderSettingsView(container, app) {
     document.body.appendChild(link);
     link.click();
     link.remove();
-    showToast("File Excel 6 sheet sedang diunduh.", { type: "success" });
+    showToast("File Excel 10 sheet sedang diunduh.", { type: "success" });
+  });
+
+  // Simpan Override Model AI Scan Struk
+  container.querySelector("#settings-ai-form")?.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const btn = container.querySelector("#btn-save-ai-config");
+    const overrideVal = (container.querySelector("#ai-model-override")?.value || "").trim();
+    if (btn) btn.disabled = true;
+    try {
+      const res = await api.saveAiConfig({ model_override: overrideVal });
+      showToast(res.message || "Pengaturan model AI berhasil disimpan.", { type: "success" });
+      await app.refreshAll();
+    } catch (err) {
+      showToast(err.message, { type: "error" });
+    } finally {
+      if (btn) btn.disabled = false;
+    }
   });
 
   // Sinkronkan Google Sheets Sekarang
@@ -567,6 +612,7 @@ export async function renderSettingsView(container, app) {
     const maxRewRaw = String(fd.get("maximum_reward") || "").trim();
     const rollCapRaw = String(fd.get("max_daily_rollover_cap") || "").trim();
     const protRaw = String(fd.get("protected_savings_buffer") || "").trim();
+    const effStartRaw = String(fd.get("effective_start_date") || "").trim();
     try {
       const res = await api.saveBudgetPeriod(targetYear, targetMonth, {
         monthly_budget: monthlyVal,
@@ -578,6 +624,8 @@ export async function renderSettingsView(container, app) {
         rollover_release_percentage: Number(fd.get("rollover_release_percentage") || 100),
         max_daily_rollover_cap: rollCapRaw ? (parseNominal(rollCapRaw) ?? 0) : 0,
         protected_savings_buffer: protRaw ? (parseNominal(protRaw) ?? 0) : 0,
+        effective_start_date: effStartRaw || null,
+        update_effective_start_date: true,
       });
       state.year = targetYear;
       state.month = targetMonth;

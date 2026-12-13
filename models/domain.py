@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import date, datetime
+from typing import Any
 
 MoneyAmount = int | float
 
@@ -32,6 +33,7 @@ class BudgetPeriod:
     protected_savings_buffer: MoneyAmount = 0
     reward_disbursed_at: datetime | None = None
     funding_mode: str = "manual"  # "manual" | "accounts"
+    effective_start_date: date | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
 
@@ -44,6 +46,24 @@ class Category:
     name: str
     transaction_type: str = "expense"
     is_active: bool = True
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+
+
+@dataclass
+class LockedPocket:
+    """Amplop alokasi non-operasional (Kos, Subscription, Gift, Buffer, Tabungan)."""
+
+    id: int | None
+    name: str
+    pocket_type: str = "savings_buffer"  # "savings_buffer" | "routine_obligation" | "other"
+    allocated_amount: MoneyAmount = 0
+    account_id: int | None = None
+    notes: str = ""
+    is_active: bool = True
+    spent_amount: MoneyAmount = 0
+    remaining_amount: MoneyAmount = 0
+    account_name: str | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
 
@@ -67,6 +87,9 @@ class Transaction:
     account_id: int | None = None
     account_name: str | None = None
     idempotency_hash: str | None = None
+    locked_pocket_id: int | None = None
+    locked_pocket_name: str | None = None
+    split_bill_id: int | None = None
 
 
 @dataclass
@@ -101,6 +124,8 @@ class DailyBudgetSummary:
     total_cash_outflow_today: MoneyAmount = 0
     usable_opening_rollover: MoneyAmount = 0
     rollover_guardrail_applied: bool = False
+    is_before_cutoff: bool = False
+    locked_pocket_spending_today: MoneyAmount = 0
 
 
 @dataclass(frozen=True)
@@ -125,6 +150,7 @@ class WeeklyBudgetSummary:
     status_tone: str
     reward_expenses: MoneyAmount = 0
     total_cash_outflow: MoneyAmount = 0
+    locked_pocket_expenses: MoneyAmount = 0
 
 
 @dataclass(frozen=True)
@@ -185,6 +211,9 @@ class MonthlyBudgetSummary:
     total_cash_outflow: MoneyAmount = 0
     total_cash_inflow: MoneyAmount = 0
     net_cash_flow: MoneyAmount = 0
+    effective_start_date: date | None = None
+    active_days_in_month: int = 0
+    locked_pocket_expense: MoneyAmount = 0
 
 
 @dataclass
@@ -252,14 +281,21 @@ class BalanceReconciliation:
 
 @dataclass(frozen=True)
 class LedgerSummary:
-    """Ringkasan agregat seluruh akun personal ledger."""
+    """Ringkasan agregat seluruh akun personal ledger dan informasi pos terkunci."""
 
     total_net_worth: MoneyAmount
-    liquid_balance: MoneyAmount  # bank + ewallet + cash
-    savings_balance: MoneyAmount  # savings
-    reward_wallet_balance: MoneyAmount  # reward_wallet
+    liquid_balance: MoneyAmount
+    savings_balance: MoneyAmount
+    reward_wallet_balance: MoneyAmount
     active_account_count: int
     accounts: list[Account] = field(default_factory=list)
+    locked_savings_buffer_total: MoneyAmount = 0
+    locked_obligation_total: MoneyAmount = 0
+    locked_other_total: MoneyAmount = 0
+    locked_pocket_total: MoneyAmount = 0
+    free_liquid_balance: MoneyAmount = 0
+    active_receivables_total: MoneyAmount = 0
+    active_payables_total: MoneyAmount = 0
 
 
 @dataclass(frozen=True)
@@ -425,11 +461,25 @@ class ProjectionInsights:
 
 
 @dataclass
-class ReimbursementEntry:
-    """Catatan talangan, reimburse, dan split bill 2 arah (piutang / utang)."""
+class ReimbursementPayment:
+    """Riwayat cicilan atau pelunasan utang dan piutang."""
 
     id: int | None
-    direction: str  # "receivable" (Saya Talangin) | "payable" (Ditalangin Teman)
+    reimbursement_id: int
+    account_id: int | None
+    payment_date: date
+    amount: MoneyAmount
+    notes: str = ""
+    account_name: str | None = None
+    created_at: datetime | None = None
+
+
+@dataclass
+class ReimbursementEntry:
+    """Catatan utang dan piutang (manual maupun otomatis dari Split Bill)."""
+
+    id: int | None
+    direction: str  # "receivable" (Piutang) | "payable" (Utang)
     transaction_date: date
     counterparty: str
     description: str
@@ -440,7 +490,7 @@ class ReimbursementEntry:
     split_count: int = 1
     account_id: int | None = None
     linked_transaction_id: int | None = None
-    status: str = "open"  # "open" | "settled"
+    status: str = "open"  # "open" | "partial" | "settled"
     settlement_account_id: int | None = None
     settlement_date: date | None = None
     settled_at: datetime | None = None
@@ -450,14 +500,76 @@ class ReimbursementEntry:
     category_name: str | None = None
     account_name: str | None = None
     settlement_account_name: str | None = None
+    paid_amount: MoneyAmount = 0
+    due_date: date | None = None
+    debt_category: str = ""
+    split_bill_id: int | None = None
+    payments: list[ReimbursementPayment] = field(default_factory=list)
+
+
+@dataclass
+class SplitBillItem:
+    """Satu baris item pada struk Split Bill."""
+
+    id: int | None
+    split_bill_id: int | None
+    item_name: str
+    qty: float = 1.0
+    unit_price: MoneyAmount = 0
+    subtotal: MoneyAmount = 0
+    assignments: list[dict[str, Any]] = field(default_factory=list)
+
+
+@dataclass
+class SplitBill:
+    """Catatan Split Bill bergaya GoPay lengkap dengan item dan porsi tiap orang."""
+
+    id: int | None
+    transaction_date: date
+    merchant: str
+    category_id: int | None
+    payer_type: str = "self"  # "self" | "other"
+    payer_name: str = "Saya"
+    account_id: int | None = None
+    subtotal: MoneyAmount = 0
+    tax_amount: MoneyAmount = 0
+    service_amount: MoneyAmount = 0
+    fee_amount: MoneyAmount = 0
+    discount_amount: MoneyAmount = 0
+    grand_total: MoneyAmount = 0
+    personal_share: MoneyAmount = 0
+    distribution_mode: str = "proportional"  # "proportional" | "equal"
+    participants: list[str] = field(default_factory=list)
+    shares: list[dict[str, Any]] = field(default_factory=list)
+    linked_transaction_id: int | None = None
+    destination_account_info: str = ""
+    notes: str = ""
+    category_name: str | None = None
+    account_name: str | None = None
+    items: list[SplitBillItem] = field(default_factory=list)
+    deleted_at: datetime | None = None
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+
+
+@dataclass
+class WealthCustomCategory:
+    """Kategori custom untuk Aset, Utang, atau Target Finansial pada Mode Kekayaan."""
+
+    id: int | None
+    entity_type: str  # "asset" | "liability" | "goal"
+    name: str
+    parent_group: str  # "liquid"|"investment"|"fixed" | "short_term"|"long_term" | "goal"
+    is_active: bool = True
+    created_at: datetime | None = None
 
 
 @dataclass
 class WealthAsset:
-    """Item aset investasi atau aset tetap untuk perhitungan Kekayaan Bersih (Net Worth)."""
+    """Item aset kas likuid, investasi, atau aset tetap untuk Kekayaan Bersih (Net Worth)."""
 
     id: int | None
-    asset_group: str  # "investment" | "fixed"
+    asset_group: str  # "liquid" | "investment" | "fixed"
     category: str
     name: str
     current_value: MoneyAmount
@@ -466,6 +578,24 @@ class WealthAsset:
     notes: str = ""
     created_at: datetime | None = None
     updated_at: datetime | None = None
+
+
+@dataclass
+class WealthAssetMovement:
+    """Riwayat aksi Top-Up, Tarik, atau Update Nilai Pasar pada satu item aset."""
+
+    id: int | None
+    asset_id: int
+    movement_type: str  # "topup" | "withdraw" | "revalue"
+    amount: MoneyAmount = 0
+    previous_value: MoneyAmount = 0
+    new_value: MoneyAmount = 0
+    delta_value: MoneyAmount = 0
+    account_id: int | None = None
+    account_name: str | None = None
+    movement_date: date | None = None
+    notes: str = ""
+    created_at: datetime | None = None
 
 
 @dataclass
@@ -517,8 +647,25 @@ class FinancialGoal:
     monthly_contribution: MoneyAmount = 0
     target_date: date | None = None
     notes: str = ""
+    linked_account_id: int | None = None
+    linked_pocket_id: int | None = None
+    linked_asset_id: int | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
+
+
+@dataclass
+class FinancialGoalContribution:
+    """Riwayat penambahan dana langsung pada Target Finansial."""
+
+    id: int | None
+    goal_id: int
+    amount: MoneyAmount
+    account_id: int | None = None
+    account_name: str | None = None
+    contribution_date: date | None = None
+    notes: str = ""
+    created_at: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -558,4 +705,3 @@ class FinancialCheckupReport:
     saving_source_note: str
     emergency_source_note: str
     ratios: list[FinancialRatioResult] = field(default_factory=list)
-

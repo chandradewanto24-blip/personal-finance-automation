@@ -38,6 +38,8 @@ from utils.date_utils import (
     get_days_in_month,
     get_month_date_range,
     get_month_dates,
+    resolve_active_days_count,
+    resolve_effective_start_date,
     resolve_elapsed_days,
 )
 from utils.formatting import (
@@ -114,19 +116,12 @@ def _filter_active_month_expenses(
     transactions: list[Transaction],
     year: int,
     month: int,
-) -> tuple[dict[date, Decimal], dict[date, Decimal], list[Transaction]]:
-    """Mengelompokkan transaksi aktif bulan berjalan menjadi eligible dan reward expenses.
-
-    Aturan:
-    - Transaksi yang sudah di-soft-delete (`deleted_at is not None`) diabaikan.
-    - Transaksi di luar bulan aktif tidak dimasukkan.
-    - `is_reward == False` masuk ke eligible expenses (mengurangi budget reguler).
-    - `is_reward == True` dipisahkan ke reward expenses agar tidak mendistorsi
-      penggunaan budget reguler.
-    """
+) -> tuple[dict[date, Decimal], dict[date, Decimal], dict[date, Decimal], list[Transaction]]:
+    """Mengelompokkan transaksi aktif bulan berjalan menjadi eligible, reward, dan pos terkunci."""
     month_start, month_end = get_month_date_range(year, month)
     eligible_by_day: dict[date, Decimal] = defaultdict(lambda: Decimal("0.00"))
     reward_by_day: dict[date, Decimal] = defaultdict(lambda: Decimal("0.00"))
+    locked_by_day: dict[date, Decimal] = defaultdict(lambda: Decimal("0.00"))
     active_month_txs: list[Transaction] = []
 
     for tx in transactions:
@@ -141,10 +136,12 @@ def _filter_active_month_expenses(
         amt = to_money_decimal(tx.amount)
         if tx.is_reward:
             reward_by_day[tx.transaction_date] += amt
+        elif getattr(tx, "locked_pocket_id", None) is not None:
+            locked_by_day[tx.transaction_date] += amt
         else:
             eligible_by_day[tx.transaction_date] += amt
 
-    return eligible_by_day, reward_by_day, active_month_txs
+    return eligible_by_day, reward_by_day, locked_by_day, active_month_txs
 
 
 def calculate_daily_summaries(
@@ -152,22 +149,16 @@ def calculate_daily_summaries(
     transactions: list[Transaction],
     as_of_date: date,
 ) -> list[DailyBudgetSummary]:
-    """Menghitung rangkaian rollover harian untuk seluruh hari kalender pada bulan aktif.
-
-    Formula per hari:
-    - opening_rollover = 0 (hari ke-1), atau closing_rollover hari sebelumnya
-    - available_before_monthly_cap = daily_base_budget + opening_rollover
-    - monthly_remaining_before_today = monthly_budget - total eligible expense hari sebelumnya
-    - effective_available_today = min(available_before_monthly_cap, max(0, monthly_remaining_before_today))
-    - closing_rollover = available_before_monthly_cap - actual_today
-
-    Hari yang telah berjalan tanpa transaksi dihitung memiliki `actual_today = 0`.
-    Hari di masa depan tidak dinilai sebagai completed day (`is_elapsed = False`, `is_adherent = None`).
-    """
-    eligible_by_day, reward_by_day, _ = _filter_active_month_expenses(
+    """Menghitung rangkaian rollover harian untuk seluruh hari kalender pada bulan aktif."""
+    eligible_by_day, reward_by_day, locked_by_day, _ = _filter_active_month_expenses(
         transactions, period.year, period.month
     )
-    _, period_status = resolve_elapsed_days(period.year, period.month, as_of_date)
+    cutoff_date = resolve_effective_start_date(
+        period.year, period.month, getattr(period, "effective_start_date", None)
+    )
+    _, period_status = resolve_elapsed_days(
+        period.year, period.month, as_of_date, effective_start_date=cutoff_date
+    )
 
     summaries: list[DailyBudgetSummary] = []
     opening_rollover_d = Decimal("0.00")
@@ -188,6 +179,39 @@ def calculate_daily_summaries(
     )
 
     for day_date in get_month_dates(period.year, period.month):
+        is_before_cutoff = day_date < cutoff_date
+        actual_today_d = eligible_by_day.get(day_date, Decimal("0.00"))
+        reward_today_d = reward_by_day.get(day_date, Decimal("0.00"))
+        locked_today_d = locked_by_day.get(day_date, Decimal("0.00"))
+        total_outflow_today_d = actual_today_d + reward_today_d + locked_today_d
+
+        if is_before_cutoff:
+            summaries.append(
+                DailyBudgetSummary(
+                    target_date=day_date,
+                    daily_base_budget=0,
+                    opening_rollover=0,
+                    available_before_monthly_cap=0,
+                    monthly_remaining_before_today=to_money_number(monthly_budget_d),
+                    effective_available_today=0,
+                    actual_today=to_money_number(actual_today_d),
+                    reward_spending_today=to_money_number(reward_today_d),
+                    closing_rollover=0,
+                    is_monthly_cap_applied=False,
+                    guardrail_message=None,
+                    is_elapsed=False,
+                    is_adherent=None,
+                    status_label="Sebelum Mulai / Di-cutoff",
+                    status_tone="neutral",
+                    total_cash_outflow_today=to_money_number(total_outflow_today_d),
+                    usable_opening_rollover=0,
+                    rollover_guardrail_applied=False,
+                    is_before_cutoff=True,
+                    locked_pocket_spending_today=to_money_number(locked_today_d),
+                )
+            )
+            continue
+
         is_elapsed = period_status == "past" or (
             period_status == "current" and day_date <= as_of_date
         )
@@ -226,7 +250,6 @@ def calculate_daily_summaries(
         usable_available_before_monthly_d = daily_base_d + usable_opening_d
         rollover_guardrail_applied = usable_opening_d < opening_rollover_d
 
-        # Guardrail bulanan + protected savings buffer:
         spendable_monthly_remaining_d = monthly_remaining_before_d - protected_buffer_d
         monthly_cap_ceiling_d = max(Decimal("0.00"), spendable_monthly_remaining_d)
         effective_available_d = min(usable_available_before_monthly_d, monthly_cap_ceiling_d)
@@ -259,10 +282,6 @@ def calculate_daily_summaries(
                 )
 
         guardrail_message = " ".join(guardrail_notes) if guardrail_notes else None
-
-        actual_today_d = eligible_by_day.get(day_date, Decimal("0.00"))
-        reward_today_d = reward_by_day.get(day_date, Decimal("0.00"))
-        total_outflow_today_d = actual_today_d + reward_today_d
         closing_rollover_d = available_before_cap_d - actual_today_d
 
         if not is_elapsed:
@@ -304,6 +323,8 @@ def calculate_daily_summaries(
                 total_cash_outflow_today=to_money_number(total_outflow_today_d),
                 usable_opening_rollover=to_money_number(usable_opening_d),
                 rollover_guardrail_applied=rollover_guardrail_applied,
+                is_before_cutoff=False,
+                locked_pocket_spending_today=to_money_number(locked_today_d),
             )
         )
 
@@ -319,12 +340,7 @@ def calculate_weekly_summaries(
     daily_summaries: list[DailyBudgetSummary],
     adherence_thresholds: AdherenceThresholds = ADHERENCE_THRESHOLDS,
 ) -> list[WeeklyBudgetSummary]:
-    """Mengagregasi ringkasan harian ke minggu kalender Senin sampai Minggu dalam bulan aktif.
-
-    Partial week di awal dan akhir bulan dipotong mengikuti batas bulan aktif.
-    `closing_rollover` mingguan adalah closing rollover pada hari berjalan terakhir
-    dalam minggu tersebut (BUKAN penjumlahan seluruh closing rollover harian).
-    """
+    """Mengagregasi ringkasan harian ke minggu kalender Senin sampai Minggu dalam bulan aktif."""
     by_date = {d.target_date: d for d in daily_summaries}
     week_ranges = get_calendar_weeks_in_month(year, month)
     weekly_results: list[WeeklyBudgetSummary] = []
@@ -340,16 +356,22 @@ def calculate_weekly_summaries(
 
         days_in_week = len(week_days)
         is_partial_week = days_in_week < 7
+        active_week_days = [d for d in week_days if not d.is_before_cutoff]
         elapsed_days = [d for d in week_days if d.is_elapsed]
         completed_days_count = len(elapsed_days)
         adherent_days_count = sum(1 for d in elapsed_days if d.is_adherent is True)
 
         planned_base_d = sum((to_money_decimal(d.daily_base_budget) for d in week_days), Decimal("0.00"))
-        opening_rollover_d = to_money_decimal(week_days[0].opening_rollover)
+        opening_rollover_d = (
+            to_money_decimal(active_week_days[0].opening_rollover)
+            if active_week_days
+            else Decimal("0.00")
+        )
         total_available_d = planned_base_d + opening_rollover_d
         actual_expenses_d = sum((to_money_decimal(d.actual_today) for d in elapsed_days), Decimal("0.00"))
         reward_expenses_d = sum((to_money_decimal(d.reward_spending_today) for d in elapsed_days), Decimal("0.00"))
-        total_cash_outflow_d = actual_expenses_d + reward_expenses_d
+        locked_expenses_d = sum((to_money_decimal(d.locked_pocket_spending_today) for d in elapsed_days), Decimal("0.00"))
+        total_cash_outflow_d = actual_expenses_d + reward_expenses_d + locked_expenses_d
         closing_rollover_d = (
             to_money_decimal(elapsed_days[-1].closing_rollover) if elapsed_days else opening_rollover_d
         )
@@ -392,6 +414,7 @@ def calculate_weekly_summaries(
                 status_tone=status_tone,
                 reward_expenses=to_money_number(reward_expenses_d),
                 total_cash_outflow=to_money_number(total_cash_outflow_d),
+                locked_pocket_expenses=to_money_number(locked_expenses_d),
             )
         )
 
@@ -405,8 +428,14 @@ def calculate_forecast(
 ) -> ForecastSummary:
     """Menghitung proyeksi pengeluaran akhir bulan secara deterministik dan aman."""
     total_days = get_days_in_month(period.year, period.month)
-    elapsed_days, period_status = resolve_elapsed_days(period.year, period.month, as_of_date)
-    remaining_days = total_days - elapsed_days
+    cutoff_date = resolve_effective_start_date(
+        period.year, period.month, getattr(period, "effective_start_date", None)
+    )
+    active_days = resolve_active_days_count(period.year, period.month, cutoff_date)
+    elapsed_days, period_status = resolve_elapsed_days(
+        period.year, period.month, as_of_date, effective_start_date=cutoff_date
+    )
+    remaining_days = max(0, active_days - elapsed_days)
 
     monthly_budget_d = to_money_decimal(period.monthly_budget)
     actual_to_date_d = sum(
@@ -421,7 +450,7 @@ def calculate_forecast(
             period_status=period_status,
             total_days_in_month=total_days,
             elapsed_days=0,
-            remaining_days=total_days,
+            remaining_days=active_days,
             actual_to_date=0,
             average_daily_spending=0,
             projected_end_of_month_spending=0,
@@ -430,8 +459,8 @@ def calculate_forecast(
             status_label="Belum Dimulai",
             status_tone="neutral",
             explanation=(
-                "Periode bulan ini belum dimulai pada tanggal referensi. "
-                "Proyeksi akan dihitung setelah hari pertama berjalan."
+                "Periode efektif bulan ini belum dimulai pada tanggal referensi. "
+                "Proyeksi akan dihitung setelah hari aktif pertama berjalan."
             ),
         )
 
@@ -442,9 +471,9 @@ def calculate_forecast(
     if period_status == "past":
         projected_eom_d = actual_to_date_d
     elif is_whole_inputs:
-        projected_eom_d = Decimal(round_rupiah_half_up(avg_exact * Decimal(total_days)))
+        projected_eom_d = Decimal(round_rupiah_half_up(avg_exact * Decimal(active_days)))
     else:
-        projected_eom_d = to_money_decimal(avg_exact * Decimal(total_days))
+        projected_eom_d = to_money_decimal(avg_exact * Decimal(active_days))
 
     projected_eom = to_money_number(projected_eom_d)
     projected_variance_d = monthly_budget_d - projected_eom_d
@@ -516,13 +545,27 @@ def calculate_monthly_summary(
 ) -> MonthlyBudgetSummary:
     """Menghitung seluruh agregasi bulanan, pacing index, required daily limit, dan adherence."""
     total_days = get_days_in_month(period.year, period.month)
-    elapsed_days, period_status = resolve_elapsed_days(period.year, period.month, as_of_date)
-    remaining_days = total_days - elapsed_days
+    cutoff_date = resolve_effective_start_date(
+        period.year, period.month, getattr(period, "effective_start_date", None)
+    )
+    active_days = resolve_active_days_count(period.year, period.month, cutoff_date)
+    elapsed_days, period_status = resolve_elapsed_days(
+        period.year, period.month, as_of_date, effective_start_date=cutoff_date
+    )
+    remaining_days = max(0, active_days - elapsed_days)
 
     monthly_budget_d = to_money_decimal(period.monthly_budget)
     elapsed_daily = [d for d in daily_summaries if d.is_elapsed]
     expenses_to_date_d = sum((to_money_decimal(d.actual_today) for d in elapsed_daily), Decimal("0.00"))
     reward_expenses_to_date_d = sum((to_money_decimal(d.reward_spending_today) for d in elapsed_daily), Decimal("0.00"))
+    locked_expenses_d = sum(
+        (
+            to_money_decimal(d.locked_pocket_spending_today)
+            for d in daily_summaries
+            if period_status != "future" and d.target_date <= as_of_date
+        ),
+        Decimal("0.00"),
+    )
     remaining_budget_d = monthly_budget_d - expenses_to_date_d
 
     budget_utilization_dec = (
@@ -531,8 +574,8 @@ def calculate_monthly_summary(
         else Decimal("0")
     )
     time_elapsed_dec = (
-        (Decimal(elapsed_days) * Decimal(100)) / Decimal(total_days)
-        if total_days > 0
+        (Decimal(elapsed_days) * Decimal(100)) / Decimal(active_days)
+        if active_days > 0
         else Decimal("0")
     )
 
@@ -540,14 +583,13 @@ def calculate_monthly_summary(
         pacing_decimal: Decimal | None = None
         pacing_index_float: float | None = None
     else:
-        pacing_decimal = (expenses_to_date_d * Decimal(total_days)) / (
+        pacing_decimal = (expenses_to_date_d * Decimal(active_days)) / (
             monthly_budget_d * Decimal(elapsed_days)
         )
         pacing_index_float = safe_float(round(pacing_decimal, 4))
 
     pacing_label, pacing_tone = classify_pacing_index(pacing_decimal, pacing_thresholds)
 
-    # Required daily spending limit untuk sisa bulan (pembulatan ke bawah agar konservatif)
     if remaining_days <= 0:
         required_daily_limit: MoneyAmount | None = None
     elif remaining_budget_d <= Decimal("0.00"):
@@ -575,7 +617,6 @@ def calculate_monthly_summary(
         daily_adherence_dec, adherence_thresholds
     )
 
-    # Weekly adherence KPI: mengambil minggu aktif terbaru yang memiliki completed days
     evaluated_weeks = [w for w in weekly_summaries if w.completed_days_count > 0]
     if not evaluated_weeks:
         weekly_adherence_dec: Decimal | None = None
@@ -591,7 +632,7 @@ def calculate_monthly_summary(
         weekly_adherence_dec, adherence_thresholds
     )
 
-    total_outflow_d = expenses_to_date_d + reward_expenses_to_date_d
+    total_outflow_d = expenses_to_date_d + reward_expenses_to_date_d + locked_expenses_d
     clean_inflow_d = to_money_decimal(total_cash_inflow)
     net_cash_flow_d = clean_inflow_d - total_outflow_d
 
@@ -634,6 +675,9 @@ def calculate_monthly_summary(
         total_cash_outflow=to_money_number(total_outflow_d),
         total_cash_inflow=to_money_number(clean_inflow_d),
         net_cash_flow=to_money_number(net_cash_flow_d),
+        effective_start_date=cutoff_date,
+        active_days_in_month=active_days,
+        locked_pocket_expense=to_money_number(locked_expenses_d),
     )
 
 
@@ -817,18 +861,28 @@ def calculate_category_breakdown(
     year: int,
     month: int,
     as_of_date: date,
+    *,
+    effective_start_date: date | None = None,
 ) -> list[CategoryBreakdownItem]:
     """Menghitung distribusi pengeluaran eligible bulanan per kategori."""
     month_start, month_end = get_month_date_range(year, month)
-    _, period_status = resolve_elapsed_days(year, month, as_of_date)
+    cutoff_date = resolve_effective_start_date(year, month, effective_start_date)
+    _, period_status = resolve_elapsed_days(
+        year, month, as_of_date, effective_start_date=cutoff_date
+    )
 
     totals: dict[tuple[int | None, str], Decimal] = defaultdict(lambda: Decimal("0.00"))
     counts: dict[tuple[int | None, str], int] = defaultdict(int)
 
     for tx in transactions:
-        if tx.deleted_at is not None or tx.transaction_type != "expense" or tx.is_reward:
+        if (
+            tx.deleted_at is not None
+            or tx.transaction_type != "expense"
+            or tx.is_reward
+            or getattr(tx, "locked_pocket_id", None) is not None
+        ):
             continue
-        if tx.transaction_date < month_start or tx.transaction_date > month_end:
+        if tx.transaction_date < cutoff_date or tx.transaction_date < month_start or tx.transaction_date > month_end:
             continue
         if period_status == "current" and tx.transaction_date > as_of_date:
             continue
@@ -871,9 +925,14 @@ def calculate_projection_insights(
 ) -> ProjectionInsights:
     """Menghitung analitik proyeksi otomatis bulan ini untuk Dashboard Mode Harian."""
     _, month_end = get_month_date_range(period.year, period.month)
-    elapsed_days, period_status = resolve_elapsed_days(period.year, period.month, as_of_date)
-    total_days = monthly_summary.total_days_in_month
-    remaining_days = max(0, total_days - elapsed_days)
+    cutoff_date = resolve_effective_start_date(
+        period.year, period.month, getattr(period, "effective_start_date", None)
+    )
+    active_days = resolve_active_days_count(period.year, period.month, cutoff_date)
+    elapsed_days, period_status = resolve_elapsed_days(
+        period.year, period.month, as_of_date, effective_start_date=cutoff_date
+    )
+    remaining_days = max(0, active_days - elapsed_days)
 
     monthly_budget_d = to_money_decimal(period.monthly_budget)
     base_daily_d = max(Decimal("1.00"), to_money_decimal(period.default_daily_budget))
@@ -887,7 +946,7 @@ def calculate_projection_insights(
     if period_status == "future" or elapsed_days == 0:
         return ProjectionInsights(
             period_status="future",
-            remaining_days=total_days,
+            remaining_days=active_days,
             adaptive_daily_safe_limit=to_money_number(period.default_daily_budget),
             delta_vs_base_daily=0,
             burn_rate_daily=0,
@@ -898,7 +957,7 @@ def calculate_projection_insights(
             estimated_depletion_date=None,
             days_until_depleted=None,
             projected_end_balance=to_money_number(monthly_budget_d),
-            headline="Bulan ini belum dimulai",
+            headline="Periode efektif bulan ini belum dimulai",
             detail=(
                 f"Target budget {format_rupiah(monthly_budget_d)} siap dipakai dengan "
                 f"jatah dasar {format_rupiah(period.default_daily_budget)}/hari."

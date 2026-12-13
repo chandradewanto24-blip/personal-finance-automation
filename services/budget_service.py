@@ -1,8 +1,9 @@
-"""Layanan orkestrasi utama aplikasi Personal Auto-Finance (Phase 1 & Phase 2).
+"""Layanan orkestrasi utama aplikasi Catatan Keuangan (Budget Harian & Mode Kekayaan).
 
-Lapisan ini menjembatani UI (Streamlit) dan repository (SQLite/PostgreSQL),
+Lapisan ini menjembatani UI/API dan repository (SQLite/PostgreSQL),
 menjalankan validasi input, membaca konfigurasi threshold terpusat, mengelola
-multi-account personal ledger, serta menghitung seluruh metrik secara deterministik.
+multi-account personal ledger, Pos Terkunci, Split Bill, Utang/Piutang,
+serta menghitung seluruh metrik secara deterministik.
 """
 
 from __future__ import annotations
@@ -15,11 +16,13 @@ from typing import Any
 from config.settings import (
     ADHERENCE_THRESHOLDS,
     DEFAULT_BUDGET_CONFIG,
+    LOCKED_POCKET_TYPE_LABELS,
     PACING_THRESHOLDS,
     REWARD_POLICY,
     AdherenceThresholds,
     PacingThresholds,
     RewardPolicyConfig,
+    get_gemini_model,
 )
 from database.connection import SQLiteConnectionManager
 from database.migrations import initialize_database
@@ -34,15 +37,22 @@ from models.domain import (
     Category,
     DashboardSnapshot,
     FinancialGoal,
+    FinancialGoalContribution,
     IncomeEntry,
     LedgerSummary,
+    LockedPocket,
     MoneyAmount,
     NetWorthSnapshot,
     ProjectionInsights,
     ReimbursementEntry,
+    ReimbursementPayment,
     RewardDisbursementResult,
+    SplitBill,
+    SplitBillItem,
     Transaction,
     WealthAsset,
+    WealthAssetMovement,
+    WealthCustomCategory,
     WealthLiability,
 )
 from models.validators import (
@@ -51,16 +61,21 @@ from models.validators import (
     validate_allocation_percentages,
     validate_budget_period_input,
     validate_category_name,
+    validate_date_value,
+    validate_description,
     validate_financial_goal_input,
     validate_funding_mode,
     validate_income_input,
+    validate_locked_pocket_input,
     validate_net_worth_snapshot_input,
     validate_reconciliation_input,
     validate_reimbursement_input,
+    validate_reimbursement_payment_input,
     validate_rupiah_amount,
     validate_transaction_input,
     validate_transfer_input,
     validate_wealth_asset_input,
+    validate_wealth_custom_category_input,
     validate_wealth_liability_input,
 )
 from repositories.interfaces import (
@@ -69,9 +84,11 @@ from repositories.interfaces import (
     BudgetPlannerRepository,
     CategoryRepository,
     IncomeRepository,
+    LockedPocketRepository,
     ReconciliationRepository,
     ReimbursementRepository,
     SettingsRepository,
+    SplitBillRepository,
     TransactionRepository,
     TransferRepository,
     WealthRepository,
@@ -82,9 +99,11 @@ from repositories.sqlite_repositories import (
     SQLiteBudgetPlannerRepository,
     SQLiteCategoryRepository,
     SQLiteIncomeRepository,
+    SQLiteLockedPocketRepository,
     SQLiteReconciliationRepository,
     SQLiteReimbursementRepository,
     SQLiteSettingsRepository,
+    SQLiteSplitBillRepository,
     SQLiteTransactionRepository,
     SQLiteTransferRepository,
     SQLiteWealthRepository,
@@ -99,6 +118,7 @@ from services.budget_engine import (
     calculate_projection_insights,
     calculate_weekly_summaries,
 )
+from services.receipt_scanner import calculate_split_bill_shares
 from services.reward_engine import evaluate_reward
 from services.wealth_engine import (
     compute_asset_composition,
@@ -108,7 +128,15 @@ from services.wealth_engine import (
     evaluate_financial_checkup,
     evaluate_financial_goals,
 )
-from utils.date_utils import get_days_in_month, get_month_date_range, resolve_elapsed_days, shift_year_month
+from utils.date_utils import (
+    get_days_in_month,
+    get_month_date_range,
+    get_today_wib,
+    resolve_active_days_count,
+    resolve_effective_start_date,
+    resolve_elapsed_days,
+    shift_year_month,
+)
 from utils.formatting import (
     format_month_year,
     parse_nominal_decimal,
@@ -120,9 +148,8 @@ from utils.formatting import (
 _KEEP_EXISTING: Any = object()
 
 
-
 class BudgetControlService:
-    """Service utama yang tidak bergantung pada Streamlit maupun SQLite secara langsung."""
+    """Service utama yang mengorkestrasi logika bisnis, ledger, dan perhitungan deterministik."""
 
     def __init__(
         self,
@@ -137,6 +164,8 @@ class BudgetControlService:
         planner_repo: BudgetPlannerRepository | None = None,
         reimbursement_repo: ReimbursementRepository | None = None,
         wealth_repo: WealthRepository | None = None,
+        locked_pocket_repo: LockedPocketRepository | None = None,
+        split_bill_repo: SplitBillRepository | None = None,
     ) -> None:
         self.period_repo = period_repo
         self.category_repo = category_repo
@@ -149,6 +178,8 @@ class BudgetControlService:
         self.planner_repo = planner_repo
         self.reimbursement_repo = reimbursement_repo
         self.wealth_repo = wealth_repo
+        self.locked_pocket_repo = locked_pocket_repo
+        self.split_bill_repo = split_bill_repo
 
     @classmethod
     def from_sqlite(cls, db_path: str | Path | None = None) -> BudgetControlService:
@@ -167,6 +198,8 @@ class BudgetControlService:
             planner_repo=SQLiteBudgetPlannerRepository(cm),
             reimbursement_repo=SQLiteReimbursementRepository(cm),
             wealth_repo=SQLiteWealthRepository(cm),
+            locked_pocket_repo=SQLiteLockedPocketRepository(cm),
+            split_bill_repo=SQLiteSplitBillRepository(cm),
         )
 
     @classmethod
@@ -179,9 +212,11 @@ class BudgetControlService:
             PostgresCategoryRepository,
             PostgresConnectionManager,
             PostgresIncomeRepository,
+            PostgresLockedPocketRepository,
             PostgresReconciliationRepository,
             PostgresReimbursementRepository,
             PostgresSettingsRepository,
+            PostgresSplitBillRepository,
             PostgresTransactionRepository,
             PostgresTransferRepository,
             PostgresWealthRepository,
@@ -200,6 +235,8 @@ class BudgetControlService:
             planner_repo=PostgresBudgetPlannerRepository(cm),
             reimbursement_repo=PostgresReimbursementRepository(cm),
             wealth_repo=PostgresWealthRepository(cm),
+            locked_pocket_repo=PostgresLockedPocketRepository(cm),
+            split_bill_repo=PostgresSplitBillRepository(cm),
         )
 
 
@@ -409,6 +446,65 @@ class BudgetControlService:
         for key, value in updates.items():
             self.settings_repo.upsert(key, value)
 
+    def get_ai_model_override(self) -> str:
+        """Membaca override model AI Gemini opsional yang disimpan pengguna."""
+        smap = self._get_settings_map()
+        return str(smap.get("gemini_model_override", "")).strip()
+
+    def get_active_ai_model(self) -> str:
+        """Mengembalikan nama model Gemini aktif (override -> env GEMINI_MODEL -> default)."""
+        override = self.get_ai_model_override()
+        return get_gemini_model(override or None)
+
+    def set_ai_model_override(self, model_override: str | None) -> dict[str, str]:
+        """Menyimpan atau mereset override model Gemini AI di pengaturan."""
+        clean = str(model_override or "").strip()[:80]
+        if any(ch in clean for ch in (" ", "\n", "\r", "\t")):
+            raise ValidationError("Nama model AI tidak boleh mengandung spasi.")
+        self.settings_repo.upsert(
+            "gemini_model_override",
+            clean,
+            description="Override model Gemini AI opsional untuk Scan Struk & Split Bill.",
+        )
+        return {
+            "model_override": clean,
+            "active_model": self.get_active_ai_model(),
+        }
+
+    def get_wealth_integration_settings(self) -> dict[str, bool]:
+        """Mengembalikan preferensi penggabungan Piutang & Utang aktif ke Mode Kekayaan."""
+        smap = self._get_settings_map()
+
+        def _parse_bool(key: str, default: bool = True) -> bool:
+            raw = str(smap.get(key, "")).strip().lower()
+            if not raw:
+                return default
+            return raw in ("1", "true", "ya", "yes", "on")
+
+        return {
+            "include_receivables": _parse_bool("wealth_include_receivables", True),
+            "include_payables": _parse_bool("wealth_include_payables", True),
+        }
+
+    def save_wealth_integration_settings(
+        self,
+        *,
+        include_receivables: bool,
+        include_payables: bool,
+    ) -> dict[str, bool]:
+        """Menyimpan preferensi sinkronisasi Piutang & Utang aktif ke Mode Kekayaan."""
+        self.settings_repo.upsert(
+            "wealth_include_receivables",
+            "true" if bool(include_receivables) else "false",
+            description="Sertakan Piutang aktif dari Buku Utang & Piutang ke total Aset Mode Kekayaan.",
+        )
+        self.settings_repo.upsert(
+            "wealth_include_payables",
+            "true" if bool(include_payables) else "false",
+            description="Gabungkan Utang aktif dari Buku Utang & Piutang ke total Kewajiban Mode Kekayaan.",
+        )
+        return self.get_wealth_integration_settings()
+
     # ------------------------------------------------------------------
     # Budget Periods
     # ------------------------------------------------------------------
@@ -487,8 +583,16 @@ class BudgetControlService:
         max_daily_rollover_cap: int | None = None,
         protected_savings_buffer: int = 0,
         funding_mode: str = "manual",
+        effective_start_date: date | str | None = _KEEP_EXISTING,
     ) -> BudgetPeriod:
-        """Memvalidasi dan menyimpan (insert/update) konfigurasi budget bulanan & rollover guardrails."""
+        """Memvalidasi dan menyimpan (insert/update) konfigurasi budget bulanan & cutoff periode."""
+        existing = self.period_repo.get_by_year_month(year, month)
+        resolved_effective_start: date | str | None
+        if effective_start_date is _KEEP_EXISTING:
+            resolved_effective_start = existing.effective_start_date if existing is not None else None
+        else:
+            resolved_effective_start = effective_start_date
+
         validated = validate_budget_period_input(
             year=year,
             month=month,
@@ -501,6 +605,7 @@ class BudgetControlService:
             rollover_release_percentage=rollover_release_percentage,
             max_daily_rollover_cap=max_daily_rollover_cap,
             protected_savings_buffer=protected_savings_buffer,
+            effective_start_date=resolved_effective_start,
         )
         clean_mode = validate_funding_mode(funding_mode)
         self._assert_period_is_open(
@@ -508,7 +613,6 @@ class BudgetControlService:
         )
         period = BudgetPeriod(id=None, funding_mode=clean_mode, **validated)
         return self.period_repo.upsert(period)
-
 
     def close_budget_period(
         self,
@@ -530,7 +634,7 @@ class BudgetControlService:
                 'Konfirmasi wajib dicentang: "Saya mengonfirmasi bahwa seluruh transaksi untuk periode ini sudah dicatat."'
             )
 
-        ref_date = as_of_date or date.today()
+        ref_date = as_of_date or get_today_wib()
         _, period_status = resolve_elapsed_days(year, month, ref_date)
         if period_status == "current":
             raise ValidationError(
@@ -678,13 +782,96 @@ class BudgetControlService:
                 seen.add(acc_id)
 
     # ------------------------------------------------------------------
+    # Pos Terkunci Non-Operasional (Tabungan/Buffer, Kewajiban, Lainnya)
+    # ------------------------------------------------------------------
+    def _require_locked_pocket_repo(self) -> LockedPocketRepository:
+        if self.locked_pocket_repo is None:
+            raise RuntimeError("Repository Pos Terkunci belum dikonfigurasi pada BudgetControlService.")
+        return self.locked_pocket_repo
+
+    def list_locked_pockets(self, *, active_only: bool = True) -> list[LockedPocket]:
+        if self.locked_pocket_repo is None:
+            return []
+        return self.locked_pocket_repo.list_all(active_only=active_only)
+
+    def get_locked_pocket(self, pocket_id: int) -> LockedPocket | None:
+        if self.locked_pocket_repo is None:
+            return None
+        return self.locked_pocket_repo.get_by_id(pocket_id)
+
+    def create_locked_pocket(
+        self,
+        *,
+        name: str,
+        pocket_type: str = "savings_buffer",
+        allocated_amount: MoneyAmount = 0,
+        account_id: int | None = None,
+        notes: str = "",
+        is_active: bool = True,
+    ) -> LockedPocket:
+        """Membuat Pos Terkunci baru tanpa mengubah saldo asli rekening m-Banking."""
+        repo = self._require_locked_pocket_repo()
+        validated = validate_locked_pocket_input(
+            name=name,
+            pocket_type=pocket_type,
+            allocated_amount=allocated_amount,
+            account_id=account_id,
+            notes=notes,
+            is_active=is_active,
+        )
+        if validated["account_id"] is not None:
+            if self.account_repo is None or self.account_repo.get_by_id(validated["account_id"]) is None:
+                raise ValidationError("Rekening acuan Pos Terkunci tidak ditemukan.")
+        return repo.create(LockedPocket(id=None, **validated))
+
+    def update_locked_pocket(
+        self,
+        pocket_id: int,
+        *,
+        name: str,
+        pocket_type: str = "savings_buffer",
+        allocated_amount: MoneyAmount = 0,
+        account_id: int | None = None,
+        notes: str = "",
+        is_active: bool = True,
+    ) -> LockedPocket:
+        repo = self._require_locked_pocket_repo()
+        existing = repo.get_by_id(pocket_id)
+        if existing is None:
+            raise LookupError("Pos Terkunci tidak ditemukan.")
+        validated = validate_locked_pocket_input(
+            name=name,
+            pocket_type=pocket_type,
+            allocated_amount=allocated_amount,
+            account_id=account_id,
+            notes=notes,
+            is_active=is_active,
+        )
+        if validated["account_id"] is not None:
+            if self.account_repo is None or self.account_repo.get_by_id(validated["account_id"]) is None:
+                raise ValidationError("Rekening acuan Pos Terkunci tidak ditemukan.")
+        return repo.update(LockedPocket(id=pocket_id, **validated))
+
+    def delete_locked_pocket(self, pocket_id: int) -> bool:
+        repo = self._require_locked_pocket_repo()
+        existing = repo.get_by_id(pocket_id)
+        if existing is None:
+            raise LookupError("Pos Terkunci tidak ditemukan.")
+        if to_money_decimal(existing.spent_amount) > Decimal("0.00"):
+            raise ValidationError(
+                f"Pos Terkunci '{existing.name}' masih terhubung ke transaksi aktif. "
+                "Nonaktifkan saja agar histori transaksi tetap rapi."
+            )
+        return repo.delete(pocket_id)
+
+    # ------------------------------------------------------------------
     # Transactions (Create, Read, Update, Soft Delete, Restore)
     # ------------------------------------------------------------------
     def record_expense(
         self,
         *,
         transaction_date: date | str,
-        amount: int,
+        amount: MoneyAmount,
         category_id: int | None,
         description: str = "",
         is_reward: bool = False,
@@ -692,6 +879,8 @@ class BudgetControlService:
         require_category: bool = True,
         account_id: int | None = None,
         idempotency_hash: str | None = None,
+        locked_pocket_id: int | None = None,
+        split_bill_id: int | None = None,
     ) -> Transaction:
         """Memvalidasi dan mencatat transaksi pengeluaran baru serta memperbarui saldo akun terkait."""
         validated = validate_transaction_input(
@@ -705,6 +894,8 @@ class BudgetControlService:
             require_category=require_category,
             account_id=account_id,
             idempotency_hash=idempotency_hash,
+            locked_pocket_id=locked_pocket_id,
+            split_bill_id=split_bill_id,
         )
         tx_date: date = validated["transaction_date"]
         self._assert_period_is_open(
@@ -722,6 +913,13 @@ class BudgetControlService:
             if acc is None or not acc.is_active:
                 raise ValidationError("Akun sumber dana tidak ditemukan atau tidak aktif.")
 
+        if validated["locked_pocket_id"] is not None:
+            if self.locked_pocket_repo is None:
+                raise ValidationError("Repository Pos Terkunci belum tersedia.")
+            pocket = self.locked_pocket_repo.get_by_id(validated["locked_pocket_id"])
+            if pocket is None or not pocket.is_active:
+                raise ValidationError("Pos Terkunci yang dipilih tidak ditemukan atau tidak aktif.")
+
         if validated["idempotency_hash"] is not None:
             if self.transaction_repo.exists_by_idempotency_hash(validated["idempotency_hash"]):
                 raise ValidationError(
@@ -738,13 +936,15 @@ class BudgetControlService:
         transaction_id: int,
         *,
         transaction_date: date | str,
-        amount: int,
+        amount: MoneyAmount,
         category_id: int | None,
         description: str = "",
         is_reward: bool = False,
         is_complete: bool = True,
         require_category: bool = True,
         account_id: int | None = _KEEP_EXISTING,
+        locked_pocket_id: int | None = _KEEP_EXISTING,
+        split_bill_id: int | None = _KEEP_EXISTING,
     ) -> Transaction:
         """Memperbarui transaksi pengeluaran aktif.
 
@@ -765,6 +965,12 @@ class BudgetControlService:
         resolved_account_id = (
             existing.account_id if account_id is _KEEP_EXISTING else account_id
         )
+        resolved_pocket_id = (
+            existing.locked_pocket_id if locked_pocket_id is _KEEP_EXISTING else locked_pocket_id
+        )
+        resolved_split_id = (
+            existing.split_bill_id if split_bill_id is _KEEP_EXISTING else split_bill_id
+        )
 
         validated = validate_transaction_input(
             transaction_date=transaction_date,
@@ -777,6 +983,8 @@ class BudgetControlService:
             require_category=require_category,
             account_id=resolved_account_id,
             idempotency_hash=existing.idempotency_hash,
+            locked_pocket_id=resolved_pocket_id,
+            split_bill_id=resolved_split_id,
         )
         new_date: date = validated["transaction_date"]
         if (new_date.year, new_date.month) != (
@@ -800,6 +1008,13 @@ class BudgetControlService:
             acc = self.account_repo.get_by_id(validated["account_id"])
             if acc is None:
                 raise ValidationError("Akun sumber dana yang dipilih tidak ditemukan.")
+
+        if validated["locked_pocket_id"] is not None:
+            if self.locked_pocket_repo is None:
+                raise ValidationError("Repository Pos Terkunci belum tersedia.")
+            pocket = self.locked_pocket_repo.get_by_id(validated["locked_pocket_id"])
+            if pocket is None:
+                raise ValidationError("Pos Terkunci yang dipilih tidak ditemukan.")
 
         updated = Transaction(id=transaction_id, **validated)
         saved = self.transaction_repo.update(updated)
@@ -847,6 +1062,10 @@ class BudgetControlService:
         return self.transaction_repo.list_by_date_range(
             start_date, end_date, include_deleted=include_deleted
         )
+
+    def list_recent_transactions(self, *, limit: int = 20) -> list[Transaction]:
+        """Mengambil transaksi aktif terbaru untuk konteks kebiasaan kategori AI."""
+        return self.transaction_repo.list_recent(limit=limit)
 
     # ------------------------------------------------------------------
     # Phase 2 Personal Ledger: Accounts, Income, Transfers, Reconciliations, Reward Disbursement
@@ -941,7 +1160,41 @@ class BudgetControlService:
         return account_repo.delete(account_id)
 
     def get_ledger_summary(self) -> LedgerSummary:
-        """Menghitung total kekayaan bersih, saldo likuid, tabungan, dan dompet reward secara deterministik."""
+        """Menghitung total kekayaan bersih, saldo likuid, dana bebas, pos terkunci, dan utang/piutang aktif."""
+        pockets = self.list_locked_pockets(active_only=True)
+        locked_sav_d = sum(
+            (to_money_decimal(p.remaining_amount) for p in pockets if p.pocket_type == "savings_buffer"),
+            Decimal("0.00"),
+        )
+        locked_obl_d = sum(
+            (to_money_decimal(p.remaining_amount) for p in pockets if p.pocket_type == "routine_obligation"),
+            Decimal("0.00"),
+        )
+        locked_oth_d = sum(
+            (
+                to_money_decimal(p.remaining_amount)
+                for p in pockets
+                if p.pocket_type not in ("savings_buffer", "routine_obligation")
+            ),
+            Decimal("0.00"),
+        )
+        locked_total_d = locked_sav_d + locked_obl_d + locked_oth_d
+
+        reimbs = self.list_reimbursements()
+        active_rec_d = Decimal("0.00")
+        active_pay_d = Decimal("0.00")
+        for r in reimbs:
+            if r.deleted_at is not None or r.status not in ("open", "partial"):
+                continue
+            rem_d = max(
+                Decimal("0.00"),
+                to_money_decimal(r.reimbursable_amount) - to_money_decimal(getattr(r, "paid_amount", 0)),
+            )
+            if r.direction == "receivable":
+                active_rec_d += rem_d
+            elif r.direction == "payable":
+                active_pay_d += rem_d
+
         if self.account_repo is None:
             return LedgerSummary(
                 total_net_worth=0,
@@ -950,11 +1203,19 @@ class BudgetControlService:
                 reward_wallet_balance=0,
                 active_account_count=0,
                 accounts=[],
+                locked_savings_buffer_total=to_money_number(locked_sav_d),
+                locked_obligation_total=to_money_number(locked_obl_d),
+                locked_other_total=to_money_number(locked_oth_d),
+                locked_pocket_total=to_money_number(locked_total_d),
+                free_liquid_balance=0,
+                active_receivables_total=to_money_number(active_rec_d),
+                active_payables_total=to_money_number(active_pay_d),
             )
         accounts = self.account_repo.list_all(active_only=True)
         total_net_worth = sum_money(a.current_balance for a in accounts)
-        liquid_balance = sum_money(
-            a.current_balance for a in accounts if a.account_type in ("bank", "ewallet", "cash")
+        liquid_d = sum(
+            (to_money_decimal(a.current_balance) for a in accounts if a.account_type in ("bank", "ewallet", "cash")),
+            Decimal("0.00"),
         )
         savings_balance = sum_money(
             a.current_balance for a in accounts if a.account_type == "savings"
@@ -962,13 +1223,21 @@ class BudgetControlService:
         reward_wallet_balance = sum_money(
             a.current_balance for a in accounts if a.account_type == "reward_wallet"
         )
+        free_liquid_d = max(Decimal("0.00"), liquid_d - locked_total_d)
         return LedgerSummary(
             total_net_worth=total_net_worth,
-            liquid_balance=liquid_balance,
+            liquid_balance=to_money_number(liquid_d),
             savings_balance=savings_balance,
             reward_wallet_balance=reward_wallet_balance,
             active_account_count=len(accounts),
             accounts=accounts,
+            locked_savings_buffer_total=to_money_number(locked_sav_d),
+            locked_obligation_total=to_money_number(locked_obl_d),
+            locked_other_total=to_money_number(locked_oth_d),
+            locked_pocket_total=to_money_number(locked_total_d),
+            free_liquid_balance=to_money_number(free_liquid_d),
+            active_receivables_total=to_money_number(active_rec_d),
+            active_payables_total=to_money_number(active_pay_d),
         )
 
     def record_income(
@@ -1165,7 +1434,7 @@ class BudgetControlService:
         account_repo, _, _, recon_repo = self._require_ledger_repos()
         validated = validate_reconciliation_input(
             account_id=account_id,
-            reconciliation_date=reconciliation_date or date.today(),
+            reconciliation_date=reconciliation_date or get_today_wib(),
             actual_balance=actual_balance,
             notes=notes,
         )
@@ -1227,7 +1496,7 @@ class BudgetControlService:
                 f"Alokasi tabungan & reward untuk {format_month_year(year, month)} sudah pernah disalurkan."
             )
 
-        ref_date = as_of_date or date.today()
+        ref_date = as_of_date or get_today_wib()
         snapshot = self.get_dashboard_snapshot(year, month, as_of_date=ref_date)
         rw = snapshot.reward_evaluation
         if not rw.is_unlocked:
@@ -1321,12 +1590,17 @@ class BudgetControlService:
         as_of_date: date | None = None,
     ) -> DashboardSnapshot:
         """Menghitung snapshot lengkap satu bulan secara deterministik dari source transactions & ledger."""
-        ref_date = as_of_date or date.today()
+        ref_date = as_of_date or get_today_wib()
         period, _ = self.get_or_default_budget_period(year, month)
         transactions = self.list_month_transactions(year, month, include_deleted=False)
         incomes = self.list_month_incomes(year, month, include_deleted=False)
 
-        _, period_status = resolve_elapsed_days(year, month, ref_date)
+        _, period_status = resolve_elapsed_days(
+            year,
+            month,
+            ref_date,
+            effective_start_date=period.effective_start_date,
+        )
         if period_status == "past":
             total_cash_inflow = sum_money(inc.amount for inc in incomes)
         elif period_status == "current":
@@ -1363,7 +1637,11 @@ class BudgetControlService:
             reward_policy=reward_policy,
         )
         category_breakdown = calculate_category_breakdown(
-            transactions, year, month, ref_date
+            transactions,
+            year,
+            month,
+            ref_date,
+            effective_start_date=period.effective_start_date,
         )
 
         # Tentukan fokus hari untuk ringkasan "Hari Ini / Hari Referensi"
@@ -1406,7 +1684,7 @@ class BudgetControlService:
         snapshot: DashboardSnapshot | None = None,
     ) -> ProjectionInsights:
         """Menghitung analitik proyeksi otomatis bulan berjalan (jatah adaptif, burn rate, estimasi habis/surplus)."""
-        ref_date = as_of_date or date.today()
+        ref_date = as_of_date or get_today_wib()
         snap = snapshot or self.get_dashboard_snapshot(year, month, as_of_date=ref_date)
         return calculate_projection_insights(
             snap.budget_period,
@@ -1451,22 +1729,32 @@ class BudgetControlService:
         as_of_date: date | None = None,
     ) -> dict[str, Any]:
         """Menyusun data lengkap Visual Budget Planner untuk periode (year, month)."""
-        ref_date = as_of_date or date.today()
+        ref_date = as_of_date or get_today_wib()
         period, period_exists = self.get_or_default_budget_period(year, month)
         days_in_month = get_days_in_month(year, month)
+        cutoff_date = resolve_effective_start_date(year, month, period.effective_start_date)
+        active_days_in_month = resolve_active_days_count(year, month, period.effective_start_date)
         categories = self.list_categories(active_only=True)
         accounts = self.list_accounts(active_only=True)
+        locked_pockets = self.list_locked_pockets(active_only=True)
+        ledger = self.get_ledger_summary()
 
         saved_allocs = self.list_budget_allocations(year, month)
         saved_sources = self.list_budget_funding_sources(year, month)
         alloc_by_cat = {a.category_id: a for a in saved_allocs}
         source_by_acc = {s.account_id: s for s in saved_sources}
 
-        # Realisasi pengeluaran kategori bulan aktif
+        # Realisasi pengeluaran operasional kategori bulan aktif (abaikan Reward, Pos Terkunci, & pra-cutoff)
         curr_txs = self.list_month_transactions(year, month, include_deleted=False)
         spent_by_cat: dict[int, Decimal] = {}
         for tx in curr_txs:
-            if tx.deleted_at is None and not tx.is_reward and tx.category_id is not None:
+            if (
+                tx.deleted_at is None
+                and not tx.is_reward
+                and getattr(tx, "locked_pocket_id", None) is None
+                and tx.category_id is not None
+                and tx.transaction_date >= cutoff_date
+            ):
                 spent_by_cat[tx.category_id] = (
                     spent_by_cat.get(tx.category_id, Decimal("0.00"))
                     + to_money_decimal(tx.amount)
@@ -1480,7 +1768,12 @@ class BudgetControlService:
         hist_totals: dict[int, MoneyAmount] = {}
         hist_totals_dec: dict[int, Decimal] = {}
         for tx in hist_txs:
-            if tx.deleted_at is None and not tx.is_reward and tx.category_id is not None:
+            if (
+                tx.deleted_at is None
+                and not tx.is_reward
+                and getattr(tx, "locked_pocket_id", None) is None
+                and tx.category_id is not None
+            ):
                 hist_totals_dec[tx.category_id] = (
                     hist_totals_dec.get(tx.category_id, Decimal("0.00"))
                     + to_money_decimal(tx.amount)
@@ -1492,6 +1785,7 @@ class BudgetControlService:
 
         monthly_target_d = to_money_decimal(period.monthly_budget)
         is_whole_target = monthly_target_d == monthly_target_d.to_integral_value()
+        divisor_days = max(1, active_days_in_month)
         category_rows: list[dict[str, Any]] = []
         for cat in categories:
             if cat.id is None:
@@ -1506,9 +1800,9 @@ class BudgetControlService:
                 alloc_amt_d = (monthly_target_d * Decimal(pct)) / Decimal(100)
             alloc_amt = to_money_number(alloc_amt_d)
             if is_whole_target and alloc_amt_d == alloc_amt_d.to_integral_value():
-                daily_amt = to_money_number(int(alloc_amt_d) // max(1, days_in_month))
+                daily_amt = to_money_number(int(alloc_amt_d) // divisor_days)
             else:
-                daily_amt = to_money_number(alloc_amt_d / Decimal(max(1, days_in_month)))
+                daily_amt = to_money_number(alloc_amt_d / Decimal(divisor_days))
             spent_d = spent_by_cat.get(cat.id, Decimal("0.00"))
             spent_amt = to_money_number(spent_d)
             category_rows.append(
@@ -1549,15 +1843,23 @@ class BudgetControlService:
                 }
             )
 
+        locked_total_d = to_money_decimal(ledger.locked_pocket_total)
+        free_after_all_d = to_money_decimal(ledger.liquid_balance) - monthly_target_d - locked_total_d
+
         return {
             "year": year,
             "month": month,
             "days_in_month": days_in_month,
+            "active_days_in_month": active_days_in_month,
+            "effective_start_date": period.effective_start_date,
             "period": period,
             "period_exists": period_exists,
             "funding_mode": period.funding_mode if period_exists else "manual",
             "category_allocations": category_rows,
             "funding_sources": account_rows,
+            "locked_pockets": locked_pockets,
+            "locked_pocket_total": to_money_number(locked_total_d),
+            "free_after_operational_and_locked": to_money_number(free_after_all_d),
             "presets": presets,
             "total_allocated_pct": sum(r["percentage"] for r in category_rows),
             "reference_date": ref_date,
@@ -1580,14 +1882,26 @@ class BudgetControlService:
         rollover_release_percentage: int | None = None,
         max_daily_rollover_cap: MoneyAmount | None = _KEEP_EXISTING,
         protected_savings_buffer: MoneyAmount | None = None,
+        effective_start_date: date | str | None = _KEEP_EXISTING,
     ) -> dict[str, Any]:
-        """Menyimpan pengaturan Visual Budget Planner (target bulanan, sumber akun, dan alokasi kategori)."""
+        """Menyimpan pengaturan Visual Budget Planner (target bulanan, cutoff, sumber akun, dan alokasi kategori)."""
         planner_repo = self._require_planner_repo()
         clean_mode = validate_funding_mode(funding_mode)
         self._assert_period_is_open(year, month, "mengubah pengaturan budget planner")
 
         existing_period, _ = self.get_or_default_budget_period(year, month)
-        days_in_month = get_days_in_month(year, month)
+        if effective_start_date is _KEEP_EXISTING:
+            resolved_eff_start = existing_period.effective_start_date
+        elif effective_start_date is not None and str(effective_start_date).strip():
+            parsed_eff = validate_date_value(effective_start_date, "Tanggal mulai efektif")
+            if parsed_eff.year != year or parsed_eff.month != month:
+                raise ValidationError(
+                    "Tanggal mulai efektif (cutoff) harus berada di dalam bulan dan tahun periode ini."
+                )
+            resolved_eff_start = parsed_eff
+        else:
+            resolved_eff_start = None
+        active_days = resolve_active_days_count(year, month, resolved_eff_start)
 
         # Hitung sumber dana dari saldo akun bila mode == 'accounts'
         clean_sources: list[BudgetFundingSource] = []
@@ -1644,9 +1958,9 @@ class BudgetControlService:
         if default_daily_budget is not None and to_money_decimal(default_daily_budget) > Decimal("0.00"):
             resolved_daily_d = to_money_decimal(default_daily_budget)
         elif is_whole_monthly:
-            resolved_daily_d = Decimal(max(1, int(resolved_monthly_d) // max(1, days_in_month)))
+            resolved_daily_d = Decimal(max(1, int(resolved_monthly_d) // max(1, active_days)))
         else:
-            resolved_daily_d = max(Decimal("0.01"), to_money_decimal(resolved_monthly_d / Decimal(max(1, days_in_month))))
+            resolved_daily_d = max(Decimal("0.01"), to_money_decimal(resolved_monthly_d / Decimal(max(1, active_days))))
         if resolved_daily_d > resolved_monthly_d:
             resolved_daily_d = resolved_monthly_d
         resolved_daily = to_money_number(resolved_daily_d)
@@ -1708,7 +2022,7 @@ class BudgetControlService:
                         to_money_decimal(largest.allocated_amount) + diff_d
                     )
 
-        saved_period = self.save_budget_period(
+        self.save_budget_period(
             year=year,
             month=month,
             monthly_budget=resolved_monthly,
@@ -1745,6 +2059,7 @@ class BudgetControlService:
                 else to_money_number(existing_period.protected_savings_buffer)
             ),
             funding_mode=clean_mode,
+            effective_start_date=resolved_eff_start,
         )
 
         if clean_mode == "accounts":
@@ -1805,23 +2120,19 @@ class BudgetControlService:
         counterparty: str,
         description: str = "",
         category_id: int | None = None,
-        total_amount: int,
-        personal_share: int = 0,
-        reimbursable_amount: int | None = None,
+        total_amount: MoneyAmount,
+        personal_share: MoneyAmount = 0,
+        reimbursable_amount: MoneyAmount | None = None,
         split_count: int = 1,
         account_id: int | None = None,
         status: str = "open",
         settlement_account_id: int | None = None,
         settlement_date: date | str | None = None,
+        due_date: date | str | None = None,
+        debt_category: str = "",
+        split_bill_id: int | None = None,
     ) -> ReimbursementEntry:
-        """Mencatat transaksi talangan / reimburse / split bill dengan akuntansi bersih 2 arah.
-
-        - Saya Talangin ('receivable'): saldo `account_id` turun sesuai `total_amount`
-          (`personal_share` lewat `transactions` + `reimbursable_amount` lewat `reimbursements`),
-          sedangkan budget harian hanya terpotong sebesar `personal_share` (Rp0 jika murni talangan).
-        - Ditalangin Teman ('payable'): budget harian terpotong sebesar `personal_share`
-          (dengan `account_id = NULL` pada `transactions`), saldo rekening belum berubah sampai dilunasi.
-        """
+        """Mencatat transaksi utang, piutang, talangan, atau split bill dengan akuntansi bersih 2 arah."""
         reimb_repo = self._require_reimbursement_repo()
         validated = validate_reimbursement_input(
             direction=direction,
@@ -1834,6 +2145,9 @@ class BudgetControlService:
             reimbursable_amount=reimbursable_amount,
             split_count=split_count,
             account_id=account_id,
+            due_date=due_date,
+            debt_category=debt_category,
+            split_bill_id=split_bill_id,
         )
         tx_date: date = validated["transaction_date"]
         if validated["personal_share"] > 0:
@@ -1869,14 +2183,15 @@ class BudgetControlService:
                     is_reward=False,
                     is_complete=True,
                     account_id=validated["account_id"] if validated["direction"] == "receivable" else None,
+                    split_bill_id=validated["split_bill_id"],
                 )
             )
             linked_tx_id = linked_tx.id
 
         clean_status = "settled" if status == "settled" and settlement_account_id is not None else "open"
         clean_settle_dt = (
-            validate_reimbursement_input.__globals__["validate_date_value"](settlement_date, "Tanggal pelunasan")
-            if (clean_status == "settled" and settlement_date is not None)
+            validate_date_value(settlement_date, "Tanggal pelunasan")
+            if (clean_status == "settled" and settlement_date is not None and str(settlement_date).strip())
             else (tx_date if clean_status == "settled" else None)
         )
         if clean_status == "settled" and settlement_account_id is not None:
@@ -1900,6 +2215,10 @@ class BudgetControlService:
             settlement_account_id=settlement_account_id if clean_status == "settled" else None,
             settlement_date=clean_settle_dt,
             settled_at=datetime.now(timezone.utc) if clean_status == "settled" else None,
+            paid_amount=validated["reimbursable_amount"] if clean_status == "settled" else 0,
+            due_date=validated["due_date"],
+            debt_category=validated["debt_category"],
+            split_bill_id=validated["split_bill_id"],
         )
         created = reimb_repo.create(entry)
         self._recalculate_accounts(created.account_id, created.settlement_account_id)
@@ -1914,17 +2233,24 @@ class BudgetControlService:
         counterparty: str,
         description: str = "",
         category_id: int | None = None,
-        total_amount: int,
-        personal_share: int = 0,
-        reimbursable_amount: int | None = None,
+        total_amount: MoneyAmount,
+        personal_share: MoneyAmount = 0,
+        reimbursable_amount: MoneyAmount | None = None,
         split_count: int = 1,
         account_id: int | None = None,
+        due_date: date | str | None = _KEEP_EXISTING,
+        debt_category: str = _KEEP_EXISTING,
+        split_bill_id: int | None = _KEEP_EXISTING,
     ) -> ReimbursementEntry:
-        """Memperbarui catatan talangan/split bill beserta transaksi porsi pribadi dan saldo akun."""
+        """Memperbarui catatan utang/piutang/talangan beserta transaksi porsi pribadi dan saldo akun."""
         reimb_repo = self._require_reimbursement_repo()
         existing = reimb_repo.get_by_id(reimb_id)
         if existing is None:
             raise LookupError("Catatan talangan tidak ditemukan.")
+
+        resolved_due = existing.due_date if due_date is _KEEP_EXISTING else due_date
+        resolved_debt_cat = existing.debt_category if debt_category is _KEEP_EXISTING else debt_category
+        resolved_split_id = existing.split_bill_id if split_bill_id is _KEEP_EXISTING else split_bill_id
 
         validated = validate_reimbursement_input(
             direction=direction,
@@ -1937,6 +2263,9 @@ class BudgetControlService:
             reimbursable_amount=reimbursable_amount,
             split_count=split_count,
             account_id=account_id,
+            due_date=resolved_due,
+            debt_category=resolved_debt_cat,
+            split_bill_id=resolved_split_id,
         )
         tx_date: date = validated["transaction_date"]
         if validated["personal_share"] > 0 or existing.linked_transaction_id is not None:
@@ -1961,6 +2290,7 @@ class BudgetControlService:
                         is_reward=False,
                         is_complete=True,
                         account_id=tx_account_id,
+                        split_bill_id=validated["split_bill_id"],
                     )
                 )
             else:
@@ -1975,6 +2305,7 @@ class BudgetControlService:
                         is_reward=False,
                         is_complete=True,
                         account_id=tx_account_id,
+                        split_bill_id=validated["split_bill_id"],
                     )
                 )
                 linked_tx_id = new_tx.id
@@ -2000,6 +2331,10 @@ class BudgetControlService:
                 settlement_account_id=existing.settlement_account_id,
                 settlement_date=existing.settlement_date,
                 settled_at=existing.settled_at,
+                paid_amount=existing.paid_amount,
+                due_date=validated["due_date"],
+                debt_category=validated["debt_category"],
+                split_bill_id=validated["split_bill_id"],
             )
         )
         self._recalculate_accounts(
@@ -2010,6 +2345,50 @@ class BudgetControlService:
         )
         return updated
 
+    def add_reimbursement_payment(
+        self,
+        reimb_id: int,
+        *,
+        account_id: int,
+        amount: MoneyAmount,
+        payment_date: date | str | None = None,
+        notes: str = "",
+    ) -> ReimbursementEntry:
+        """Mencatat cicilan sebagian atau pelunasan utang/piutang tanpa merusak budget harian/gaji."""
+        reimb_repo = self._require_reimbursement_repo()
+        existing = reimb_repo.get_by_id(reimb_id)
+        if existing is None:
+            raise LookupError("Catatan utang/piutang tidak ditemukan.")
+        if existing.status == "settled":
+            raise ValidationError("Catatan utang/piutang ini sudah berstatus Lunas.")
+
+        validated = validate_reimbursement_payment_input(
+            account_id=account_id,
+            payment_date=payment_date,
+            amount=amount,
+            notes=notes,
+        )
+        if self.account_repo is None:
+            raise ValidationError("Repository akun belum tersedia.")
+        acc = self.account_repo.get_by_id(validated["account_id"])
+        if acc is None or not acc.is_active:
+            raise ValidationError("Dompet/rekening pelunasan tidak ditemukan atau tidak aktif.")
+
+        try:
+            updated = reimb_repo.add_payment(
+                reimb_id,
+                account_id=validated["account_id"],
+                payment_date=validated["payment_date"],
+                amount=validated["amount"],
+                notes=validated["notes"],
+                settled_at=datetime.now(timezone.utc),
+            )
+        except ValueError as exc:
+            raise ValidationError(str(exc)) from exc
+
+        self._recalculate_accounts(existing.account_id, validated["account_id"])
+        return updated
+
     def settle_reimbursement(
         self,
         reimb_id: int,
@@ -2017,7 +2396,7 @@ class BudgetControlService:
         settlement_account_id: int,
         settlement_date: date | str | None = None,
     ) -> ReimbursementEntry:
-        """Pelunasan 1 klik: memperbarui saldo akun tanpa dihitung sebagai pemasukan/gaji baru."""
+        """Pelunasan 1 klik sisa utang/piutang: memperbarui saldo akun tanpa dihitung sebagai pemasukan baru."""
         reimb_repo = self._require_reimbursement_repo()
         existing = reimb_repo.get_by_id(reimb_id)
         if existing is None:
@@ -2032,9 +2411,9 @@ class BudgetControlService:
             raise ValidationError("Akun penerima/pembayar pelunasan tidak ditemukan atau tidak aktif.")
 
         clean_date = (
-            validate_reimbursement_input.__globals__["validate_date_value"](settlement_date, "Tanggal pelunasan")
-            if settlement_date is not None
-            else date.today()
+            validate_date_value(settlement_date, "Tanggal pelunasan")
+            if settlement_date is not None and str(settlement_date).strip()
+            else get_today_wib()
         )
         settled = reimb_repo.mark_settled(
             reimb_id,
@@ -2046,14 +2425,17 @@ class BudgetControlService:
         return settled
 
     def unsettle_reimbursement(self, reimb_id: int) -> ReimbursementEntry:
-        """Mengembalikan talangan yang sudah Lunas ke Belum Lunas dan memulihkan saldo akun pelunasan."""
+        """Mengembalikan utang/piutang ke Belum Lunas dan memulihkan saldo seluruh akun cicilan."""
         reimb_repo = self._require_reimbursement_repo()
         existing = reimb_repo.get_by_id(reimb_id)
         if existing is None:
             raise LookupError("Catatan talangan tidak ditemukan.")
+        payment_acc_ids = [
+            p.account_id for p in getattr(existing, "payments", []) if p.account_id is not None
+        ]
         old_settle_acc = existing.settlement_account_id
         reopened = reimb_repo.mark_open(reimb_id)
-        self._recalculate_accounts(existing.account_id, old_settle_acc)
+        self._recalculate_accounts(existing.account_id, old_settle_acc, *payment_acc_ids)
         return reopened
 
     def delete_reimbursement(self, reimb_id: int) -> bool:
@@ -2062,6 +2444,10 @@ class BudgetControlService:
         existing = reimb_repo.get_by_id(reimb_id)
         if existing is None:
             return False
+        payment_acc_ids = [
+            p.account_id for p in getattr(existing, "payments", []) if p.account_id is not None
+        ]
+        linked_tx_acc_id: int | None = None
         if existing.linked_transaction_id is not None:
             linked = self.transaction_repo.get_by_id(existing.linked_transaction_id)
             if linked is not None:
@@ -2070,19 +2456,452 @@ class BudgetControlService:
                     linked.transaction_date.month,
                     "menghapus transaksi split bill",
                 )
+                linked_tx_acc_id = linked.account_id
                 self.transaction_repo.soft_delete(existing.linked_transaction_id)
         deleted = reimb_repo.soft_delete(reimb_id)
         if deleted:
-            self._recalculate_accounts(existing.account_id, existing.settlement_account_id)
+            self._recalculate_accounts(
+                existing.account_id,
+                existing.settlement_account_id,
+                linked_tx_acc_id,
+                *payment_acc_ids,
+            )
         return deleted
 
     # ------------------------------------------------------------------
-    # Mode Kekayaan: Aset, Utang, Snapshot Net Worth & Financial Checkup
+    # Split Bill ala GoPay (Per Item + Pajak/Service/Diskon + Akuntansi Jujur)
+    # ------------------------------------------------------------------
+    def _require_split_bill_repo(self) -> SplitBillRepository:
+        if self.split_bill_repo is None:
+            raise RuntimeError("Repository Split Bill belum dikonfigurasi pada BudgetControlService.")
+        return self.split_bill_repo
+
+    def list_split_bills(self, *, include_deleted: bool = False) -> list[SplitBill]:
+        if self.split_bill_repo is None:
+            return []
+        return self.split_bill_repo.list_all(include_deleted=include_deleted)
+
+    def get_split_bill(self, split_bill_id: int) -> SplitBill | None:
+        if self.split_bill_repo is None:
+            return None
+        return self.split_bill_repo.get_by_id(split_bill_id)
+
+    def list_split_bill_participants(self) -> list[str]:
+        if self.split_bill_repo is None:
+            return []
+        return self.split_bill_repo.list_known_participants()
+
+    def create_split_bill(
+        self,
+        *,
+        transaction_date: date | str,
+        merchant: str,
+        items: list[dict[str, Any]],
+        participants: list[str],
+        category_id: int | None = None,
+        payer_type: str = "self",
+        payer_name: str = "Saya",
+        account_id: int | None = None,
+        tax_amount: MoneyAmount = 0,
+        service_amount: MoneyAmount = 0,
+        fee_amount: MoneyAmount = 0,
+        discount_amount: MoneyAmount = 0,
+        distribution_mode: str = "proportional",
+        destination_account_info: str = "",
+        notes: str = "",
+        due_date: date | str | None = None,
+    ) -> dict[str, Any]:
+        """Menyimpan Split Bill per item beserta akuntansi budget, dompet, dan Buku Utang/Piutang."""
+        sb_repo = self._require_split_bill_repo()
+        reimb_repo = self._require_reimbursement_repo()
+
+        tx_date = validate_date_value(transaction_date, "Tanggal Split Bill")
+        clean_merchant = str(merchant or "").strip()[:100]
+        if not clean_merchant:
+            raise ValidationError("Nama merchant atau judul Split Bill wajib diisi.")
+        if not isinstance(items, list) or not items:
+            raise ValidationError("Tambahkan minimal 1 item untuk membuat Split Bill.")
+
+        clean_payer_type = str(payer_type or "self").strip().lower()
+        if clean_payer_type not in ("self", "other"):
+            raise ValidationError("Tipe pembayar Split Bill harus 'self' (Saya) atau 'other' (Orang Lain).")
+
+        clean_participants = [str(p).strip()[:60] for p in (participants or []) if str(p).strip()]
+        if not clean_participants:
+            clean_participants = ["Saya"]
+        if clean_payer_type == "self" and not any(p.lower() == "saya" for p in clean_participants):
+            clean_participants.insert(0, "Saya")
+
+        if clean_payer_type == "self":
+            resolved_payer_name = "Saya"
+            if account_id is None:
+                raise ValidationError("Pilih dompet/rekening sumber yang dipakai membayar struk.")
+            if self.account_repo is None:
+                raise ValidationError("Repository akun belum tersedia.")
+            acc = self.account_repo.get_by_id(account_id)
+            if acc is None or not acc.is_active:
+                raise ValidationError("Dompet/rekening pembayar tidak ditemukan atau tidak aktif.")
+            resolved_account_id: int | None = account_id
+        else:
+            resolved_payer_name = str(payer_name or "").strip()[:80]
+            if not resolved_payer_name or resolved_payer_name.lower() == "saya":
+                non_self = next((p for p in clean_participants if p.lower() != "saya"), "")
+                if not non_self:
+                    raise ValidationError("Pilih atau isi nama teman yang membayar struk duluan.")
+                resolved_payer_name = non_self
+            resolved_account_id = None
+
+        resolved_cat_id = category_id
+        if resolved_cat_id is not None:
+            cat = self.category_repo.get_by_id(resolved_cat_id)
+            if cat is None or not cat.is_active:
+                raise ValidationError("Kategori pengeluaran tidak ditemukan atau tidak aktif.")
+        else:
+            resolved_cat_id = self._resolve_default_expense_category_id()
+
+        clean_tax = validate_rupiah_amount(tax_amount or 0, "Pajak", allow_zero=True)
+        clean_service = validate_rupiah_amount(service_amount or 0, "Biaya layanan", allow_zero=True)
+        clean_fee = validate_rupiah_amount(fee_amount or 0, "Ongkir / biaya tambahan", allow_zero=True)
+        clean_discount = validate_rupiah_amount(discount_amount or 0, "Diskon", allow_zero=True)
+        clean_notes = validate_description(notes)
+        clean_dest_info = str(destination_account_info or "").strip()[:160]
+        clean_due = (
+            validate_date_value(due_date, "Tanggal jatuh tempo")
+            if due_date is not None and str(due_date).strip()
+            else None
+        )
+
+        # Normalisasi tiap item struk & daftar assign peserta sebelum kalkulasi porsi eksak.
+        normalized_items: list[SplitBillItem] = []
+        calc_items_input: list[dict[str, Any]] = []
+        for idx, raw_item in enumerate(items, start=1):
+            it_name = str(raw_item.get("item_name") or raw_item.get("name") or "").strip()[:120]
+            if not it_name:
+                raise ValidationError(f"Nama item ke-{idx} tidak boleh kosong.")
+            try:
+                raw_qty = float(raw_item.get("qty", 1) or 1)
+            except (TypeError, ValueError) as exc:
+                raise ValidationError(f"Qty item '{it_name}' tidak valid.") from exc
+            if raw_qty <= 0:
+                raise ValidationError(f"Qty item '{it_name}' harus lebih dari 0.")
+
+            raw_unit = raw_item.get("unit_price")
+            raw_sub = raw_item.get("subtotal") if raw_item.get("subtotal") is not None else raw_item.get("amount")
+            unit_amt = validate_rupiah_amount(raw_unit or 0, f"Harga satuan {it_name}", allow_zero=True)
+            if raw_sub is not None and str(raw_sub).strip() != "":
+                sub_amt = validate_rupiah_amount(raw_sub, f"Subtotal {it_name}", allow_zero=False)
+                if unit_amt == 0 and raw_qty > 0:
+                    unit_amt = to_money_number(to_money_decimal(sub_amt) / Decimal(str(raw_qty)))
+            else:
+                sub_amt = to_money_number(to_money_decimal(unit_amt) * Decimal(str(raw_qty)))
+                if to_money_decimal(sub_amt) <= Decimal("0.00"):
+                    raise ValidationError(f"Harga item '{it_name}' harus lebih besar dari Rp0.")
+
+            assignments = raw_item.get("assignments") or raw_item.get("assigned_to") or []
+            norm_assign: list[dict[str, Any]] = []
+            for entry in assignments:
+                if isinstance(entry, str) and entry.strip():
+                    norm_assign.append({"participant": entry.strip()[:60], "qty": 1})
+                elif isinstance(entry, dict):
+                    p_name = str(entry.get("participant") or entry.get("name") or "").strip()[:60]
+                    if not p_name:
+                        continue
+                    q_val = entry.get("qty", 1)
+                    try:
+                        q_num = float(q_val) if q_val is not None else 1.0
+                    except (TypeError, ValueError):
+                        q_num = 1.0
+                    norm_assign.append(
+                        {"participant": p_name, "qty": q_num if q_num > 0 else 1.0}
+                    )
+            if not norm_assign:
+                raise ValidationError(
+                    f"Pilih minimal 1 orang untuk item '{it_name}' agar tagihan bisa dibagi."
+                )
+
+            item_dict = {
+                "item_name": it_name,
+                "qty": raw_qty,
+                "unit_price": unit_amt,
+                "subtotal": sub_amt,
+                "assignments": norm_assign,
+            }
+            calc_items_input.append(item_dict)
+            normalized_items.append(
+                SplitBillItem(
+                    id=None,
+                    split_bill_id=None,
+                    item_name=it_name,
+                    qty=raw_qty,
+                    unit_price=unit_amt,
+                    subtotal=sub_amt,
+                    assignments=norm_assign,
+                )
+            )
+
+        try:
+            computed = calculate_split_bill_shares(
+                items=calc_items_input,
+                participants=clean_participants,
+                tax_amount=clean_tax,
+                service_amount=clean_service,
+                fee_amount=clean_fee,
+                discount_amount=clean_discount,
+                distribution_mode=distribution_mode,
+            )
+        except ValueError as exc:
+            raise ValidationError(str(exc)) from exc
+
+        grand_total = computed["grand_total"]
+        if to_money_decimal(grand_total) <= Decimal("0.00"):
+            raise ValidationError("Total akhir Split Bill harus lebih besar dari Rp0.")
+
+        personal_share = computed["personal_share"]
+        if to_money_decimal(personal_share) > Decimal("0.00"):
+            self._assert_period_is_open(
+                tx_date.year, tx_date.month, "mencatat porsi pribadi Split Bill"
+            )
+
+        linked_tx_id: int | None = None
+        if to_money_decimal(personal_share) > Decimal("0.00"):
+            payer_suffix = "" if clean_payer_type == "self" else f" (Bayar: {resolved_payer_name})"
+            tx_desc = f"[Split Bill] {clean_merchant}{payer_suffix}"[:200]
+            linked_tx = self.transaction_repo.create(
+                Transaction(
+                    id=None,
+                    transaction_date=tx_date,
+                    transaction_type="expense",
+                    amount=personal_share,
+                    category_id=resolved_cat_id,
+                    description=tx_desc,
+                    is_reward=False,
+                    is_complete=True,
+                    account_id=resolved_account_id,
+                )
+            )
+            linked_tx_id = linked_tx.id
+
+        sb_model = SplitBill(
+            id=None,
+            transaction_date=tx_date,
+            merchant=clean_merchant,
+            category_id=resolved_cat_id,
+            payer_type=clean_payer_type,
+            payer_name=resolved_payer_name,
+            account_id=resolved_account_id,
+            subtotal=computed["subtotal"],
+            tax_amount=computed["tax_amount"],
+            service_amount=computed["service_amount"],
+            fee_amount=computed["fee_amount"],
+            discount_amount=computed["discount_amount"],
+            grand_total=grand_total,
+            personal_share=personal_share,
+            distribution_mode=computed["distribution_mode"],
+            participants=list(computed["participants"]),
+            shares=list(computed["shares"]),
+            linked_transaction_id=linked_tx_id,
+            destination_account_info=clean_dest_info,
+            notes=clean_notes,
+            items=normalized_items,
+        )
+        created_sb = sb_repo.create(sb_model)
+
+        if linked_tx_id is not None and created_sb.id is not None:
+            existing_tx = self.transaction_repo.get_by_id(linked_tx_id)
+            if existing_tx is not None:
+                existing_tx.split_bill_id = created_sb.id
+                self.transaction_repo.update(existing_tx)
+
+        created_debts: list[ReimbursementEntry] = []
+        if clean_payer_type == "self":
+            for share in computed["shares"]:
+                participant_name = str(share.get("participant") or "").strip()
+                share_total = to_money_number(share.get("total") or 0)
+                if not participant_name or participant_name.lower() == "saya":
+                    continue
+                if to_money_decimal(share_total) <= Decimal("0.00"):
+                    continue
+                rec_entry = reimb_repo.create(
+                    ReimbursementEntry(
+                        id=None,
+                        direction="receivable",
+                        transaction_date=tx_date,
+                        counterparty=participant_name,
+                        description=f"Split Bill {clean_merchant}"[:200],
+                        category_id=resolved_cat_id,
+                        total_amount=share_total,
+                        personal_share=0,
+                        reimbursable_amount=share_total,
+                        split_count=max(1, len(computed["participants"])),
+                        account_id=resolved_account_id,
+                        linked_transaction_id=linked_tx_id,
+                        status="open",
+                        paid_amount=0,
+                        due_date=clean_due,
+                        debt_category="Split Bill",
+                        split_bill_id=created_sb.id,
+                    )
+                )
+                created_debts.append(rec_entry)
+        else:
+            if to_money_decimal(personal_share) > Decimal("0.00"):
+                pay_entry = reimb_repo.create(
+                    ReimbursementEntry(
+                        id=None,
+                        direction="payable",
+                        transaction_date=tx_date,
+                        counterparty=resolved_payer_name,
+                        description=f"Utang Split Bill {clean_merchant}"[:200],
+                        category_id=resolved_cat_id,
+                        total_amount=personal_share,
+                        personal_share=0,
+                        reimbursable_amount=personal_share,
+                        split_count=max(1, len(computed["participants"])),
+                        account_id=None,
+                        linked_transaction_id=linked_tx_id,
+                        status="open",
+                        paid_amount=0,
+                        due_date=clean_due,
+                        debt_category="Split Bill",
+                        split_bill_id=created_sb.id,
+                    )
+                )
+                created_debts.append(pay_entry)
+
+        self._recalculate_accounts(resolved_account_id)
+        return {
+            "split_bill": created_sb,
+            "reimbursements": created_debts,
+        }
+
+    def delete_split_bill(self, split_bill_id: int) -> bool:
+        """Menghapus Split Bill beserta transaksi porsi pribadi dan utang/piutang tertaut."""
+        sb_repo = self._require_split_bill_repo()
+        existing = sb_repo.get_by_id(split_bill_id)
+        if existing is None:
+            return False
+
+        touched_acc_ids: list[int | None] = [existing.account_id]
+        linked_tx_ids: list[int] = []
+        if existing.linked_transaction_id is not None:
+            linked_tx_ids.append(existing.linked_transaction_id)
+
+        month_txs = self.list_month_transactions(
+            existing.transaction_date.year,
+            existing.transaction_date.month,
+            include_deleted=False,
+        )
+        for tx in month_txs:
+            if tx.id is not None and tx.split_bill_id == split_bill_id and tx.id not in linked_tx_ids:
+                linked_tx_ids.append(tx.id)
+
+        for tx_id in linked_tx_ids:
+            tx = self.transaction_repo.get_by_id(tx_id)
+            if tx is not None:
+                self._assert_period_is_open(
+                    tx.transaction_date.year,
+                    tx.transaction_date.month,
+                    "menghapus transaksi Split Bill",
+                )
+                touched_acc_ids.append(tx.account_id)
+
+        if self.reimbursement_repo is not None:
+            for reimb in self.reimbursement_repo.list_all(include_deleted=False):
+                if reimb.split_bill_id == split_bill_id and reimb.id is not None:
+                    touched_acc_ids.append(reimb.account_id)
+                    touched_acc_ids.append(reimb.settlement_account_id)
+                    touched_acc_ids.extend(
+                        p.account_id for p in getattr(reimb, "payments", []) if p.account_id is not None
+                    )
+                    self.reimbursement_repo.soft_delete(reimb.id)
+
+        for tx_id in linked_tx_ids:
+            self.transaction_repo.soft_delete(tx_id)
+
+        deleted = sb_repo.soft_delete(split_bill_id)
+        if deleted:
+            self._recalculate_accounts(*touched_acc_ids)
+        return deleted
+
+    # ------------------------------------------------------------------
+    # Mode Kekayaan: Aset, Utang, Kategori Custom, Snapshot & Financial Checkup
     # ------------------------------------------------------------------
     def _require_wealth_repo(self) -> WealthRepository:
         if self.wealth_repo is None:
             raise RuntimeError("Repository Kekayaan belum dikonfigurasi pada BudgetControlService.")
         return self.wealth_repo
+
+    def list_wealth_custom_categories(
+        self, *, entity_type: str | None = None
+    ) -> list[WealthCustomCategory]:
+        if self.wealth_repo is None:
+            return []
+        return self.wealth_repo.list_custom_categories(entity_type=entity_type)
+
+    def create_wealth_custom_category(
+        self,
+        *,
+        entity_type: str,
+        name: str,
+        parent_group: str = "",
+    ) -> WealthCustomCategory:
+        wealth_repo = self._require_wealth_repo()
+        validated = validate_wealth_custom_category_input(
+            entity_type=entity_type,
+            name=name,
+            parent_group=parent_group,
+        )
+        existing = wealth_repo.list_custom_categories(entity_type=validated["entity_type"])
+        if any(c.name.strip().lower() == validated["name"].lower() for c in existing):
+            raise ValidationError(
+                f"Kategori custom '{validated['name']}' sudah ada untuk tipe ini."
+            )
+        return wealth_repo.create_custom_category(
+            WealthCustomCategory(
+                id=None,
+                entity_type=validated["entity_type"],
+                name=validated["name"],
+                parent_group=validated["parent_group"],
+                is_active=True,
+            )
+        )
+
+    def update_wealth_custom_category(
+        self,
+        category_id: int,
+        *,
+        name: str,
+        parent_group: str = "",
+        entity_type: str | None = None,
+    ) -> WealthCustomCategory:
+        wealth_repo = self._require_wealth_repo()
+        all_cats = wealth_repo.list_custom_categories()
+        existing = next((c for c in all_cats if c.id == category_id), None)
+        if existing is None:
+            raise LookupError("Kategori custom Mode Kekayaan tidak ditemukan.")
+        resolved_type = entity_type or existing.entity_type
+        validated = validate_wealth_custom_category_input(
+            entity_type=resolved_type,
+            name=name,
+            parent_group=parent_group,
+        )
+        if any(
+            c.id != category_id
+            and c.entity_type == validated["entity_type"]
+            and c.name.strip().lower() == validated["name"].lower()
+            for c in all_cats
+        ):
+            raise ValidationError(
+                f"Kategori custom '{validated['name']}' sudah dipakai kategori lain."
+            )
+        return wealth_repo.update_custom_category(
+            category_id,
+            name=validated["name"],
+            parent_group=validated["parent_group"],
+        )
+
+    def delete_wealth_custom_category(self, category_id: int) -> bool:
+        return self._require_wealth_repo().delete_custom_category(category_id)
 
     def list_wealth_assets(self, *, asset_group: str | None = None) -> list[WealthAsset]:
         if self.wealth_repo is None:
@@ -2137,7 +2956,209 @@ class BudgetControlService:
         return wealth_repo.update_asset(WealthAsset(id=asset_id, **validated))
 
     def delete_wealth_asset(self, asset_id: int) -> bool:
-        return self._require_wealth_repo().delete_asset(asset_id)
+        wealth_repo = self._require_wealth_repo()
+        movements = wealth_repo.list_asset_movements(asset_id=asset_id)
+        touched_accounts = [m.account_id for m in movements if m.account_id is not None]
+        deleted = wealth_repo.delete_asset(asset_id)
+        if deleted and touched_accounts:
+            self._recalculate_accounts(*touched_accounts)
+        return deleted
+
+    def list_wealth_asset_movements(
+        self, *, asset_id: int | None = None
+    ) -> list[WealthAssetMovement]:
+        if self.wealth_repo is None:
+            return []
+        return self.wealth_repo.list_asset_movements(asset_id=asset_id)
+
+    def topup_wealth_asset(
+        self,
+        asset_id: int,
+        *,
+        amount: MoneyAmount,
+        movement_date: date | str | None = None,
+        account_id: int | None = None,
+        notes: str = "",
+    ) -> dict[str, Any]:
+        """Menambah dana/top-up ke item aset (opsional memotong saldo dompet sumber)."""
+        wealth_repo = self._require_wealth_repo()
+        existing = wealth_repo.get_asset(asset_id)
+        if existing is None:
+            raise LookupError("Aset tidak ditemukan.")
+        clean_amt = validate_rupiah_amount(amount, "Nominal top up aset", allow_zero=False)
+        clean_dt = (
+            validate_date_value(movement_date, "Tanggal top up aset")
+            if movement_date is not None and str(movement_date).strip()
+            else get_today_wib()
+        )
+        clean_notes = validate_description(notes)
+
+        clean_acc_id: int | None = None
+        if account_id is not None:
+            if self.account_repo is None:
+                raise ValidationError("Repository akun belum tersedia.")
+            acc = self.account_repo.get_by_id(account_id)
+            if acc is None or not acc.is_active:
+                raise ValidationError("Dompet sumber dana top-up tidak ditemukan atau tidak aktif.")
+            clean_acc_id = account_id
+
+        prev_val = to_money_number(existing.current_value)
+        amt_d = to_money_decimal(clean_amt)
+        new_val = to_money_number(to_money_decimal(prev_val) + amt_d)
+        new_acq = to_money_number(to_money_decimal(existing.acquisition_value) + amt_d)
+
+        updated_asset = wealth_repo.update_asset(
+            WealthAsset(
+                id=asset_id,
+                asset_group=existing.asset_group,
+                category=existing.category,
+                name=existing.name,
+                current_value=new_val,
+                acquisition_value=new_acq,
+                updated_date=clean_dt,
+                notes=existing.notes,
+            )
+        )
+        movement = wealth_repo.record_asset_movement(
+            WealthAssetMovement(
+                id=None,
+                asset_id=asset_id,
+                movement_type="topup",
+                amount=clean_amt,
+                previous_value=prev_val,
+                new_value=new_val,
+                delta_value=clean_amt,
+                account_id=clean_acc_id,
+                movement_date=clean_dt,
+                notes=clean_notes or f"Top up {existing.name}",
+            )
+        )
+        self._recalculate_accounts(clean_acc_id)
+        return {"asset": updated_asset, "movement": movement}
+
+    def withdraw_wealth_asset(
+        self,
+        asset_id: int,
+        *,
+        amount: MoneyAmount,
+        movement_date: date | str | None = None,
+        account_id: int | None = None,
+        notes: str = "",
+    ) -> dict[str, Any]:
+        """Menarik sebagian atau seluruh nilai aset (opsional masuk ke saldo dompet tujuan)."""
+        wealth_repo = self._require_wealth_repo()
+        existing = wealth_repo.get_asset(asset_id)
+        if existing is None:
+            raise LookupError("Aset tidak ditemukan.")
+        clean_amt = validate_rupiah_amount(amount, "Nominal penarikan aset", allow_zero=False)
+        amt_d = to_money_decimal(clean_amt)
+        prev_d = to_money_decimal(existing.current_value)
+        if amt_d > prev_d:
+            raise ValidationError("Nominal penarikan melebihi nilai aset saat ini.")
+
+        clean_dt = (
+            validate_date_value(movement_date, "Tanggal penarikan aset")
+            if movement_date is not None and str(movement_date).strip()
+            else get_today_wib()
+        )
+        clean_notes = validate_description(notes)
+
+        clean_acc_id: int | None = None
+        if account_id is not None:
+            if self.account_repo is None:
+                raise ValidationError("Repository akun belum tersedia.")
+            acc = self.account_repo.get_by_id(account_id)
+            if acc is None or not acc.is_active:
+                raise ValidationError("Dompet tujuan pencairan aset tidak ditemukan atau tidak aktif.")
+            clean_acc_id = account_id
+
+        prev_val = to_money_number(prev_d)
+        new_val_d = max(Decimal("0.00"), prev_d - amt_d)
+        new_val = to_money_number(new_val_d)
+        acq_d = to_money_decimal(existing.acquisition_value)
+        new_acq = to_money_number(max(Decimal("0.00"), acq_d - amt_d))
+
+        updated_asset = wealth_repo.update_asset(
+            WealthAsset(
+                id=asset_id,
+                asset_group=existing.asset_group,
+                category=existing.category,
+                name=existing.name,
+                current_value=new_val,
+                acquisition_value=new_acq,
+                updated_date=clean_dt,
+                notes=existing.notes,
+            )
+        )
+        movement = wealth_repo.record_asset_movement(
+            WealthAssetMovement(
+                id=None,
+                asset_id=asset_id,
+                movement_type="withdraw",
+                amount=clean_amt,
+                previous_value=prev_val,
+                new_value=new_val,
+                delta_value=to_money_number(-amt_d),
+                account_id=clean_acc_id,
+                movement_date=clean_dt,
+                notes=clean_notes or f"Tarik dana dari {existing.name}",
+            )
+        )
+        self._recalculate_accounts(clean_acc_id)
+        return {"asset": updated_asset, "movement": movement}
+
+    def revalue_wealth_asset(
+        self,
+        asset_id: int,
+        *,
+        new_value: MoneyAmount,
+        movement_date: date | str | None = None,
+        notes: str = "",
+    ) -> dict[str, Any]:
+        """Memperbarui nilai pasar aset tanpa mengubah modal perolehan sehingga selisih untung/rugi tercatat."""
+        wealth_repo = self._require_wealth_repo()
+        existing = wealth_repo.get_asset(asset_id)
+        if existing is None:
+            raise LookupError("Aset tidak ditemukan.")
+        clean_new = validate_rupiah_amount(new_value, "Nilai pasar terbaru", allow_zero=True)
+        clean_dt = (
+            validate_date_value(movement_date, "Tanggal update nilai pasar")
+            if movement_date is not None and str(movement_date).strip()
+            else get_today_wib()
+        )
+        clean_notes = validate_description(notes)
+
+        prev_d = to_money_decimal(existing.current_value)
+        new_d = to_money_decimal(clean_new)
+        delta_d = new_d - prev_d
+
+        updated_asset = wealth_repo.update_asset(
+            WealthAsset(
+                id=asset_id,
+                asset_group=existing.asset_group,
+                category=existing.category,
+                name=existing.name,
+                current_value=clean_new,
+                acquisition_value=existing.acquisition_value,
+                updated_date=clean_dt,
+                notes=existing.notes,
+            )
+        )
+        movement = wealth_repo.record_asset_movement(
+            WealthAssetMovement(
+                id=None,
+                asset_id=asset_id,
+                movement_type="revalue",
+                amount=to_money_number(abs(delta_d)),
+                previous_value=to_money_number(prev_d),
+                new_value=clean_new,
+                delta_value=to_money_number(delta_d),
+                account_id=None,
+                movement_date=clean_dt,
+                notes=clean_notes or "Update nilai pasar terkini",
+            )
+        )
+        return {"asset": updated_asset, "movement": movement}
 
     def list_wealth_liabilities(self, *, liability_group: str | None = None) -> list[WealthLiability]:
         if self.wealth_repo is None:
@@ -2234,18 +3255,21 @@ class BudgetControlService:
         snapshot_date: date | None = None,
         notes: str = "",
     ) -> NetWorthSnapshot:
-        """Menangkap kondisi Net Worth saat ini dan menyimpannya sebagai snapshot bulan (year, month)."""
+        """Menangkap kondisi Net Worth terbaru (Dompet + Aset + Piutang - Utang) sebagai snapshot bulanan."""
         ledger = self.get_ledger_summary()
         reimbs = self.list_reimbursements()
         assets = self.list_wealth_assets()
         liabilities = self.list_wealth_liabilities()
+        integ = self.get_wealth_integration_settings()
         nw = compute_net_worth_breakdown(
             wallet_cash_balance=ledger.total_net_worth,
             reimbursements=reimbs,
             assets=assets,
             liabilities=liabilities,
+            include_receivables=integ["include_receivables"],
+            include_payables=integ["include_payables"],
         )
-        snap_dt = snapshot_date or date.today()
+        snap_dt = snapshot_date or get_today_wib()
         return self.save_net_worth_snapshot(
             year=year,
             month=month,
@@ -2264,6 +3288,23 @@ class BudgetControlService:
     # ------------------------------------------------------------------
     # Target Finansial (Financial Goals)
     # ------------------------------------------------------------------
+    def _validate_goal_links(
+        self,
+        *,
+        linked_account_id: int | None,
+        linked_pocket_id: int | None,
+        linked_asset_id: int | None,
+    ) -> None:
+        if linked_account_id is not None:
+            if self.account_repo is None or self.account_repo.get_by_id(linked_account_id) is None:
+                raise ValidationError("Akun dompet tertaut untuk Target Finansial tidak ditemukan.")
+        if linked_pocket_id is not None:
+            if self.locked_pocket_repo is None or self.locked_pocket_repo.get_by_id(linked_pocket_id) is None:
+                raise ValidationError("Pos Terkunci tertaut untuk Target Finansial tidak ditemukan.")
+        if linked_asset_id is not None:
+            if self.wealth_repo is None or self.wealth_repo.get_asset(linked_asset_id) is None:
+                raise ValidationError("Aset tertaut untuk Target Finansial tidak ditemukan.")
+
     def list_financial_goals(self) -> list[FinancialGoal]:
         if self.wealth_repo is None:
             return []
@@ -2284,6 +3325,9 @@ class BudgetControlService:
         monthly_contribution: MoneyAmount = 0,
         target_date: date | str | None = None,
         notes: str = "",
+        linked_account_id: int | None = None,
+        linked_pocket_id: int | None = None,
+        linked_asset_id: int | None = None,
     ) -> FinancialGoal:
         wealth_repo = self._require_wealth_repo()
         validated = validate_financial_goal_input(
@@ -2294,6 +3338,14 @@ class BudgetControlService:
             monthly_contribution=monthly_contribution,
             target_date=target_date,
             notes=notes,
+            linked_account_id=linked_account_id,
+            linked_pocket_id=linked_pocket_id,
+            linked_asset_id=linked_asset_id,
+        )
+        self._validate_goal_links(
+            linked_account_id=validated["linked_account_id"],
+            linked_pocket_id=validated["linked_pocket_id"],
+            linked_asset_id=validated["linked_asset_id"],
         )
         return wealth_repo.create_goal(FinancialGoal(id=None, **validated))
 
@@ -2308,8 +3360,17 @@ class BudgetControlService:
         monthly_contribution: MoneyAmount = 0,
         target_date: date | str | None = None,
         notes: str = "",
+        linked_account_id: int | None = _KEEP_EXISTING,
+        linked_pocket_id: int | None = _KEEP_EXISTING,
+        linked_asset_id: int | None = _KEEP_EXISTING,
     ) -> FinancialGoal:
         wealth_repo = self._require_wealth_repo()
+        existing = wealth_repo.get_goal(goal_id)
+        if existing is None:
+            raise LookupError("Target Finansial tidak ditemukan.")
+        resolved_acc = existing.linked_account_id if linked_account_id is _KEEP_EXISTING else linked_account_id
+        resolved_pocket = existing.linked_pocket_id if linked_pocket_id is _KEEP_EXISTING else linked_pocket_id
+        resolved_asset = existing.linked_asset_id if linked_asset_id is _KEEP_EXISTING else linked_asset_id
         validated = validate_financial_goal_input(
             name=name,
             category=category,
@@ -2318,11 +3379,77 @@ class BudgetControlService:
             monthly_contribution=monthly_contribution,
             target_date=target_date,
             notes=notes,
+            linked_account_id=resolved_acc,
+            linked_pocket_id=resolved_pocket,
+            linked_asset_id=resolved_asset,
+        )
+        self._validate_goal_links(
+            linked_account_id=validated["linked_account_id"],
+            linked_pocket_id=validated["linked_pocket_id"],
+            linked_asset_id=validated["linked_asset_id"],
         )
         return wealth_repo.update_goal(FinancialGoal(id=goal_id, **validated))
 
     def delete_financial_goal(self, goal_id: int) -> bool:
-        return self._require_wealth_repo().delete_goal(goal_id)
+        wealth_repo = self._require_wealth_repo()
+        contribs = wealth_repo.list_goal_contributions(goal_id=goal_id)
+        touched_accounts = [c.account_id for c in contribs if c.account_id is not None]
+        deleted = wealth_repo.delete_goal(goal_id)
+        if deleted and touched_accounts:
+            self._recalculate_accounts(*touched_accounts)
+        return deleted
+
+    def list_goal_contributions(
+        self, *, goal_id: int | None = None
+    ) -> list[FinancialGoalContribution]:
+        if self.wealth_repo is None:
+            return []
+        return self.wealth_repo.list_goal_contributions(goal_id=goal_id)
+
+    def contribute_financial_goal(
+        self,
+        goal_id: int,
+        *,
+        amount: MoneyAmount,
+        contribution_date: date | str | None = None,
+        account_id: int | None = None,
+        notes: str = "",
+    ) -> dict[str, Any]:
+        """Menambahkan dana langsung ke Target Finansial (opsional memotong dompet sumber)."""
+        wealth_repo = self._require_wealth_repo()
+        existing = wealth_repo.get_goal(goal_id)
+        if existing is None:
+            raise LookupError("Target Finansial tidak ditemukan.")
+        clean_amt = validate_rupiah_amount(amount, "Nominal tambah dana target", allow_zero=False)
+        clean_dt = (
+            validate_date_value(contribution_date, "Tanggal setoran target")
+            if contribution_date is not None and str(contribution_date).strip()
+            else get_today_wib()
+        )
+        clean_notes = validate_description(notes)
+
+        clean_acc_id: int | None = None
+        if account_id is not None:
+            if self.account_repo is None:
+                raise ValidationError("Repository akun belum tersedia.")
+            acc = self.account_repo.get_by_id(account_id)
+            if acc is None or not acc.is_active:
+                raise ValidationError("Dompet sumber dana setoran tidak ditemukan atau tidak aktif.")
+            clean_acc_id = account_id
+
+        contribution = wealth_repo.add_goal_contribution(
+            FinancialGoalContribution(
+                id=None,
+                goal_id=goal_id,
+                amount=clean_amt,
+                account_id=clean_acc_id,
+                contribution_date=clean_dt,
+                notes=clean_notes or f"Setoran ke {existing.name}",
+            )
+        )
+        self._recalculate_accounts(clean_acc_id)
+        updated_goal = wealth_repo.get_goal(goal_id)
+        return {"goal": updated_goal, "contribution": contribution}
 
     def get_checkup_assumptions(self) -> dict[str, MoneyAmount | None]:
         """Membaca override asumsi Financial Checkup (Dana Darurat, Pendapatan, Tabungan/Investasi, Biaya Hidup)."""
@@ -2380,19 +3507,26 @@ class BudgetControlService:
         as_of_date: date | None = None,
     ) -> dict[str, Any]:
         """Menghitung seluruh data Mode Kekayaan: Net Worth, Komposisi Aset, Arus Kas, Progress Bulanan, Target Finansial, dan 6 Rasio Checkup."""
-        ref_date = as_of_date or date.today()
+        ref_date = as_of_date or get_today_wib()
         ledger = self.get_ledger_summary()
         reimbs = self.list_reimbursements()
         assets = self.list_wealth_assets()
         liabilities = self.list_wealth_liabilities()
         snapshots = self.list_net_worth_snapshots()
         goals = self.list_financial_goals()
+        custom_categories = self.list_wealth_custom_categories()
+        asset_movements = self.list_wealth_asset_movements()
+        goal_contributions = self.list_goal_contributions()
+        locked_pockets = self.list_locked_pockets(active_only=True)
+        integ = self.get_wealth_integration_settings()
 
         nw = compute_net_worth_breakdown(
             wallet_cash_balance=ledger.total_net_worth,
             reimbursements=reimbs,
             assets=assets,
             liabilities=liabilities,
+            include_receivables=integ["include_receivables"],
+            include_payables=integ["include_payables"],
         )
         asset_composition = compute_asset_composition(
             cash_assets=nw["cash_assets"],
@@ -2463,11 +3597,40 @@ class BudgetControlService:
             income_source_note=checkup.income_source_note,
             saving_source_note=checkup.saving_source_note,
         )
+        linked_balances = {
+            "accounts": {
+                int(a.id): (a.name, a.current_balance)
+                for a in ledger.accounts
+                if a.id is not None
+            },
+            "pockets": {
+                int(p.id): (p.name, p.remaining_amount)
+                for p in locked_pockets
+                if p.id is not None
+            },
+            "assets": {
+                int(a.id): (a.name, a.current_value)
+                for a in assets
+                if a.id is not None
+            },
+        }
         evaluated_goals = evaluate_financial_goals(
             goals,
             avg_monthly_savings=checkup.monthly_saving_investment,
             reference_date=ref_date,
+            linked_balances=linked_balances,
         )
+
+        open_receivables = [
+            r
+            for r in reimbs
+            if r.deleted_at is None and r.status in ("open", "partial") and r.direction == "receivable"
+        ]
+        open_payables = [
+            r
+            for r in reimbs
+            if r.deleted_at is None and r.status in ("open", "partial") and r.direction == "payable"
+        ]
 
         return {
             "year": year,
@@ -2481,12 +3644,23 @@ class BudgetControlService:
             "ledger_summary": ledger,
             "assets": assets,
             "liabilities": liabilities,
-            "open_receivables": [
-                r for r in reimbs if r.status == "open" and r.direction == "receivable"
-            ],
-            "open_payables": [
-                r for r in reimbs if r.status == "open" and r.direction == "payable"
-            ],
+            "custom_categories": custom_categories,
+            "asset_movements": asset_movements,
+            "goal_contributions": goal_contributions,
+            "locked_pockets": locked_pockets,
+            "integration_settings": integ,
+            "open_receivables": open_receivables,
+            "open_payables": open_payables,
+            "receivables_summary": {
+                "count": len(open_receivables),
+                "total": nw["active_receivables"],
+                "included": integ["include_receivables"],
+            },
+            "payables_summary": {
+                "count": len(open_payables),
+                "total": nw["active_payables"],
+                "included": integ["include_payables"],
+            },
             "snapshots": growth_series,
             "assumptions": assumptions,
             "auto_values": {

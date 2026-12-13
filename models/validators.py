@@ -15,9 +15,11 @@ from config.settings import (
     ALLOWED_ACCOUNT_TYPES,
     ALLOWED_ASSET_GROUPS,
     ALLOWED_LIABILITY_GROUPS,
+    ALLOWED_LOCKED_POCKET_TYPES,
     ALLOWED_REIMBURSEMENT_DIRECTIONS,
     VALIDATION_LIMITS,
 )
+from utils.date_utils import get_today_wib
 from utils.formatting import (
     MoneyAmount,
     parse_nominal_decimal,
@@ -144,8 +146,9 @@ def validate_budget_period_input(
     rollover_release_percentage: Any = 100,
     max_daily_rollover_cap: Any = None,
     protected_savings_buffer: Any = 0,
-) -> dict[str, int | None]:
-    """Memvalidasi seluruh field konfigurasi periode budget bulanan (Phase 1 & Phase 2)."""
+    effective_start_date: Any = None,
+) -> dict[str, Any]:
+    """Memvalidasi seluruh field konfigurasi periode budget bulanan termasuk cutoff tanggal mulai efektif."""
     if isinstance(year, bool) or not isinstance(year, int):
         raise ValidationError("Tahun periode wajib berupa bilangan bulat.")
     if year < VALIDATION_LIMITS.min_year or year > VALIDATION_LIMITS.max_year:
@@ -182,7 +185,7 @@ def validate_budget_period_input(
             "Persentase pelepasan rollover (rollover_release_percentage) wajib bilangan bulat 0 hingga 100."
         )
 
-    clean_rollover_cap: int | None
+    clean_rollover_cap: MoneyAmount | None
     if max_daily_rollover_cap is None or max_daily_rollover_cap == 0:
         clean_rollover_cap = None
     else:
@@ -200,6 +203,14 @@ def validate_budget_period_input(
             "Protected savings buffer tidak boleh melebihi monthly budget."
         )
 
+    clean_eff_start: date | None = None
+    if effective_start_date is not None and str(effective_start_date).strip():
+        clean_eff_start = validate_date_value(effective_start_date, "Tanggal mulai efektif")
+        if clean_eff_start.year != year or clean_eff_start.month != month:
+            raise ValidationError(
+                "Tanggal mulai efektif (cutoff) harus berada di dalam bulan dan tahun periode ini."
+            )
+
     return {
         "year": year,
         "month": month,
@@ -212,6 +223,7 @@ def validate_budget_period_input(
         "rollover_release_percentage": rollover_release_percentage,
         "max_daily_rollover_cap": clean_rollover_cap,
         "protected_savings_buffer": clean_protected_buffer,
+        "effective_start_date": clean_eff_start,
     }
 
 
@@ -227,6 +239,8 @@ def validate_transaction_input(
     require_category: bool = True,
     account_id: Any = None,
     idempotency_hash: Any = None,
+    locked_pocket_id: Any = None,
+    split_bill_id: Any = None,
 ) -> dict[str, Any]:
     """Memvalidasi input pencatatan atau pembaruan transaksi pengeluaran."""
     clean_date = validate_date_value(transaction_date, "Tanggal transaksi")
@@ -260,6 +274,22 @@ def validate_transaction_input(
             raise ValidationError("Akun sumber dana tidak valid.")
         clean_account_id = account_id
 
+    clean_pocket_id: int | None
+    if locked_pocket_id is None:
+        clean_pocket_id = None
+    else:
+        if isinstance(locked_pocket_id, bool) or not isinstance(locked_pocket_id, int) or locked_pocket_id <= 0:
+            raise ValidationError("Pos Terkunci yang dipilih tidak valid.")
+        clean_pocket_id = locked_pocket_id
+
+    clean_split_id: int | None
+    if split_bill_id is None:
+        clean_split_id = None
+    else:
+        if isinstance(split_bill_id, bool) or not isinstance(split_bill_id, int) or split_bill_id <= 0:
+            raise ValidationError("ID Split Bill tidak valid.")
+        clean_split_id = split_bill_id
+
     clean_hash: str | None
     if idempotency_hash is None or (isinstance(idempotency_hash, str) and not idempotency_hash.strip()):
         clean_hash = None
@@ -274,6 +304,8 @@ def validate_transaction_input(
         raise ValidationError("Penanda pengeluaran reward harus berupa nilai benar/salah.")
     if not isinstance(is_complete, bool):
         raise ValidationError("Status kelengkapan transaksi harus berupa nilai benar/salah.")
+    if is_reward and clean_pocket_id is not None:
+        raise ValidationError("Pilih salah satu: dana Reward atau Ambil dari Pos Terkunci.")
 
     return {
         "transaction_date": clean_date,
@@ -285,6 +317,8 @@ def validate_transaction_input(
         "is_complete": is_complete,
         "account_id": clean_account_id,
         "idempotency_hash": clean_hash,
+        "locked_pocket_id": clean_pocket_id,
+        "split_bill_id": clean_split_id,
     }
 
 
@@ -448,16 +482,19 @@ def validate_reimbursement_input(
     reimbursable_amount: Any = None,
     split_count: Any = 1,
     account_id: Any = None,
+    due_date: Any = None,
+    debt_category: Any = "",
+    split_bill_id: Any = None,
 ) -> dict[str, Any]:
-    """Memvalidasi input catatan talangan, reimburse, atau split bill 2 arah."""
+    """Memvalidasi input catatan utang, piutang, talangan, dan split bill."""
     if not isinstance(direction, str) or direction.strip() not in ALLOWED_REIMBURSEMENT_DIRECTIONS:
-        raise ValidationError("Arah talangan harus 'receivable' (Saya Talangin) atau 'payable' (Ditalangin Teman).")
+        raise ValidationError("Arah catatan harus 'receivable' (Piutang) atau 'payable' (Utang).")
     clean_dir = direction.strip()
 
-    clean_date = validate_date_value(transaction_date, "Tanggal transaksi talangan")
+    clean_date = validate_date_value(transaction_date, "Tanggal transaksi")
     if clean_date.year < VALIDATION_LIMITS.min_year or clean_date.year > VALIDATION_LIMITS.max_year:
         raise ValidationError(
-            f"Tahun tanggal talangan harus antara {VALIDATION_LIMITS.min_year} dan {VALIDATION_LIMITS.max_year}."
+            f"Tahun tanggal harus antara {VALIDATION_LIMITS.min_year} dan {VALIDATION_LIMITS.max_year}."
         )
 
     if not isinstance(counterparty, str) or not counterparty.strip():
@@ -477,25 +514,24 @@ def validate_reimbursement_input(
     if clean_dir == "receivable":
         if to_money_decimal(clean_personal) >= to_money_decimal(clean_total):
             raise ValidationError(
-                "Untuk 'Saya Talangin', porsi pribadi harus lebih kecil dari total tagihan agar ada nominal piutang."
+                "Untuk Piutang, porsi pribadi harus lebih kecil dari total tagihan."
             )
         derived_reimb = to_money_number(to_money_decimal(clean_total) - to_money_decimal(clean_personal))
         if reimbursable_amount is not None:
-            clean_reimb = validate_rupiah_amount(reimbursable_amount, "Nominal piutang talangan", allow_zero=False)
+            clean_reimb = validate_rupiah_amount(reimbursable_amount, "Nominal piutang", allow_zero=False)
             if to_money_decimal(clean_reimb) != to_money_decimal(derived_reimb):
                 clean_reimb = derived_reimb
         else:
             clean_reimb = derived_reimb
     else:
-        # Ditalangin Teman (Utang): nominal yang kita utang ke teman.
         if reimbursable_amount is not None:
-            clean_reimb = validate_rupiah_amount(reimbursable_amount, "Nominal utang ke teman", allow_zero=False)
+            clean_reimb = validate_rupiah_amount(reimbursable_amount, "Nominal utang", allow_zero=False)
         else:
             clean_reimb = clean_personal if to_money_decimal(clean_personal) > Decimal("0.00") else clean_total
         if to_money_decimal(clean_reimb) > to_money_decimal(clean_total):
-            raise ValidationError("Nominal utang ke teman tidak boleh melebihi total tagihan.")
+            raise ValidationError("Nominal utang tidak boleh melebihi total tagihan.")
         if to_money_decimal(clean_personal) > to_money_decimal(clean_reimb):
-            raise ValidationError("Porsi pribadi yang memotong budget tidak boleh melebihi nominal utang ke teman.")
+            raise ValidationError("Porsi pribadi tidak boleh melebihi nominal utang.")
 
     clean_cat_id: int | None
     if category_id is None:
@@ -513,6 +549,14 @@ def validate_reimbursement_input(
             raise ValidationError("Akun sumber dana tidak valid.")
         clean_acc_id = account_id
 
+    clean_due = (
+        validate_date_value(due_date, "Tanggal jatuh tempo")
+        if due_date is not None and str(due_date).strip()
+        else None
+    )
+    clean_debt_cat = str(debt_category or "").strip()[:60]
+    clean_split_id = int(split_bill_id) if isinstance(split_bill_id, int) and split_bill_id > 0 else None
+
     return {
         "direction": clean_dir,
         "transaction_date": clean_date,
@@ -524,6 +568,104 @@ def validate_reimbursement_input(
         "reimbursable_amount": clean_reimb,
         "split_count": split_count,
         "account_id": clean_acc_id if clean_dir == "receivable" else None,
+        "due_date": clean_due,
+        "debt_category": clean_debt_cat,
+        "split_bill_id": clean_split_id,
+    }
+
+
+def validate_reimbursement_payment_input(
+    *,
+    account_id: Any,
+    payment_date: Any = None,
+    amount: Any,
+    notes: Any = "",
+) -> dict[str, Any]:
+    """Memvalidasi input cicilan atau pelunasan utang dan piutang."""
+    if isinstance(account_id, bool) or not isinstance(account_id, int) or account_id <= 0:
+        raise ValidationError("Pilih dompet/rekening yang valid untuk mencatat pembayaran.")
+    clean_date = (
+        validate_date_value(payment_date, "Tanggal pembayaran")
+        if payment_date is not None and str(payment_date).strip()
+        else get_today_wib()
+    )
+    clean_amount = validate_rupiah_amount(amount, "Nominal pembayaran", allow_zero=False)
+    clean_notes = validate_description(notes)
+    return {
+        "account_id": account_id,
+        "payment_date": clean_date,
+        "amount": clean_amount,
+        "notes": clean_notes,
+    }
+
+
+def validate_locked_pocket_input(
+    *,
+    name: Any,
+    pocket_type: Any = "savings_buffer",
+    allocated_amount: Any = 0,
+    account_id: Any = None,
+    notes: Any = "",
+    is_active: Any = True,
+) -> dict[str, Any]:
+    """Memvalidasi input Pos Terkunci (non-operasional)."""
+    if not isinstance(name, str) or not name.strip():
+        raise ValidationError("Nama Pos Terkunci wajib diisi.")
+    clean_name = name.strip()
+    if len(clean_name) > 60:
+        raise ValidationError("Nama Pos Terkunci maksimal 60 karakter.")
+    clean_type = str(pocket_type or "savings_buffer").strip()
+    if clean_type not in ALLOWED_LOCKED_POCKET_TYPES:
+        raise ValidationError(
+            "Tipe Pos Terkunci harus 'savings_buffer' (Tabungan / Buffer), 'routine_obligation' (Kewajiban Rutin), atau 'other'."
+        )
+    clean_amt = validate_rupiah_amount(allocated_amount, "Nominal Pos Terkunci", allow_zero=True)
+    clean_acc: int | None = None
+    if account_id is not None and str(account_id).strip():
+        if isinstance(account_id, bool) or not isinstance(account_id, int) or account_id <= 0:
+            raise ValidationError("Rekening acuan Pos Terkunci tidak valid.")
+        clean_acc = account_id
+    clean_notes = validate_description(notes)
+    return {
+        "name": clean_name,
+        "pocket_type": clean_type,
+        "allocated_amount": clean_amt,
+        "account_id": clean_acc,
+        "notes": clean_notes,
+        "is_active": bool(is_active),
+    }
+
+
+def validate_wealth_custom_category_input(
+    *,
+    entity_type: Any,
+    name: Any,
+    parent_group: Any,
+) -> dict[str, str]:
+    """Memvalidasi kategori custom Mode Kekayaan beserta pemetaan grup induk wajib."""
+    clean_type = str(entity_type or "").strip().lower()
+    if clean_type not in ("asset", "liability", "goal"):
+        raise ValidationError("Tipe kategori custom harus 'asset', 'liability', atau 'goal'.")
+    if not isinstance(name, str) or not name.strip():
+        raise ValidationError("Nama kategori custom wajib diisi.")
+    clean_name = name.strip()
+    if len(clean_name) > 60:
+        raise ValidationError("Nama kategori custom maksimal 60 karakter.")
+    clean_parent = str(parent_group or "").strip().lower()
+    if clean_type == "asset" and clean_parent not in ALLOWED_ASSET_GROUPS:
+        raise ValidationError(
+            "Grup induk Aset wajib dipilih: 'liquid' (Kas Likuid), 'investment' (Investasi Produktif), atau 'fixed' (Aset Tetap)."
+        )
+    if clean_type == "liability" and clean_parent not in ALLOWED_LIABILITY_GROUPS:
+        raise ValidationError(
+            "Grup induk Utang wajib dipilih: 'short_term' (Utang Jangka Pendek) atau 'long_term' (Utang Jangka Panjang)."
+        )
+    if clean_type == "goal":
+        clean_parent = "goal"
+    return {
+        "entity_type": clean_type,
+        "name": clean_name,
+        "parent_group": clean_parent,
     }
 
 
@@ -537,9 +679,11 @@ def validate_wealth_asset_input(
     updated_date: Any = None,
     notes: Any = "",
 ) -> dict[str, Any]:
-    """Memvalidasi input aset investasi atau aset tetap."""
+    """Memvalidasi input aset kas likuid, investasi, atau aset tetap."""
     if not isinstance(asset_group, str) or asset_group.strip() not in ALLOWED_ASSET_GROUPS:
-        raise ValidationError("Grup aset harus 'investment' (Aset Investasi) atau 'fixed' (Aset Tetap).")
+        raise ValidationError(
+            "Grup aset harus 'liquid' (Kas Likuid), 'investment' (Aset Investasi), atau 'fixed' (Aset Tetap)."
+        )
     if not isinstance(category, str) or not category.strip():
         raise ValidationError("Kategori aset wajib diisi.")
     if not isinstance(name, str) or not name.strip():
@@ -556,7 +700,7 @@ def validate_wealth_asset_input(
     clean_date = (
         validate_date_value(updated_date, "Tanggal pembaruan aset")
         if updated_date is not None and str(updated_date).strip()
-        else date.today()
+        else get_today_wib()
     )
     clean_notes = validate_description(notes)
 
@@ -634,7 +778,6 @@ def validate_net_worth_snapshot_input(
         raise ValidationError("Bulan snapshot wajib antara 1 sampai 12.")
 
     clean_date = validate_date_value(snapshot_date, "Tanggal snapshot")
-    # Aset kas boleh negatif apabila akun utama mengalami overdraft, sedangkan lainnya >= 0.
     clean_cash = validate_rupiah_amount(cash_assets, "Aset kas", allow_zero=True, allow_negative=True)
     clean_inv = validate_rupiah_amount(investment_assets, "Aset investasi", allow_zero=True)
     clean_fix = validate_rupiah_amount(fixed_assets, "Aset tetap", allow_zero=True)
@@ -671,6 +814,9 @@ def validate_financial_goal_input(
     monthly_contribution: Any = 0,
     target_date: Any = None,
     notes: Any = "",
+    linked_account_id: Any = None,
+    linked_pocket_id: Any = None,
+    linked_asset_id: Any = None,
 ) -> dict[str, Any]:
     """Memvalidasi input Target Finansial (Financial Goals)."""
     if not isinstance(name, str) or not name.strip():
@@ -693,6 +839,10 @@ def validate_financial_goal_input(
     )
     clean_notes = validate_description(notes)
 
+    clean_acc = int(linked_account_id) if isinstance(linked_account_id, int) and linked_account_id > 0 else None
+    clean_pocket = int(linked_pocket_id) if isinstance(linked_pocket_id, int) and linked_pocket_id > 0 else None
+    clean_asset = int(linked_asset_id) if isinstance(linked_asset_id, int) and linked_asset_id > 0 else None
+
     return {
         "name": clean_name,
         "category": clean_cat,
@@ -701,5 +851,8 @@ def validate_financial_goal_input(
         "monthly_contribution": clean_monthly,
         "target_date": clean_due,
         "notes": clean_notes,
+        "linked_account_id": clean_acc,
+        "linked_pocket_id": clean_pocket,
+        "linked_asset_id": clean_asset,
     }
 

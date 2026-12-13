@@ -26,6 +26,7 @@ STATUS_NO_SPEND = ("Rp0", "nospend")
 STATUS_TIGHT = ("Mepet", "tight")
 STATUS_OVER = ("Lewat", "over")
 STATUS_FUTURE = ("Nanti", "future")
+STATUS_CUTOFF = ("Di-cutoff", "cutoff")
 
 STATUS_TOOLTIPS: dict[str, str] = {
     "hemat": "Belanja masih aman di bawah jatah hari ini.",
@@ -33,6 +34,7 @@ STATUS_TOOLTIPS: dict[str, str] = {
     "tight": "Belanja hampir kena batas harian (>= 85%) atau masih menutup minus.",
     "over": "Belanja hari ini lewat dari jatah harian.",
     "future": "Tanggal belum mulai.",
+    "cutoff": "Sebelum tanggal mulai efektif periode (dikecualikan dari rollover dan burn rate).",
 }
 
 
@@ -52,6 +54,8 @@ class CalendarMonthStats:
 
 def classify_calendar_day_status(day: DailyBudgetSummary) -> tuple[str, str]:
     """Mengklasifikasikan satu hari menjadi (label singkat, kode CSS)."""
+    if getattr(day, "is_before_cutoff", False):
+        return STATUS_CUTOFF
     if not day.is_elapsed:
         return STATUS_FUTURE
 
@@ -75,14 +79,14 @@ def classify_calendar_day_status(day: DailyBudgetSummary) -> tuple[str, str]:
 
 def compute_calendar_month_stats(daily_summaries: Sequence[DailyBudgetSummary]) -> CalendarMonthStats:
     """Menghitung jumlah hari Hemat, Mepet, Lewat Batas, Tanpa Belanja, Belum Jalan, dan Reward."""
-    counts = {"hemat": 0, "tight": 0, "over": 0, "nospend": 0, "future": 0}
+    counts = {"hemat": 0, "tight": 0, "over": 0, "nospend": 0, "future": 0, "cutoff": 0}
     reward_days = 0
     adherent_days = 0
     elapsed_days = 0
     for day in daily_summaries:
         _, code = classify_calendar_day_status(day)
-        counts[code] += 1
-        if day.is_elapsed:
+        counts[code] = counts.get(code, 0) + 1
+        if day.is_elapsed and code != "cutoff":
             elapsed_days += 1
             if code != "over":
                 adherent_days += 1

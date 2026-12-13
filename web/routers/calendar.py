@@ -89,7 +89,14 @@ def get_calendar(
                 tooltip = f"{iso} | Terpakai {format_rupiah(actual_val)} | Target budget belum diatur"
             else:
                 status_label, status_code = classify_calendar_day_status(cell)
-                if cell.is_elapsed:
+                if status_code == "cutoff":
+                    primary_text = format_rupiah_short(actual_val) if actual_val > 0 else "-"
+                    mobile_text = format_rupiah_mobile_cell(actual_val) if actual_val > 0 else "-"
+                    sub_text = "Di-cutoff"
+                    roll_text = "Sebelum mulai"
+                    roll_sign = "zero"
+                    tooltip = f"{iso} | Sebelum Mulai / Di-cutoff"
+                elif cell.is_elapsed:
                     primary_text = format_rupiah_short(actual_val)
                     mobile_text = format_rupiah_mobile_cell(actual_val)
                     sub_text = f"Batas {format_rupiah_compact_sub(eff_val)}"
@@ -108,12 +115,14 @@ def get_calendar(
                     roll_sign = "zero"
                     tooltip = f"{iso} | Belum berjalan | Budget dasar {format_rupiah(base_val)}"
 
+            locked_val = to_money_number(getattr(cell, "locked_pocket_spending_today", 0))
             row.append(
                 {
                     "date": iso,
                     "day": cell.target_date.day,
                     "is_today": is_today,
                     "is_elapsed": bool(cell.is_elapsed),
+                    "is_before_cutoff": bool(getattr(cell, "is_before_cutoff", False)),
                     "status_label": status_label,
                     "status_code": status_code,
                     "status_tooltip": STATUS_TOOLTIPS.get(status_code, ""),
@@ -128,6 +137,7 @@ def get_calendar(
                     "daily_base_budget": base_val if period_exists else 0,
                     "closing_rollover": roll_val if period_exists else 0,
                     "reward_spending_today": rew_val,
+                    "locked_pocket_spending_today": locked_val,
                     "has_reward": bool(rew_val > 0),
                     "tx_count": tx_counts.get(iso, 0),
                     "income_count": inc_counts.get(iso, 0),
@@ -137,6 +147,7 @@ def get_calendar(
 
     focus_date = snapshot.focus_day.target_date if snapshot.focus_day is not None else None
     default_date = resolve_default_calendar_date(y, m, ref_date, focus_date)
+    eff_start = getattr(snapshot.budget_period, "effective_start_date", None)
 
     return sanitize_payload(
         {
@@ -145,6 +156,7 @@ def get_calendar(
             "month_label": format_month_year(y, m),
             "reference_date": ref_date.isoformat(),
             "default_selected_date": default_date.isoformat(),
+            "effective_start_date": eff_start.isoformat() if eff_start else None,
             "period_exists": period_exists,
             "period_closed": bool(snapshot.budget_period.period_closed),
             "weekdays": list(WEEKDAY_SHORT_LABELS),
@@ -154,6 +166,7 @@ def get_calendar(
                 "over_days": int(stats.over_days) if period_exists else 0,
                 "no_spend_days": int(stats.no_spend_days) if period_exists else 0,
                 "upcoming_days": int(stats.upcoming_days),
+                "cutoff_days": int(getattr(stats, "cutoff_days", 0)) if period_exists else 0,
                 "reward_days": int(stats.reward_days),
                 "adherent_days": int(stats.adherent_days) if period_exists else 0,
                 "elapsed_days": int(stats.elapsed_days),
@@ -203,6 +216,7 @@ def get_calendar_day(
     eff_v = to_money_number(day.effective_available_today) if period_exists else 0
     act_v = to_money_number(day.actual_today)
     rew_v = to_money_number(day.reward_spending_today)
+    locked_v = to_money_number(getattr(day, "locked_pocket_spending_today", 0))
     close_roll_v = to_money_number(day.closing_rollover) if period_exists else 0
 
     return sanitize_payload(
@@ -214,6 +228,7 @@ def get_calendar_day(
             "period_closed": bool(snapshot.budget_period.period_closed),
             "day_summary": {
                 "is_elapsed": bool(day.is_elapsed),
+                "is_before_cutoff": bool(getattr(day, "is_before_cutoff", False)),
                 "status_label": status_label,
                 "status_code": status_code,
                 "daily_base_budget": base_v,
@@ -228,6 +243,8 @@ def get_calendar_day(
                 "actual_formatted": format_rupiah(act_v),
                 "reward_spending_today": rew_v,
                 "reward_formatted": format_rupiah(rew_v),
+                "locked_pocket_spending_today": locked_v,
+                "locked_pocket_formatted": format_rupiah(locked_v),
                 "closing_rollover": close_roll_v,
                 "closing_rollover_formatted": (
                     format_signed_rupiah(close_roll_v) if period_exists else format_rupiah(0)

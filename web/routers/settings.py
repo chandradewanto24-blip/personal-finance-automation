@@ -28,10 +28,13 @@ from web.deps import (
     sanitize_payload,
     serialize_category,
     serialize_period,
+    parse_iso_date,
     trigger_sheets_sync_after_write,
 )
+from services.budget_service import _KEEP_EXISTING
 from web.excel_export import build_excel_workbook_bytes
 from web.schemas import (
+    AiConfigSaveRequest,
     BudgetPeriodSaveRequest,
     CategoryCreateRequest,
     CategoryUpdateRequest,
@@ -128,7 +131,11 @@ def get_settings(
             "categories": categories_payload,
             "storage": get_storage_info(service),
             "sync_status": get_sync_status_payload(base_url=base_url),
-            "receipt_scanner": get_receipt_scanner_info(),
+            "receipt_scanner": get_receipt_scanner_info(service),
+            "ai_config": {
+                "model_override": service.get_ai_model_override(),
+                "active_model": service.get_active_ai_model(),
+            },
             "pin_enabled": bool(get_app_pin()),
             "raw_settings": [
                 {
@@ -138,6 +145,22 @@ def get_settings(
                 }
                 for s in raw_settings
             ],
+        }
+    )
+
+
+@router.put("/ai-config")
+def save_ai_config(
+    body: AiConfigSaveRequest,
+    service: BudgetControlService = Depends(get_service),
+) -> dict:
+    saved_config = service.set_ai_model_override(body.model_override)
+    trigger_sheets_sync_after_write(service, reason="ai_config")
+    return sanitize_payload(
+        {
+            "ai_config": saved_config,
+            "receipt_scanner": get_receipt_scanner_info(service),
+            "message": "Pengaturan model AI berhasil disimpan.",
         }
     )
 
@@ -158,6 +181,14 @@ def save_budget_period(
         else None
     )
     prot_buf = parse_rupiah_input(body.protected_savings_buffer, "Dana tabungan dikunci", allow_zero=True)
+    effective_start_arg = _KEEP_EXISTING
+    if body.update_effective_start_date or body.effective_start_date is not None:
+        raw_effective = (body.effective_start_date or "").strip()
+        effective_start_arg = (
+            parse_iso_date(raw_effective, field_name="Tanggal mulai efektif")
+            if raw_effective
+            else None
+        )
 
     saved = service.save_budget_period(
         year=year,
@@ -171,6 +202,7 @@ def save_budget_period(
         rollover_release_percentage=int(body.rollover_release_percentage),
         max_daily_rollover_cap=cap_val,
         protected_savings_buffer=prot_buf,
+        effective_start_date=effective_start_arg,
     )
     trigger_sheets_sync_after_write(service, reason="save_budget_period")
     return sanitize_payload(

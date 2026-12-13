@@ -23,6 +23,7 @@ from models.domain import MoneyAmount
 from models.validators import ValidationError
 from services.budget_service import BudgetControlService
 from services.smart_parser import auto_categorize_description, detect_income_source
+from utils.date_utils import get_today_wib
 from utils.formatting import parse_nominal_decimal, sum_money, to_money_decimal, to_money_number
 
 DATE_COL_ALIASES = ("date", "tanggal", "tgl", "transaction_date", "trx_date", "waktu")
@@ -551,7 +552,7 @@ def commit_csv_import(
 
 def generate_sample_statement_csv(reference_date: date | None = None) -> str:
     """Menghasilkan contoh file CSV mutasi sintetis (dummy) untuk uji coba batch auto-import."""
-    ref = reference_date or date.today()
+    ref = reference_date or get_today_wib()
     y, m = ref.year, ref.month
     d1 = min(2, ref.day)
     d2 = min(5, ref.day)

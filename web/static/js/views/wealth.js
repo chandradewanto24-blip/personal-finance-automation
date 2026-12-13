@@ -1,4 +1,4 @@
-/* Mode Kekayaan & Financial Checkup (1. Kekayaan Bersih | 2. Arus Kas | 3. Progress Bulanan | 4. 6 Rasio Checkup) */
+/* Mode Kekayaan & Financial Checkup (Kategori Custom, Top-Up/Tarik/Revaluasi Aset, Setor Target, Integrasi Utang/Piutang) */
 
 import { api } from "../api.js";
 import {
@@ -7,9 +7,19 @@ import {
   renderCheckupScoreGauge,
   renderNetWorthTrendChart,
 } from "../charts.js";
-import { closeDrawer, confirmDialog, escapeHtml, formatNominalInputValue, openDrawer, showToast } from "../utils.js";
+import {
+  closeDrawer,
+  confirmDialog,
+  escapeHtml,
+  formatNominalInputValue,
+  formatRupiah,
+  getLocalTodayIso,
+  openDrawer,
+  parseNominal,
+  showToast,
+} from "../utils.js";
 
-const GOAL_CATEGORIES = ["Dana Darurat", "Net Worth", "DP Rumah", "Liburan", "Kendaraan", "Pendidikan", "Target Lainnya"];
+const DEFAULT_GOAL_CATEGORIES = ["Dana Darurat", "Net Worth", "DP Rumah", "Liburan", "Kendaraan", "Pendidikan", "Target Lainnya"];
 
 const MONTHS_ID = [
   "Januari", "Februari", "Maret", "April", "Mei", "Juni",
@@ -20,6 +30,28 @@ function ratioBadgeClass(status) {
   if (status === "healthy") return "badge badge-green";
   if (status === "warning") return "badge badge-yellow";
   return "badge badge-red";
+}
+
+function mergeWealthCategories(defaultsList, customCategories, entityType, parentGroup = null) {
+  const seen = new Set();
+  const out = [];
+  for (const name of defaultsList || []) {
+    const clean = String(name || "").trim();
+    if (clean && !seen.has(clean.toLowerCase())) {
+      seen.add(clean.toLowerCase());
+      out.push(clean);
+    }
+  }
+  for (const c of customCategories || []) {
+    if (c.entity_type !== entityType) continue;
+    if (parentGroup && c.parent_group !== parentGroup) continue;
+    const clean = String(c.name || "").trim();
+    if (clean && !seen.has(clean.toLowerCase())) {
+      seen.add(clean.toLowerCase());
+      out.push(clean);
+    }
+  }
+  return out;
 }
 
 export async function renderWealthView(container, app) {
@@ -37,7 +69,7 @@ export async function renderWealthView(container, app) {
       <div>
         <h1>Kekayaan & Financial Checkup</h1>
         <p class="page-header-sub">
-          Evaluasi kekayaan bersih, tren pertumbuhan bulanan, dan 6 rasio kesehatan keuangan (${escapeHtml(data.month_label)}).
+          Evaluasi kekayaan bersih, aset, piutang/utang aktif, progress bulanan, dan 6 rasio keuangan (${escapeHtml(data.month_label)}).
         </p>
       </div>
       <div class="tabs-bar wealth-subtabs" role="tablist" aria-label="Submenu Mode Kekayaan">
@@ -69,17 +101,27 @@ export async function renderWealthView(container, app) {
   }
 }
 
-function renderGoalsList(goals) {
+function renderGoalsList(goals, contributions, data) {
   if (!goals.length) {
     return `<div class="empty-state" style="padding:20px 12px;">
       <h3>Belum ada target finansial</h3>
       <p style="margin-bottom:0;">Mulai dari Dana Darurat 6x, DP rumah, liburan, atau target Net Worth. Tekan <b>+ Tambah Target</b>.</p>
     </div>`;
   }
+  const accMap = new Map((data.cash_accounts || []).map((a) => [a.id, a.name]));
+  const pocketMap = new Map((data.locked_pockets || []).map((p) => [p.id, p.name]));
+  const assetMap = new Map((data.assets || []).map((a) => [a.id, a.name]));
+
   return `<div class="goal-grid">
     ${goals
       .map((g) => {
         const tone = g.is_completed ? "badge-green" : g.eta_tone === "green" ? "badge-green" : g.eta_tone === "yellow" ? "badge-yellow" : "badge-neutral";
+        const linkedLabels = [];
+        if (g.linked_account_id && accMap.has(g.linked_account_id)) linkedLabels.push(`Dompet: ${accMap.get(g.linked_account_id)}`);
+        if (g.linked_pocket_id && pocketMap.has(g.linked_pocket_id)) linkedLabels.push(`Pos: ${pocketMap.get(g.linked_pocket_id)}`);
+        if (g.linked_asset_id && assetMap.has(g.linked_asset_id)) linkedLabels.push(`Aset: ${assetMap.get(g.linked_asset_id)}`);
+        const recentContribs = (contributions || []).filter((c) => c.goal_id === g.id).slice(0, 2);
+
         return `
         <article class="goal-card ${g.is_completed ? "is-done" : ""}" data-goal-row="${g.id}">
           <div class="goal-head">
@@ -90,7 +132,7 @@ function renderGoalsList(goals) {
             <strong class="num">${escapeHtml(g.current_amount_formatted)}</strong>
             <span class="text-muted">dari ${escapeHtml(g.target_amount_formatted)}</span>
           </div>
-          <div class="progress-track" role="progressbar" aria-valuenow="${g.progress_pct}" aria-valuemin="0" aria-valuemax="100">
+          <div class="progress-track" role="progressbar" aria-valuenow="${Math.round(g.progress_pct)}" aria-valuemin="0" aria-valuemax="100">
             <div class="progress-fill" style="width:${Math.max(2, Math.min(100, g.progress_pct))}%"></div>
           </div>
           <div class="goal-meta">
@@ -98,11 +140,20 @@ function renderGoalsList(goals) {
             <span class="text-muted">Sisa ${escapeHtml(g.remaining_amount_formatted)}</span>
           </div>
           <div class="goal-eta">
-            <span class="badge ${tone}">Estimasi tercapai: ${escapeHtml(g.estimated_completion_label)}</span>
-            <span class="text-muted goal-eta-sub">${escapeHtml(g.duration_label)}${g.rate_source !== "none" ? ` | ${escapeHtml(g.rate_source_label)}` : ""}</span>
+            <span class="badge ${tone}">Estimasi: ${escapeHtml(g.estimated_completion_label || "-")}</span>
+            <span class="text-muted goal-eta-sub">${escapeHtml(g.duration_label || "")}${g.rate_source && g.rate_source !== "none" ? ` | ${escapeHtml(g.rate_source_label)}` : ""}</span>
           </div>
+          ${linkedLabels.length ? `<div class="text-muted" style="font-size:0.74rem;">Tautan: ${linkedLabels.map(escapeHtml).join(" | ")}</div>` : ""}
+          ${
+            recentContribs.length
+              ? `<div class="debt-payment-history" style="margin-top:4px;">
+                  ${recentContribs.map((c) => `<div>${escapeHtml(c.date_label)} | +<strong class="num">${escapeHtml(c.amount_formatted)}</strong>${c.account_name ? ` (${escapeHtml(c.account_name)})` : ""}</div>`).join("")}
+                </div>`
+              : ""
+          }
           ${g.notes ? `<div class="text-muted goal-eta-sub">${escapeHtml(g.notes)}</div>` : ""}
-          <div class="row-actions" style="margin-top:8px;">
+          <div class="wealth-item-actions">
+            <button type="button" class="btn btn-primary btn-xs" data-contribute-goal="${g.id}">+ Tambah Dana</button>
             <button type="button" class="btn btn-subtle btn-xs" data-edit-goal="${g.id}">Edit</button>
             <button type="button" class="btn btn-danger-soft btn-xs" data-del-goal="${g.id}">Hapus</button>
           </div>
@@ -179,17 +230,32 @@ function renderCashFlowTab(body, data, app) {
 function renderNetWorthTab(body, data, app) {
   const { state } = app;
   const nw = data.net_worth;
-  const investCats = state.meta?.asset_categories?.investment || ["Emas", "Saham", "Reksa Dana", "Obligasi / SBN", "Crypto", "Deposito", "Lainnya"];
-  const fixedCats = state.meta?.asset_categories?.fixed || ["Kendaraan", "Gadget / Laptop", "Properti", "Barang Berharga", "Lainnya"];
-  const liabCats = state.meta?.liability_categories || ["Kartu Kredit", "PayLater", "Cicilan Gadget / Motor", "KPR", "Pinjaman Pribadi", "Lainnya"];
+  const customCats = data.custom_categories || state.meta?.wealth_custom_categories || [];
+  const defaultLiquidCats = state.meta?.asset_categories?.liquid || ["Kas Likuid", "Deposito Berjangka", "Reksadana Pasar Uang", "Lainnya"];
+  const defaultInvestCats = state.meta?.asset_categories?.investment || ["Emas", "Saham", "Reksa Dana", "Obligasi / SBN", "Crypto", "Deposito", "Lainnya"];
+  const defaultFixedCats = state.meta?.asset_categories?.fixed || ["Kendaraan", "Gadget / Laptop", "Properti", "Barang Berharga", "Lainnya"];
+  const defaultLiabCats = state.meta?.liability_categories || ["Kartu Kredit", "PayLater", "Cicilan Gadget / Motor", "KPR", "Pinjaman Pribadi", "Lainnya"];
+
+  const liquidCats = mergeWealthCategories(defaultLiquidCats, customCats, "asset", "liquid");
+  const investCats = mergeWealthCategories(defaultInvestCats, customCats, "asset", "investment");
+  const fixedCats = mergeWealthCategories(defaultFixedCats, customCats, "asset", "fixed");
+  const shortLiabCats = mergeWealthCategories(defaultLiabCats, customCats, "liability", "short_term");
+  const longLiabCats = mergeWealthCategories(defaultLiabCats, customCats, "liability", "long_term");
+  const goalCats = mergeWealthCategories(state.meta?.goal_categories || DEFAULT_GOAL_CATEGORIES, customCats, "goal");
+
+  const integration = data.integration_settings || { include_receivables: true, include_payables: true };
+  const recSum = data.receivables_summary || { count: 0, total_formatted: "Rp0" };
+  const paySum = data.payables_summary || { count: 0, total_formatted: "Rp0" };
+  const movements = data.asset_movements || [];
 
   const renderAssetList = (items, emptyText) =>
     items.length
       ? `<div class="list-stack">
           ${items
-            .map(
-              (a) => `
-            <div class="list-row" style="padding:11px 13px;" data-asset-row="${a.id}">
+            .map((a) => {
+              const assetMoves = movements.filter((m) => m.asset_id === a.id).slice(0, 2);
+              return `
+            <div class="list-row" style="padding:11px 13px;align-items:flex-start;" data-asset-row="${a.id}">
               <div class="list-row-main">
                 <div class="list-row-title">
                   <span>${escapeHtml(a.name)}</span>
@@ -200,17 +266,27 @@ function renderNetWorthTab(body, data, app) {
                   ${a.acquisition_value > 0 ? ` | Modal ${escapeHtml(a.acquisition_value_formatted)} (<span class="${a.unrealized_gain >= 0 ? "text-pos" : "text-neg"}">${escapeHtml(a.unrealized_gain_formatted)}</span>)` : ""}
                   ${a.notes ? ` | ${escapeHtml(a.notes)}` : ""}
                 </div>
-              </div>
-              <div class="list-row-right">
-                <span class="tx-amount">${escapeHtml(a.current_value_formatted)}</span>
-                <div class="row-actions">
-                  <button type="button" class="btn btn-subtle btn-xs" data-edit-asset="${a.id}">Edit</button>
+                ${
+                  assetMoves.length
+                    ? `<div class="debt-payment-history">
+                        ${assetMoves.map((mv) => `<div>${escapeHtml(mv.date_label)} | ${escapeHtml(mv.movement_type_label)}: <strong class="num">${escapeHtml(mv.delta_value_formatted)}</strong>${mv.account_name ? ` (${escapeHtml(mv.account_name)})` : ""}</div>`).join("")}
+                      </div>`
+                    : ""
+                }
+                <div class="wealth-item-actions">
+                  <button type="button" class="btn btn-primary btn-xs" data-topup-asset="${a.id}">+ Top Up</button>
+                  <button type="button" class="btn btn-subtle btn-xs" data-withdraw-asset="${a.id}">- Tarik</button>
+                  <button type="button" class="btn btn-subtle btn-xs" data-revalue-asset="${a.id}">Update Nilai Pasar</button>
+                  <button type="button" class="btn btn-ghost btn-xs" data-edit-asset="${a.id}">Edit</button>
                   <button type="button" class="btn btn-danger-soft btn-xs" data-del-asset="${a.id}">Hapus</button>
                 </div>
               </div>
+              <div class="list-row-right">
+                <span class="tx-amount">${escapeHtml(a.current_value_formatted)}</span>
+              </div>
             </div>
-          `
-            )
+          `;
+            })
             .join("")}
         </div>`
       : `<p class="text-muted" style="font-size:0.84rem;">${escapeHtml(emptyText)}</p>`;
@@ -259,13 +335,14 @@ function renderNetWorthTab(body, data, app) {
             <span class="hero-pill ${nw.total_liabilities > 0 ? "hero-pill-warn" : "hero-pill-ok"}">Total Utang: ${escapeHtml(nw.total_liabilities_formatted)}</span>
             ${
               data.latest_growth?.mom_growth_pct !== null && data.latest_growth?.mom_growth_pct !== undefined
-                ? `<span class="hero-pill ${data.latest_growth.mom_growth_pct >= 0 ? "hero-pill-ok" : "hero-pill-danger"}">Tren Terakhir: ${escapeHtml(data.latest_growth.mom_growth_formatted)}</span>`
+                ? `<span class="hero-pill ${data.latest_growth.mom_growth_pct >= 0 ? "hero-pill-ok" : "hero-pill-danger"}">Tren: ${escapeHtml(data.latest_growth.mom_growth_formatted)}</span>`
                 : ""
             }
           </div>
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          <button type="button" class="btn btn-primary btn-sm" id="btn-hero-capture-snap">Simpan Snapshot ${escapeHtml(data.month_label)}</button>
+          <button type="button" class="btn hero-btn-ghost btn-sm" id="btn-wealth-manage-cats">Kelola Kategori Custom (${customCats.length})</button>
+          <button type="button" class="btn hero-btn-primary btn-sm" id="btn-hero-capture-snap">Simpan Snapshot ${escapeHtml(data.month_label)}</button>
         </div>
       </div>
 
@@ -276,14 +353,14 @@ function renderNetWorthTab(body, data, app) {
           <div class="comp-seg-fixed" style="width:${nw.fixed_share_pct}%;"></div>
         </div>
         <div class="hero-meta-row" style="margin-top:8px;font-size:0.76rem;color:rgba(255,255,255,0.85);">
-          <span><b style="color:#38BDF8;">●</b> Aset Kas ${nw.cash_share_pct}% (${escapeHtml(nw.cash_assets_formatted)})</span>
-          <span><b style="color:#10B981;">●</b> Investasi ${nw.investment_share_pct}% (${escapeHtml(nw.investment_assets_formatted)})</span>
-          <span><b style="color:#F59E0B;">●</b> Aset Tetap ${nw.fixed_share_pct}% (${escapeHtml(nw.fixed_assets_formatted)})</span>
+          <span>Aset Kas ${nw.cash_share_pct}% (${escapeHtml(nw.cash_assets_formatted)})</span>
+          <span>Investasi ${nw.investment_share_pct}% (${escapeHtml(nw.investment_assets_formatted)})</span>
+          <span>Aset Tetap ${nw.fixed_share_pct}% (${escapeHtml(nw.fixed_assets_formatted)})</span>
         </div>
       </div>
     </section>
 
-    <!-- Komposisi Aset, Aset vs Utang, Insight -->
+    <!-- Komposisi Aset & Aset vs Utang -->
     <section class="section-block card" id="wealth-composition-card">
       <div class="card-title-row">
         <div>
@@ -299,40 +376,57 @@ function renderNetWorthTab(body, data, app) {
       <div class="card-title-row">
         <div>
           <h2>Target Finansial</h2>
-          <p class="text-muted" style="font-size:0.78rem;margin-top:2px;">Estimasi kapan tercapai dihitung otomatis dari setoran rutin per target, atau rata-rata surplus bulananmu.</p>
+          <p class="text-muted" style="font-size:0.78rem;margin-top:2px;">Tambah dana langsung ke target atau tautkan ke dompet, Pos Terkunci, atau aset.</p>
         </div>
         <button type="button" class="btn btn-primary btn-xs" id="btn-add-goal">+ Tambah Target</button>
       </div>
-      ${renderGoalsList(data.goals || [])}
+      ${renderGoalsList(data.goals || [], data.goal_contributions || [], data)}
     </section>
 
-    <!-- 1. Aset Kas (Otomatis dari Dompet + Piutang Talangan) -->
+    <!-- 1. Integrasi Dompet + Buku Utang/Piutang ke Net Worth -->
     <section class="section-block card">
       <div class="card-title-row">
         <div>
-          <h2>Aset Kas & Likuid (Otomatis)</h2>
+          <h2>Kas Likuid, Piutang & Utang Otomatis</h2>
           <p class="text-muted" style="font-size:0.78rem;margin-top:2px;">
-            Ditarik otomatis dari saldo seluruh akun Dompet ditambah piutang talangan yang belum lunas.
+            Ditarik otomatis dari Dompet dan Buku Utang/Piutang tanpa perlu catat ulang.
           </p>
         </div>
         <strong class="num" style="font-size:1.05rem;">${escapeHtml(nw.cash_assets_formatted)}</strong>
       </div>
-      <div class="grid-2">
-        <div class="metric-card">
-          <div class="metric-label">Total Saldo Dompet Aktif (${data.cash_accounts.length} akun)</div>
-          <div class="kpi-value">${escapeHtml(nw.wallet_cash_formatted)}</div>
-          <div style="margin-top:4px;">
-            <button type="button" class="btn btn-subtle btn-xs" id="btn-wealth-go-wallets">Kelola di Menu Dompet</button>
+      <div class="grid-3" style="margin-bottom:12px;">
+        <div class="compact-stat-box">
+          <div class="compact-stat-label">Saldo Dompet (${data.cash_accounts.length} akun)</div>
+          <div class="compact-stat-value">${escapeHtml(nw.wallet_cash_formatted)}</div>
+          <div style="margin-top:6px;">
+            <button type="button" class="btn btn-subtle btn-xs" id="btn-wealth-go-wallets">Kelola Dompet</button>
           </div>
         </div>
-        <div class="metric-card">
-          <div class="metric-label">Piutang Talangan Aktif (${data.open_receivables.length} item)</div>
-          <div class="kpi-value text-pos">${escapeHtml(nw.receivable_talangan_formatted)}</div>
-          <div style="margin-top:4px;">
-            <button type="button" class="btn btn-subtle btn-xs" id="btn-wealth-go-talangan">Lihat Daftar Talangan</button>
-          </div>
+        <div class="compact-stat-box">
+          <div class="compact-stat-label">Piutang Aktif (${recSum.count} item)</div>
+          <div class="compact-stat-value text-pos">${escapeHtml(recSum.total_formatted)}</div>
+          <label class="checkbox-row" style="margin-top:6px;font-size:0.76rem;">
+            <input type="checkbox" id="toggle-wealth-rec" ${integration.include_receivables ? "checked" : ""} />
+            <span>Masukkan ke Total Aset</span>
+          </label>
+        </div>
+        <div class="compact-stat-box">
+          <div class="compact-stat-label">Utang Aktif (${paySum.count} item)</div>
+          <div class="compact-stat-value text-neg">${escapeHtml(paySum.total_formatted)}</div>
+          <label class="checkbox-row" style="margin-top:6px;font-size:0.76rem;">
+            <input type="checkbox" id="toggle-wealth-pay" ${integration.include_payables ? "checked" : ""} />
+            <span>Gabungkan ke Kewajiban</span>
+          </label>
         </div>
       </div>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding-top:10px;border-top:1px solid var(--border-subtle);">
+        <span class="text-muted" style="font-size:0.78rem;">Aset Kas Manual tambahan (${(data.liquid_assets || []).length} item):</span>
+        <div style="display:flex;gap:8px;">
+          <button type="button" class="btn btn-subtle btn-xs" id="btn-wealth-go-debts">Buka Buku Utang/Piutang</button>
+          <button type="button" class="btn btn-primary btn-xs" id="btn-add-liquid-asset">+ Tambah Aset Kas</button>
+        </div>
+      </div>
+      ${(data.liquid_assets || []).length ? `<div style="margin-top:10px;">${renderAssetList(data.liquid_assets, "")}</div>` : ""}
     </section>
 
     <!-- 2. Aset Investasi & Aset Tetap -->
@@ -371,13 +465,13 @@ function renderNetWorthTab(body, data, app) {
           <button type="button" class="btn btn-subtle btn-xs" id="btn-add-short-liab">+ Tambah Utang</button>
         </div>
         ${
-          nw.payable_talangan > 0
+          integration.include_payables && nw.payable_talangan > 0
             ? `<div class="callout callout-warn" style="margin-bottom:10px;">
-                Termasuk utang talangan teman aktif: <strong class="num">${escapeHtml(nw.payable_talangan_formatted)}</strong> (${data.open_payables.length} item).
+                Termasuk utang aktif dari Buku Utang/Piutang: <strong class="num">${escapeHtml(nw.payable_talangan_formatted)}</strong> (${data.open_payables.length} item).
               </div>`
             : ""
         }
-        ${renderLiabList(data.short_term_liabilities, "Tidak ada utang jangka pendek manual (kartu kredit/paylater). Mantap!")}
+        ${renderLiabList(data.short_term_liabilities, "Tidak ada utang jangka pendek manual.")}
       </div>
 
       <div class="card">
@@ -395,15 +489,40 @@ function renderNetWorthTab(body, data, app) {
 
   renderAssetCompositionDonut(body.querySelector("#wealth-composition-slot"), data.asset_composition);
 
-  // CRUD Target Finansial
+  // Toggles Integrasi Piutang & Utang
+  const handleToggleIntegration = async () => {
+    const incRec = Boolean(body.querySelector("#toggle-wealth-rec")?.checked);
+    const incPay = Boolean(body.querySelector("#toggle-wealth-pay")?.checked);
+    try {
+      const res = await api.saveWealthSettings({ include_receivables: incRec, include_payables: incPay });
+      showToast(res.message, { type: "success" });
+      await app.refreshAll();
+    } catch (err) {
+      showToast(err.message, { type: "error" });
+    }
+  };
+  body.querySelector("#toggle-wealth-rec")?.addEventListener("change", handleToggleIntegration);
+  body.querySelector("#toggle-wealth-pay")?.addEventListener("change", handleToggleIntegration);
+
+  // Kelola Kategori Custom
+  body.querySelector("#btn-wealth-manage-cats")?.addEventListener("click", () => {
+    openCustomCategoriesManagerDrawer({ customCats, onSaved: () => app.refreshAll() });
+  });
+
+  // CRUD Target Finansial + Tambah Dana
   body.querySelector("#btn-add-goal")?.addEventListener("click", () =>
-    openGoalEditorDrawer(null, { state, data, onSaved: () => app.refreshAll() })
+    openGoalEditorDrawer(null, { state, data, goalCats, onSaved: () => app.refreshAll() })
   );
+  body.querySelectorAll("[data-contribute-goal]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const goal = (data.goals || []).find((g) => g.id === Number(btn.dataset.contributeGoal));
+      if (goal) openGoalContributeDrawer(goal, { state, accounts: data.cash_accounts || [], onSaved: () => app.refreshAll() });
+    });
+  });
   body.querySelectorAll("[data-edit-goal]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const item = (data.goals || []).find((g) => g.id === Number(btn.dataset.editGoal));
-      if (!item) return;
-      openGoalEditorDrawer(item, { state, data, onSaved: () => app.refreshAll() });
+      if (item) openGoalEditorDrawer(item, { state, data, goalCats, onSaved: () => app.refreshAll() });
     });
   });
   body.querySelectorAll("[data-del-goal]").forEach((btn) => {
@@ -425,16 +544,15 @@ function renderNetWorthTab(body, data, app) {
     });
   });
 
-  // Handlers navigasi cepat ke Mode Harian
   body.querySelector("#btn-wealth-go-wallets")?.addEventListener("click", () => {
     app.setAppMode("daily", "wallets");
   });
-  body.querySelector("#btn-wealth-go-talangan")?.addEventListener("click", () => {
-    state.txSubTab = "talangan";
-    app.setAppMode("daily", "transactions");
+  body.querySelector("#btn-wealth-go-debts")?.addEventListener("click", () => {
+    state.walletSubTab = "debts";
+    app.setAppMode("daily", "wallets");
   });
 
-  // Capture Snapshot 1 klik
+  // Capture Snapshot
   body.querySelector("#btn-hero-capture-snap")?.addEventListener("click", async (ev) => {
     const btn = ev.currentTarget;
     btn.disabled = true;
@@ -453,19 +571,40 @@ function renderNetWorthTab(body, data, app) {
     }
   });
 
-  // CRUD Aset
+  // CRUD & Pergerakan Aset (+ Top Up / - Tarik / Update Nilai Pasar)
+  body.querySelector("#btn-add-liquid-asset")?.addEventListener("click", () =>
+    openAssetEditorDrawer(null, "liquid", { state, categoriesByGroup: { liquid: liquidCats, investment: investCats, fixed: fixedCats }, onSaved: () => app.refreshAll() })
+  );
   body.querySelector("#btn-add-invest-asset")?.addEventListener("click", () =>
-    openAssetEditorDrawer(null, "investment", { state, categories: investCats, onSaved: () => app.refreshAll() })
+    openAssetEditorDrawer(null, "investment", { state, categoriesByGroup: { liquid: liquidCats, investment: investCats, fixed: fixedCats }, onSaved: () => app.refreshAll() })
   );
   body.querySelector("#btn-add-fixed-asset")?.addEventListener("click", () =>
-    openAssetEditorDrawer(null, "fixed", { state, categories: fixedCats, onSaved: () => app.refreshAll() })
+    openAssetEditorDrawer(null, "fixed", { state, categoriesByGroup: { liquid: liquidCats, investment: investCats, fixed: fixedCats }, onSaved: () => app.refreshAll() })
   );
+
+  body.querySelectorAll("[data-topup-asset]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const asset = data.assets.find((a) => a.id === Number(btn.dataset.topupAsset));
+      if (asset) openAssetMovementDrawer(asset, "topup", { state, accounts: data.cash_accounts || [], onSaved: () => app.refreshAll() });
+    });
+  });
+  body.querySelectorAll("[data-withdraw-asset]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const asset = data.assets.find((a) => a.id === Number(btn.dataset.withdrawAsset));
+      if (asset) openAssetMovementDrawer(asset, "withdraw", { state, accounts: data.cash_accounts || [], onSaved: () => app.refreshAll() });
+    });
+  });
+  body.querySelectorAll("[data-revalue-asset]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const asset = data.assets.find((a) => a.id === Number(btn.dataset.revalueAsset));
+      if (asset) openAssetMovementDrawer(asset, "revalue", { state, accounts: data.cash_accounts || [], onSaved: () => app.refreshAll() });
+    });
+  });
+
   body.querySelectorAll("[data-edit-asset]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const item = data.assets.find((a) => a.id === Number(btn.dataset.editAsset));
-      if (!item) return;
-      const cats = item.asset_group === "fixed" ? fixedCats : investCats;
-      openAssetEditorDrawer(item, item.asset_group, { state, categories: cats, onSaved: () => app.refreshAll() });
+      if (item) openAssetEditorDrawer(item, item.asset_group, { state, categoriesByGroup: { liquid: liquidCats, investment: investCats, fixed: fixedCats }, onSaved: () => app.refreshAll() });
     });
   });
   body.querySelectorAll("[data-del-asset]").forEach((btn) => {
@@ -490,16 +629,15 @@ function renderNetWorthTab(body, data, app) {
 
   // CRUD Utang
   body.querySelector("#btn-add-short-liab")?.addEventListener("click", () =>
-    openLiabilityEditorDrawer(null, "short_term", { state, categories: liabCats, onSaved: () => app.refreshAll() })
+    openLiabilityEditorDrawer(null, "short_term", { state, categoriesByGroup: { short_term: shortLiabCats, long_term: longLiabCats }, onSaved: () => app.refreshAll() })
   );
   body.querySelector("#btn-add-long-liab")?.addEventListener("click", () =>
-    openLiabilityEditorDrawer(null, "long_term", { state, categories: liabCats, onSaved: () => app.refreshAll() })
+    openLiabilityEditorDrawer(null, "long_term", { state, categoriesByGroup: { short_term: shortLiabCats, long_term: longLiabCats }, onSaved: () => app.refreshAll() })
   );
   body.querySelectorAll("[data-edit-liab]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const item = data.liabilities.find((l) => l.id === Number(btn.dataset.editLiab));
-      if (!item) return;
-      openLiabilityEditorDrawer(item, item.liability_group, { state, categories: liabCats, onSaved: () => app.refreshAll() });
+      if (item) openLiabilityEditorDrawer(item, item.liability_group, { state, categoriesByGroup: { short_term: shortLiabCats, long_term: longLiabCats }, onSaved: () => app.refreshAll() });
     });
   });
   body.querySelectorAll("[data-del-liab]").forEach((btn) => {
@@ -535,7 +673,7 @@ function renderProgressTab(body, data, app) {
       <div class="metric-card">
         <div class="metric-label">Net Worth Saat Ini</div>
         <div class="kpi-value">${escapeHtml(data.net_worth.net_worth_formatted)}</div>
-        <div class="metric-sub">Berdasarkan aset & utang aktif</div>
+        <div class="metric-sub">Berdasarkan aset, piutang & utang aktif</div>
       </div>
       <div class="metric-card">
         <div class="metric-label">Pertumbuhan Bulan Terakhir</div>
@@ -547,7 +685,7 @@ function renderProgressTab(body, data, app) {
       <div class="metric-card">
         <div class="metric-label">Snapshot Tersimpan</div>
         <div class="kpi-value">${snaps.length} bulan</div>
-        <div class="metric-sub">${snaps.length >= 2 ? `Akumulasi perubahan: ${totalGrowthAmt >= 0 ? "+" : ""}Rp${Math.abs(totalGrowthAmt).toLocaleString("id-ID")}` : "Simpan rutin tiap bulan"}</div>
+        <div class="metric-sub">${snaps.length >= 2 ? `Akumulasi: ${totalGrowthAmt >= 0 ? "+" : "-"}${escapeHtml(formatRupiah(Math.abs(totalGrowthAmt)))}` : "Simpan rutin tiap bulan"}</div>
       </div>
     </section>
 
@@ -654,7 +792,6 @@ function renderCheckupTab(body, data, app) {
     ck.using_emergency_override || ck.using_income_override || ck.using_saving_override || ck.using_expense_override;
 
   body.innerHTML = `
-    <!-- Skor & Ringkasan Checkup -->
     <section class="card">
       <div class="checkup-hero-grid">
         <div id="checkup-gauge-slot"></div>
@@ -687,14 +824,13 @@ function renderCheckupTab(body, data, app) {
       </div>
     </section>
 
-    <!-- Panel Fleksibilitas Asumsi Financial Checkup (Penyesuaian #2) -->
     <section class="section-block assumptions-panel" id="checkup-assumptions-card">
       <details ${hasAnyOverride ? "open" : ""}>
         <summary style="cursor:pointer;font-weight:700;font-size:0.9rem;color:var(--text-primary);">
           Sesuaikan Asumsi Financial Checkup (Dana Darurat, Pendapatan, & Setoran Investasi)
         </summary>
         <p class="text-muted" style="font-size:0.78rem;margin:6px 0 12px;">
-          Jika dana darurat tercampur dengan uang jajan di dompet harian, atau setoran investasimu langsung dipotong dari rekening terpisah, isi nominal pastinya di sini agar 6 rasio tetap akurat. Kosongkan input mana saja untuk kembali ke perhitungan otomatis.
+          Kosongkan input mana saja untuk kembali ke perhitungan otomatis.
         </p>
         <form id="checkup-assumptions-form">
           <div class="form-grid">
@@ -723,7 +859,6 @@ function renderCheckupTab(body, data, app) {
       </details>
     </section>
 
-    <!-- 6 Rasio Financial Checkup Otomatis -->
     <section class="section-block">
       <div class="section-head">
         <h2>6 Rasio Financial Checkup</h2>
@@ -781,7 +916,7 @@ function renderCheckupTab(body, data, app) {
 
   body.querySelector("#btn-reset-assumptions")?.addEventListener("click", async () => {
     try {
-      const res = await api.saveCheckupAssumptions({
+      await api.saveCheckupAssumptions({
         emergency_fund_override: null,
         monthly_income_override: null,
         monthly_saving_override: null,
@@ -795,28 +930,235 @@ function renderCheckupTab(body, data, app) {
   });
 }
 
-function openAssetEditorDrawer(item, defaultGroup, { state, categories, onSaved }) {
-  const isEdit = Boolean(item);
-  const group = item ? item.asset_group : defaultGroup;
+function openCustomCategoriesManagerDrawer({ customCats, onSaved }) {
+  const parentOptions = {
+    asset: [
+      { value: "liquid", label: "Kas Likuid" },
+      { value: "investment", label: "Investasi Produktif" },
+      { value: "fixed", label: "Aset Tetap" },
+    ],
+    liability: [
+      { value: "short_term", label: "Utang Jangka Pendek" },
+      { value: "long_term", label: "Utang Jangka Panjang" },
+    ],
+    goal: [{ value: "goal", label: "Target Finansial" }],
+  };
+
   openDrawer({
-    title: isEdit ? `Edit Aset: ${item.name}` : group === "fixed" ? "Tambah Aset Tetap" : "Tambah Aset Investasi",
-    subtitle: "Nilai aset akan langsung masuk hitungan Kekayaan Bersih.",
+    title: "Kelola Kategori Custom Mode Kekayaan",
+    subtitle: "Setiap kategori custom wajib dipetakan ke grup induk agar rumus Net Worth & 6 rasio tetap 100% akurat.",
+    html: `
+      <form id="w-cat-create-form" style="margin-bottom:16px;">
+        <div class="form-grid">
+          <div class="field">
+            <label for="wc-entity">Jenis Item</label>
+            <select id="wc-entity" name="entity_type" class="select">
+              <option value="asset">Aset</option>
+              <option value="liability">Utang / Kewajiban</option>
+              <option value="goal">Target Finansial</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="wc-parent">Grup Induk Bawaan</label>
+            <select id="wc-parent" name="parent_group" class="select"></select>
+          </div>
+          <div class="field field-full">
+            <label for="wc-name">Nama Kategori Custom</label>
+            <input id="wc-name" name="name" type="text" class="input" placeholder="Misal: SBN Ritel, ETF USD, Dana Haji" required />
+          </div>
+        </div>
+        <div class="form-actions">
+          <button type="submit" class="btn btn-primary btn-block">+ Simpan Kategori Custom</button>
+        </div>
+      </form>
+
+      <div style="border-top:1px solid var(--border-subtle);padding-top:12px;">
+        <h3 style="margin-bottom:8px;">Kategori Custom Tersimpan (${customCats.length})</h3>
+        ${
+          customCats.length
+            ? `<div class="list-stack">
+                ${customCats
+                  .map(
+                    (c) => `
+                  <div class="list-row" style="padding:9px 11px;">
+                    <div class="list-row-main">
+                      <div class="list-row-title">${escapeHtml(c.name)}</div>
+                      <div class="list-row-sub">${escapeHtml(c.parent_group_label)}</div>
+                    </div>
+                    <button type="button" class="btn btn-danger-soft btn-xs" data-del-wcat="${c.id}">Hapus</button>
+                  </div>
+                `
+                  )
+                  .join("")}
+              </div>`
+            : `<p class="text-muted" style="font-size:0.82rem;">Belum ada kategori custom. Semua kategori bawaan tetap aktif.</p>`
+        }
+      </div>
+    `,
+    onMount(bodyEl) {
+      const entitySel = bodyEl.querySelector("#wc-entity");
+      const parentSel = bodyEl.querySelector("#wc-parent");
+      const syncParents = () => {
+        const opts = parentOptions[entitySel.value] || parentOptions.asset;
+        parentSel.innerHTML = opts.map((o) => `<option value="${o.value}">${escapeHtml(o.label)}</option>`).join("");
+      };
+      entitySel?.addEventListener("change", syncParents);
+      syncParents();
+
+      bodyEl.querySelector("#w-cat-create-form")?.addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        const fd = new FormData(ev.currentTarget);
+        const btn = ev.currentTarget.querySelector('button[type="submit"]');
+        btn.disabled = true;
+        try {
+          const res = await api.createWealthCategory({
+            entity_type: String(fd.get("entity_type") || "asset"),
+            parent_group: String(fd.get("parent_group") || "investment"),
+            name: String(fd.get("name") || "").trim(),
+          });
+          showToast(res.message, { type: "success" });
+          closeDrawer();
+          if (typeof onSaved === "function") await onSaved();
+        } catch (err) {
+          showToast(err.message, { type: "error" });
+        } finally {
+          btn.disabled = false;
+        }
+      });
+
+      bodyEl.querySelectorAll("[data-del-wcat]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          try {
+            const res = await api.deleteWealthCategory(Number(btn.dataset.delWcat));
+            showToast(res.message, { type: "success" });
+            closeDrawer();
+            if (typeof onSaved === "function") await onSaved();
+          } catch (err) {
+            showToast(err.message, { type: "error" });
+          }
+        });
+      });
+    },
+  });
+}
+
+function openAssetMovementDrawer(asset, moveType, { state, accounts, onSaved }) {
+  const isRevalue = moveType === "revalue";
+  const isTopup = moveType === "topup";
+  const titles = {
+    topup: `Top Up Aset: ${asset.name}`,
+    withdraw: `Tarik Dana Aset: ${asset.name}`,
+    revalue: `Update Nilai Pasar: ${asset.name}`,
+  };
+  const subtitles = {
+    topup: `Nilai saat ini ${asset.current_value_formatted}. Menambah nilai & modal aset (opsional potong dompet).`,
+    withdraw: `Nilai saat ini ${asset.current_value_formatted}. Mengurangi nilai aset (opsional masuk ke dompet).`,
+    revalue: `Nilai saat ini ${asset.current_value_formatted} | Modal ${asset.acquisition_value_formatted}. Catat harga pasar terbaru.`,
+  };
+
+  openDrawer({
+    title: titles[moveType],
+    subtitle: subtitles[moveType],
+    html: `
+      <form id="drawer-asset-move-form">
+        <div class="form-grid">
+          <div class="field field-full">
+            <label for="am-val">${isRevalue ? "Nilai Pasar Terbaru (Rp)" : isTopup ? "Nominal Top Up (Rp)" : "Nominal Penarikan (Rp)"}</label>
+            <input id="am-val" name="val" type="text" class="input num" inputmode="decimal" data-nominal value="${isRevalue ? formatNominalInputValue(asset.current_value) : ""}" placeholder="Contoh: 1.000.000" required />
+          </div>
+          ${
+            isRevalue
+              ? ""
+              : `<div class="field field-full">
+                  <label for="am-acc">${isTopup ? "Ambil Dana dari Dompet (Opsional)" : "Masukkan Hasil ke Dompet (Opsional)"}</label>
+                  <select id="am-acc" name="account_id" class="select">
+                    <option value="">Tidak dihubungkan ke dompet</option>
+                    ${accounts.map((a) => `<option value="${a.id}">${escapeHtml(a.name)} (${escapeHtml(a.current_balance_formatted)})</option>`).join("")}
+                  </select>
+                </div>`
+          }
+          <div class="field">
+            <label for="am-date">Tanggal</label>
+            <input id="am-date" name="movement_date" type="date" class="input" value="${escapeHtml(state.asOfDate || getLocalTodayIso())}" required />
+          </div>
+          <div class="field">
+            <label for="am-notes">Catatan (Opsional)</label>
+            <input id="am-notes" name="notes" type="text" class="input" placeholder="Misal: Beli rutin bulanan atau harga pasar" />
+          </div>
+        </div>
+        <div class="form-actions">
+          <button type="button" class="btn btn-subtle" data-action="cancel">Batal</button>
+          <button type="submit" class="btn btn-primary">Simpan</button>
+        </div>
+      </form>
+    `,
+    onMount(bodyEl) {
+      bodyEl.querySelector('[data-action="cancel"]')?.addEventListener("click", closeDrawer);
+      bodyEl.querySelector("#drawer-asset-move-form")?.addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        const fd = new FormData(ev.currentTarget);
+        const btn = ev.currentTarget.querySelector('button[type="submit"]');
+        const val = parseNominal(fd.get("val"));
+        if (val === null || (!isRevalue && val <= 0) || val < 0) {
+          showToast("Masukkan nominal yang valid.", { type: "error" });
+          return;
+        }
+        btn.disabled = true;
+        try {
+          const dt = String(fd.get("movement_date") || "");
+          const notes = String(fd.get("notes") || "").trim();
+          const accId = fd.get("account_id") ? Number(fd.get("account_id")) : null;
+          let res;
+          if (isTopup) {
+            res = await api.topupWealthAsset(asset.id, { amount: val, movement_date: dt, account_id: accId, notes });
+          } else if (isRevalue) {
+            res = await api.revalueWealthAsset(asset.id, { new_value: val, movement_date: dt, notes });
+          } else {
+            res = await api.withdrawWealthAsset(asset.id, { amount: val, movement_date: dt, account_id: accId, notes });
+          }
+          showToast(res.message, { type: "success" });
+          closeDrawer();
+          if (typeof onSaved === "function") await onSaved();
+        } catch (err) {
+          showToast(err.message, { type: "error" });
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    },
+  });
+}
+
+function openAssetEditorDrawer(item, defaultGroup, { state, categoriesByGroup, onSaved }) {
+  const isEdit = Boolean(item);
+  let activeGroup = item ? item.asset_group : defaultGroup;
+  const catsFor = (grp) => categoriesByGroup[grp] || [];
+
+  openDrawer({
+    title: isEdit ? `Edit Aset: ${item.name}` : "Tambah Aset",
+    subtitle: "Pilih grup induk dan kategori (atau tambah kategori custom baru langsung di bawah).",
     html: `
       <form id="drawer-asset-form">
         <div class="form-grid">
           <div class="field">
-            <label for="as-group">Grup Aset</label>
+            <label for="as-group">Grup Induk Aset</label>
             <select id="as-group" name="asset_group" class="select">
-              <option value="investment" ${group === "investment" ? "selected" : ""}>Aset Investasi</option>
-              <option value="fixed" ${group === "fixed" ? "selected" : ""}>Aset Tetap</option>
+              <option value="liquid" ${activeGroup === "liquid" ? "selected" : ""}>Kas Likuid</option>
+              <option value="investment" ${activeGroup === "investment" ? "selected" : ""}>Investasi Produktif</option>
+              <option value="fixed" ${activeGroup === "fixed" ? "selected" : ""}>Aset Tetap</option>
             </select>
           </div>
           <div class="field">
             <label for="as-cat">Kategori</label>
-            <input id="as-cat" name="category" type="text" class="input" list="as-cat-list" value="${escapeHtml(item?.category || categories[0] || "Lainnya")}" required />
-            <datalist id="as-cat-list">
-              ${categories.map((c) => `<option value="${escapeHtml(c)}"></option>`).join("")}
-            </datalist>
+            <input id="as-cat" name="category" type="text" class="input" list="as-cat-list" value="${escapeHtml(item?.category || catsFor(activeGroup)[0] || "Lainnya")}" required />
+            <datalist id="as-cat-list"></datalist>
+          </div>
+          <div class="field field-full">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <button type="button" class="btn btn-subtle btn-xs" id="as-btn-new-custom">+ Kategori Custom</button>
+              <input type="text" class="input" id="as-new-custom-name" placeholder="Nama kategori custom baru" style="max-width:220px;" hidden />
+              <button type="button" class="btn btn-primary btn-xs" id="as-btn-save-custom" hidden>Simpan</button>
+            </div>
           </div>
           <div class="field field-full">
             <label for="as-name">Nama Aset</label>
@@ -832,7 +1174,7 @@ function openAssetEditorDrawer(item, defaultGroup, { state, categories, onSaved 
           </div>
           <div class="field">
             <label for="as-date">Tanggal Pembaruan</label>
-            <input id="as-date" name="updated_date" type="date" class="input" value="${escapeHtml(item?.updated_date || state.asOfDate)}" required />
+            <input id="as-date" name="updated_date" type="date" class="input" value="${escapeHtml(item?.updated_date || state.asOfDate || getLocalTodayIso())}" required />
           </div>
           <div class="field">
             <label for="as-notes">Catatan (Opsional)</label>
@@ -845,7 +1187,52 @@ function openAssetEditorDrawer(item, defaultGroup, { state, categories, onSaved 
       </form>
     `,
     onMount(bodyEl) {
-      bodyEl.querySelector("#drawer-asset-form").addEventListener("submit", async (ev) => {
+      const groupSel = bodyEl.querySelector("#as-group");
+      const catIn = bodyEl.querySelector("#as-cat");
+      const dl = bodyEl.querySelector("#as-cat-list");
+      const newCustBtn = bodyEl.querySelector("#as-btn-new-custom");
+      const newCustIn = bodyEl.querySelector("#as-new-custom-name");
+      const saveCustBtn = bodyEl.querySelector("#as-btn-save-custom");
+
+      const refreshList = () => {
+        const list = catsFor(groupSel.value);
+        dl.innerHTML = list.map((c) => `<option value="${escapeHtml(c)}"></option>`).join("");
+      };
+      refreshList();
+      groupSel?.addEventListener("change", refreshList);
+
+      newCustBtn?.addEventListener("click", () => {
+        const show = newCustIn.hidden;
+        newCustIn.hidden = !show;
+        saveCustBtn.hidden = !show;
+        if (show) newCustIn.focus();
+      });
+
+      saveCustBtn?.addEventListener("click", async () => {
+        const name = (newCustIn.value || "").trim();
+        if (!name) return;
+        saveCustBtn.disabled = true;
+        try {
+          const res = await api.createWealthCategory({
+            entity_type: "asset",
+            parent_group: groupSel.value,
+            name,
+          });
+          categoriesByGroup[groupSel.value] = [...(categoriesByGroup[groupSel.value] || []), name];
+          refreshList();
+          catIn.value = name;
+          newCustIn.value = "";
+          newCustIn.hidden = true;
+          saveCustBtn.hidden = true;
+          showToast(res.message, { type: "success" });
+        } catch (err) {
+          showToast(err.message, { type: "error" });
+        } finally {
+          saveCustBtn.disabled = false;
+        }
+      });
+
+      bodyEl.querySelector("#drawer-asset-form")?.addEventListener("submit", async (ev) => {
         ev.preventDefault();
         const fd = new FormData(ev.currentTarget);
         const btn = ev.currentTarget.querySelector('button[type="submit"]');
@@ -876,17 +1263,19 @@ function openAssetEditorDrawer(item, defaultGroup, { state, categories, onSaved 
   });
 }
 
-function openLiabilityEditorDrawer(item, defaultGroup, { state, categories, onSaved }) {
+function openLiabilityEditorDrawer(item, defaultGroup, { state, categoriesByGroup, onSaved }) {
   const isEdit = Boolean(item);
   const group = item ? item.liability_group : defaultGroup;
+  const catsFor = (grp) => categoriesByGroup[grp] || [];
+
   openDrawer({
-    title: isEdit ? `Edit Utang: ${item.name}` : group === "long_term" ? "Tambah Utang Jangka Panjang" : "Tambah Utang Jangka Pendek",
-    subtitle: "Cicilan bulanan otomatis masuk rasio cicilan di Financial Checkup.",
+    title: isEdit ? `Edit Utang: ${item.name}` : "Tambah Utang / Kewajiban",
+    subtitle: "Kategori custom dipetakan ke grup induk Utang Jangka Pendek atau Jangka Panjang.",
     html: `
       <form id="drawer-liab-form">
         <div class="form-grid">
           <div class="field">
-            <label for="lb-group">Jenis Utang</label>
+            <label for="lb-group">Grup Induk Utang</label>
             <select id="lb-group" name="liability_group" class="select">
               <option value="short_term" ${group === "short_term" ? "selected" : ""}>Utang Jangka Pendek</option>
               <option value="long_term" ${group === "long_term" ? "selected" : ""}>Utang Jangka Panjang</option>
@@ -894,10 +1283,15 @@ function openLiabilityEditorDrawer(item, defaultGroup, { state, categories, onSa
           </div>
           <div class="field">
             <label for="lb-cat">Kategori</label>
-            <input id="lb-cat" name="category" type="text" class="input" list="lb-cat-list" value="${escapeHtml(item?.category || categories[0] || "Pinjaman")}" required />
-            <datalist id="lb-cat-list">
-              ${categories.map((c) => `<option value="${escapeHtml(c)}"></option>`).join("")}
-            </datalist>
+            <input id="lb-cat" name="category" type="text" class="input" list="lb-cat-list" value="${escapeHtml(item?.category || catsFor(group)[0] || "Pinjaman")}" required />
+            <datalist id="lb-cat-list"></datalist>
+          </div>
+          <div class="field field-full">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <button type="button" class="btn btn-subtle btn-xs" id="lb-btn-new-custom">+ Kategori Custom</button>
+              <input type="text" class="input" id="lb-new-custom-name" placeholder="Nama kategori utang baru" style="max-width:220px;" hidden />
+              <button type="button" class="btn btn-primary btn-xs" id="lb-btn-save-custom" hidden>Simpan</button>
+            </div>
           </div>
           <div class="field field-full">
             <label for="lb-name">Nama Utang / Cicilan</label>
@@ -926,7 +1320,52 @@ function openLiabilityEditorDrawer(item, defaultGroup, { state, categories, onSa
       </form>
     `,
     onMount(bodyEl) {
-      bodyEl.querySelector("#drawer-liab-form").addEventListener("submit", async (ev) => {
+      const groupSel = bodyEl.querySelector("#lb-group");
+      const catIn = bodyEl.querySelector("#lb-cat");
+      const dl = bodyEl.querySelector("#lb-cat-list");
+      const newCustBtn = bodyEl.querySelector("#lb-btn-new-custom");
+      const newCustIn = bodyEl.querySelector("#lb-new-custom-name");
+      const saveCustBtn = bodyEl.querySelector("#lb-btn-save-custom");
+
+      const refreshList = () => {
+        const list = catsFor(groupSel.value);
+        dl.innerHTML = list.map((c) => `<option value="${escapeHtml(c)}"></option>`).join("");
+      };
+      refreshList();
+      groupSel?.addEventListener("change", refreshList);
+
+      newCustBtn?.addEventListener("click", () => {
+        const show = newCustIn.hidden;
+        newCustIn.hidden = !show;
+        saveCustBtn.hidden = !show;
+        if (show) newCustIn.focus();
+      });
+
+      saveCustBtn?.addEventListener("click", async () => {
+        const name = (newCustIn.value || "").trim();
+        if (!name) return;
+        saveCustBtn.disabled = true;
+        try {
+          const res = await api.createWealthCategory({
+            entity_type: "liability",
+            parent_group: groupSel.value,
+            name,
+          });
+          categoriesByGroup[groupSel.value] = [...(categoriesByGroup[groupSel.value] || []), name];
+          refreshList();
+          catIn.value = name;
+          newCustIn.value = "";
+          newCustIn.hidden = true;
+          saveCustBtn.hidden = true;
+          showToast(res.message, { type: "success" });
+        } catch (err) {
+          showToast(err.message, { type: "error" });
+        } finally {
+          saveCustBtn.disabled = false;
+        }
+      });
+
+      bodyEl.querySelector("#drawer-liab-form")?.addEventListener("submit", async (ev) => {
         ev.preventDefault();
         const fd = new FormData(ev.currentTarget);
         const btn = ev.currentTarget.querySelector('button[type="submit"]');
@@ -1006,7 +1445,7 @@ function openManualSnapshotDrawer(data, { state, onSaved }) {
       </form>
     `,
     onMount(bodyEl) {
-      bodyEl.querySelector("#drawer-snap-form").addEventListener("submit", async (ev) => {
+      bodyEl.querySelector("#drawer-snap-form")?.addEventListener("submit", async (ev) => {
         ev.preventDefault();
         const fd = new FormData(ev.currentTarget);
         const btn = ev.currentTarget.querySelector('button[type="submit"]');
@@ -1036,7 +1475,72 @@ function openManualSnapshotDrawer(data, { state, onSaved }) {
   });
 }
 
-function openGoalEditorDrawer(item, { state, data, onSaved }) {
+function openGoalContributeDrawer(goal, { state, accounts, onSaved }) {
+  openDrawer({
+    title: `+ Tambah Dana Target: ${goal.name}`,
+    subtitle: `Terkumpul ${goal.current_amount_formatted} dari ${goal.target_amount_formatted} (Sisa ${goal.remaining_amount_formatted}).`,
+    html: `
+      <form id="drawer-goal-contrib-form">
+        <div class="form-grid">
+          <div class="field field-full">
+            <label for="gc-amt">Nominal Tambahan Dana (Rp)</label>
+            <input id="gc-amt" name="amount" type="text" class="input num" inputmode="decimal" data-nominal placeholder="Contoh: 500.000" required />
+          </div>
+          <div class="field field-full">
+            <label for="gc-acc">Ambil dari Dompet (Opsional)</label>
+            <select id="gc-acc" name="account_id" class="select">
+              <option value="">Tidak potong dompet (hanya tambah progres target)</option>
+              ${accounts.map((a) => `<option value="${a.id}">${escapeHtml(a.name)} (${escapeHtml(a.current_balance_formatted)})</option>`).join("")}
+            </select>
+          </div>
+          <div class="field">
+            <label for="gc-date">Tanggal Setoran</label>
+            <input id="gc-date" name="contribution_date" type="date" class="input" value="${escapeHtml(state.asOfDate || getLocalTodayIso())}" required />
+          </div>
+          <div class="field">
+            <label for="gc-notes">Catatan (Opsional)</label>
+            <input id="gc-notes" name="notes" type="text" class="input" placeholder="Misal: Setoran gaji bulan ini" />
+          </div>
+        </div>
+        <div class="form-actions">
+          <button type="button" class="btn btn-subtle" data-action="cancel">Batal</button>
+          <button type="submit" class="btn btn-primary">Simpan Setoran</button>
+        </div>
+      </form>
+    `,
+    onMount(bodyEl) {
+      bodyEl.querySelector('[data-action="cancel"]')?.addEventListener("click", closeDrawer);
+      bodyEl.querySelector("#drawer-goal-contrib-form")?.addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        const fd = new FormData(ev.currentTarget);
+        const amt = parseNominal(fd.get("amount"));
+        if (!amt || amt <= 0) {
+          showToast("Isi nominal lebih dari Rp0 dulu ya.", { type: "error" });
+          return;
+        }
+        const btn = ev.currentTarget.querySelector('button[type="submit"]');
+        btn.disabled = true;
+        try {
+          const res = await api.contributeFinancialGoal(goal.id, {
+            amount: amt,
+            contribution_date: String(fd.get("contribution_date") || ""),
+            account_id: fd.get("account_id") ? Number(fd.get("account_id")) : null,
+            notes: String(fd.get("notes") || "").trim(),
+          });
+          showToast(res.message, { type: "success" });
+          closeDrawer();
+          if (typeof onSaved === "function") await onSaved();
+        } catch (err) {
+          showToast(err.message, { type: "error" });
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    },
+  });
+}
+
+function openGoalEditorDrawer(item, { state, data, goalCats, onSaved }) {
   const isEdit = Boolean(item);
   const monthlyExpense = Number(data?.checkup?.monthly_expense || 0);
   const presets = [
@@ -1045,9 +1549,13 @@ function openGoalEditorDrawer(item, { state, data, onSaved }) {
     { label: "DP Rumah", name: "DP Rumah", category: "DP Rumah", target: null },
     { label: "Liburan", name: "Liburan", category: "Liburan", target: null },
   ];
+  const accounts = data.cash_accounts || [];
+  const pockets = data.locked_pockets || [];
+  const assets = data.assets || [];
+
   openDrawer({
     title: isEdit ? `Edit Target: ${item.name}` : "Tambah Target Finansial",
-    subtitle: "Isi setoran rutin per bulan kalau ada. Kosongkan untuk pakai rata-rata surplus bulananmu.",
+    subtitle: "Atur target, kategori custom, atau tautkan ke dompet, Pos Terkunci, atau aset tertentu.",
     html: `
       <form id="drawer-goal-form">
         ${
@@ -1065,11 +1573,18 @@ function openGoalEditorDrawer(item, { state, data, onSaved }) {
           <div class="field">
             <label for="gl-cat">Kategori</label>
             <input id="gl-cat" name="category" type="text" class="input" list="gl-cat-list" value="${escapeHtml(item?.category || "")}" placeholder="Misal: Dana Darurat" />
-            <datalist id="gl-cat-list">${GOAL_CATEGORIES.map((c) => `<option value="${escapeHtml(c)}"></option>`).join("")}</datalist>
+            <datalist id="gl-cat-list">${goalCats.map((c) => `<option value="${escapeHtml(c)}"></option>`).join("")}</datalist>
           </div>
           <div class="field">
             <label for="gl-target">Target Akhir (Rp)</label>
             <input id="gl-target" name="target_amount" type="text" class="input num" inputmode="decimal" data-nominal value="${item ? formatNominalInputValue(item.target_amount) : ""}" placeholder="Contoh: 30.000.000" required />
+          </div>
+          <div class="field field-full">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <button type="button" class="btn btn-subtle btn-xs" id="gl-btn-new-custom">+ Kategori Custom</button>
+              <input type="text" class="input" id="gl-new-custom-name" placeholder="Nama kategori target baru" style="max-width:220px;" hidden />
+              <button type="button" class="btn btn-primary btn-xs" id="gl-btn-save-custom" hidden>Simpan</button>
+            </div>
           </div>
           <div class="field">
             <label for="gl-current">Sudah Terkumpul (Rp)</label>
@@ -1082,6 +1597,27 @@ function openGoalEditorDrawer(item, { state, data, onSaved }) {
           <div class="field">
             <label for="gl-date">Tenggat (opsional)</label>
             <input id="gl-date" name="target_date" type="date" class="input" value="${escapeHtml(item?.target_date || "")}" />
+          </div>
+          <div class="field">
+            <label for="gl-link-acc">Tautkan Dompet (Opsional)</label>
+            <select id="gl-link-acc" name="linked_account_id" class="select">
+              <option value="">(Tidak ditautkan)</option>
+              ${accounts.map((a) => `<option value="${a.id}" ${a.id === item?.linked_account_id ? "selected" : ""}>${escapeHtml(a.name)}</option>`).join("")}
+            </select>
+          </div>
+          <div class="field">
+            <label for="gl-link-pocket">Tautkan Pos Terkunci (Opsional)</label>
+            <select id="gl-link-pocket" name="linked_pocket_id" class="select">
+              <option value="">(Tidak ditautkan)</option>
+              ${pockets.map((p) => `<option value="${p.id}" ${p.id === item?.linked_pocket_id ? "selected" : ""}>${escapeHtml(p.name)}</option>`).join("")}
+            </select>
+          </div>
+          <div class="field">
+            <label for="gl-link-asset">Tautkan Aset (Opsional)</label>
+            <select id="gl-link-asset" name="linked_asset_id" class="select">
+              <option value="">(Tidak ditautkan)</option>
+              ${assets.map((a) => `<option value="${a.id}" ${a.id === item?.linked_asset_id ? "selected" : ""}>${escapeHtml(a.name)}</option>`).join("")}
+            </select>
           </div>
           <div class="field field-full">
             <label for="gl-notes">Catatan (opsional)</label>
@@ -1102,7 +1638,45 @@ function openGoalEditorDrawer(item, { state, data, onSaved }) {
           if (pr.target) bodyEl.querySelector("#gl-target").value = formatNominalInputValue(pr.target);
         });
       });
-      bodyEl.querySelector("#drawer-goal-form").addEventListener("submit", async (ev) => {
+
+      const newCustBtn = bodyEl.querySelector("#gl-btn-new-custom");
+      const newCustIn = bodyEl.querySelector("#gl-new-custom-name");
+      const saveCustBtn = bodyEl.querySelector("#gl-btn-save-custom");
+      const catIn = bodyEl.querySelector("#gl-cat");
+      const dl = bodyEl.querySelector("#gl-cat-list");
+
+      newCustBtn?.addEventListener("click", () => {
+        const show = newCustIn.hidden;
+        newCustIn.hidden = !show;
+        saveCustBtn.hidden = !show;
+        if (show) newCustIn.focus();
+      });
+
+      saveCustBtn?.addEventListener("click", async () => {
+        const name = (newCustIn.value || "").trim();
+        if (!name) return;
+        saveCustBtn.disabled = true;
+        try {
+          const res = await api.createWealthCategory({
+            entity_type: "goal",
+            parent_group: "goal",
+            name,
+          });
+          goalCats.push(name);
+          dl.innerHTML = goalCats.map((c) => `<option value="${escapeHtml(c)}"></option>`).join("");
+          catIn.value = name;
+          newCustIn.value = "";
+          newCustIn.hidden = true;
+          saveCustBtn.hidden = true;
+          showToast(res.message, { type: "success" });
+        } catch (err) {
+          showToast(err.message, { type: "error" });
+        } finally {
+          saveCustBtn.disabled = false;
+        }
+      });
+
+      bodyEl.querySelector("#drawer-goal-form")?.addEventListener("submit", async (ev) => {
         ev.preventDefault();
         const fd = new FormData(ev.currentTarget);
         const btn = ev.currentTarget.querySelector('button[type="submit"]');
@@ -1116,6 +1690,9 @@ function openGoalEditorDrawer(item, { state, data, onSaved }) {
             monthly_contribution: String(fd.get("monthly_contribution") || "0") || "0",
             target_date: String(fd.get("target_date") || "").trim() || null,
             notes: String(fd.get("notes") || ""),
+            linked_account_id: fd.get("linked_account_id") ? Number(fd.get("linked_account_id")) : null,
+            linked_pocket_id: fd.get("linked_pocket_id") ? Number(fd.get("linked_pocket_id")) : null,
+            linked_asset_id: fd.get("linked_asset_id") ? Number(fd.get("linked_asset_id")) : null,
           };
           const res = isEdit
             ? await api.updateFinancialGoal(item.id, payload)

@@ -30,6 +30,7 @@ class QuickInputCommitRequest(BaseModel):
     description: str = ""
     category_id: int | None = None
     account_id: int | None = None
+    locked_pocket_id: int | None = None
     is_reward: bool = False
     income_source: str | None = None
     from_account_id: int | None = None
@@ -42,6 +43,7 @@ class TransactionCreateRequest(BaseModel):
     amount: int | float | str
     category_id: int | None = None
     account_id: int | None = None
+    locked_pocket_id: int | None = None
     description: str = ""
     is_reward: bool = False
     is_complete: bool = True
@@ -52,6 +54,7 @@ class TransactionUpdateRequest(BaseModel):
     amount: int | float | str
     category_id: int | None = None
     account_id: int | None = None
+    locked_pocket_id: int | None = None
     description: str = ""
     is_reward: bool = False
     is_complete: bool = True
@@ -120,6 +123,8 @@ class BudgetPeriodSaveRequest(BaseModel):
     rollover_release_percentage: int = 100
     max_daily_rollover_cap: int | float | str | None = 0
     protected_savings_buffer: int | float | str = 0
+    effective_start_date: str | None = None
+    update_effective_start_date: bool = False
 
 
 class SystemDefaultsSaveRequest(BaseModel):
@@ -135,12 +140,25 @@ class SystemDefaultsSaveRequest(BaseModel):
     default_protected_savings_buffer: int | float | str = 0
 
 
+class AiConfigSaveRequest(BaseModel):
+    model_override: str = ""
+
+
 class CategoryCreateRequest(BaseModel):
     name: str
 
 
 class CategoryUpdateRequest(BaseModel):
     name: str
+    is_active: bool = True
+
+
+class LockedPocketSaveRequest(BaseModel):
+    name: str
+    pocket_type: str = "savings_buffer"
+    allocated_amount: int | float | str = 0
+    account_id: int | None = None
+    notes: str = ""
     is_active: bool = True
 
 
@@ -184,6 +202,8 @@ class BudgetPlannerSaveRequest(BaseModel):
     max_daily_rollover_cap: int | float | str | None = None
     protected_savings_buffer: int | float | str | None = None
     update_rollover_cap: bool = False
+    effective_start_date: str | None = None
+    update_effective_start_date: bool = False
 
 
 class ReimbursementCreateRequest(BaseModel):
@@ -197,6 +217,9 @@ class ReimbursementCreateRequest(BaseModel):
     reimbursable_amount: int | float | str | None = None
     split_count: int = 1
     account_id: int | None = None
+    due_date: str | None = None
+    debt_category: str = ""
+    split_bill_id: int | None = None
 
 
 class ReimbursementUpdateRequest(BaseModel):
@@ -210,6 +233,9 @@ class ReimbursementUpdateRequest(BaseModel):
     reimbursable_amount: int | float | str | None = None
     split_count: int = 1
     account_id: int | None = None
+    due_date: str | None = None
+    debt_category: str = ""
+    split_bill_id: int | None = None
 
 
 class ReimbursementSettleRequest(BaseModel):
@@ -217,13 +243,88 @@ class ReimbursementSettleRequest(BaseModel):
     settlement_date: str | None = None
 
 
+class ReimbursementPaymentRequest(BaseModel):
+    account_id: int
+    amount: int | float | str
+    payment_date: str | None = None
+    notes: str = ""
+
+
+class SplitBillItemAssignmentInput(BaseModel):
+    participant: str
+    qty: float = 1.0
+    amount: int | float | str | None = None
+
+
+class SplitBillItemInput(BaseModel):
+    item_name: str
+    qty: float = 1.0
+    unit_price: int | float | str = 0
+    subtotal: int | float | str | None = None
+    assignments: list[SplitBillItemAssignmentInput | str] = Field(default_factory=list)
+
+
+class SplitBillCalculateRequest(BaseModel):
+    items: list[SplitBillItemInput] = Field(default_factory=list)
+    participants: list[str] = Field(default_factory=lambda: ["Saya"])
+    tax_amount: int | float | str = 0
+    service_amount: int | float | str = 0
+    fee_amount: int | float | str = 0
+    discount_amount: int | float | str = 0
+    distribution_mode: str = "proportional"
+    merchant: str = ""
+    transaction_date: str | None = None
+    payer_type: str = "self"
+    payer_name: str = "Saya"
+    destination_account_info: str = ""
+    notes: str = ""
+
+
+class SplitBillCreateRequest(BaseModel):
+    transaction_date: str
+    merchant: str
+    items: list[SplitBillItemInput]
+    participants: list[str]
+    category_id: int | None = None
+    payer_type: str = "self"
+    payer_name: str = "Saya"
+    account_id: int | None = None
+    tax_amount: int | float | str = 0
+    service_amount: int | float | str = 0
+    fee_amount: int | float | str = 0
+    discount_amount: int | float | str = 0
+    distribution_mode: str = "proportional"
+    destination_account_info: str = ""
+    notes: str = ""
+    due_date: str | None = None
+
+
+class WealthCustomCategorySaveRequest(BaseModel):
+    entity_type: str = "asset"  # asset | liability | goal
+    name: str
+    parent_group: str = ""
+
+
 class WealthAssetSaveRequest(BaseModel):
-    asset_group: str = "investment"  # investment | fixed
+    asset_group: str = "investment"  # liquid | investment | fixed
     category: str
     name: str
     current_value: int | float | str
     acquisition_value: int | float | str = 0
     updated_date: str | None = None
+    notes: str = ""
+
+
+class WealthAssetMovementRequest(BaseModel):
+    amount: int | float | str
+    movement_date: str | None = None
+    account_id: int | None = None
+    notes: str = ""
+
+
+class WealthAssetRevalueRequest(BaseModel):
+    new_value: int | float | str
+    movement_date: str | None = None
     notes: str = ""
 
 
@@ -271,4 +372,19 @@ class FinancialGoalSaveRequest(BaseModel):
     monthly_contribution: int | float | str = 0
     target_date: str | None = None
     notes: str = ""
+    linked_account_id: int | None = None
+    linked_pocket_id: int | None = None
+    linked_asset_id: int | None = None
+
+
+class FinancialGoalContributeRequest(BaseModel):
+    amount: int | float | str
+    contribution_date: str | None = None
+    account_id: int | None = None
+    notes: str = ""
+
+
+class WealthSettingsSaveRequest(BaseModel):
+    include_receivables: bool = True
+    include_payables: bool = True
 

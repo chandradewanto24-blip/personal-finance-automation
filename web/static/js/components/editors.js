@@ -6,6 +6,7 @@ import { closeDrawer, escapeHtml, formatNominalInputValue, openDrawer, parseNomi
 export function openTransactionEditor(tx, { state, onSaved }) {
   const categories = state.meta?.categories || [];
   const accounts = state.meta?.accounts || [];
+  const pockets = state.meta?.locked_pockets || [];
 
   openDrawer({
     title: "Edit Pengeluaran",
@@ -44,6 +45,24 @@ export function openTransactionEditor(tx, { state, onSaved }) {
                 .join("")}
             </select>
           </div>
+          ${
+            pockets.length
+              ? `
+            <div class="field field-full">
+              <label for="edit-tx-pocket">Ambil dari Pos Terkunci (Opsional)</label>
+              <select id="edit-tx-pocket" name="locked_pocket_id" class="select">
+                <option value="">Tidak (pakai budget harian)</option>
+                ${pockets
+                  .map(
+                    (p) =>
+                      `<option value="${p.id}" ${p.id === tx.locked_pocket_id ? "selected" : ""}>${escapeHtml(p.name)} (Sisa ${escapeHtml(p.remaining_amount_formatted)})</option>`
+                  )
+                  .join("")}
+              </select>
+            </div>
+          `
+              : ""
+          }
           <div class="field field-full">
             <label for="edit-tx-desc">Catatan</label>
             <input id="edit-tx-desc" name="description" type="text" class="input" value="${escapeHtml(tx.description)}" placeholder="Contoh: Makan siang" />
@@ -79,6 +98,7 @@ export function openTransactionEditor(tx, { state, onSaved }) {
             amount: parsedAmount,
             category_id: fd.get("category_id") ? Number(fd.get("category_id")) : null,
             account_id: fd.get("account_id") ? Number(fd.get("account_id")) : null,
+            locked_pocket_id: fd.get("locked_pocket_id") ? Number(fd.get("locked_pocket_id")) : null,
             description: String(fd.get("description") || ""),
             is_reward: fd.get("is_reward") === "on",
             is_complete: true,
@@ -192,9 +212,13 @@ export function openAccountEditor(account, { state, onSaved }) {
 
 export function openBudgetPeriodEditor(period, { onSaved }) {
   const isExisting = Boolean(period.exists ?? period.id ?? period.monthly_budget > 0);
+  const mm = String(period.month).padStart(2, "0");
+  const lastDay = new Date(period.year, period.month, 0).getDate();
+  const minDate = `${period.year}-${mm}-01`;
+  const maxDate = `${period.year}-${mm}-${String(lastDay).padStart(2, "0")}`;
   openDrawer({
     title: `Atur Target Budget ${period.label}`,
-    subtitle: "Menentukan jatah harian, kontrol rollover, dan pembagian sisa akhir bulan.",
+    subtitle: "Menentukan jatah harian, cutoff tanggal mulai, rollover, dan pembagian sisa akhir bulan.",
     html: `
       <form id="drawer-period-form">
         <div class="form-grid">
@@ -205,6 +229,11 @@ export function openBudgetPeriodEditor(period, { onSaved }) {
           <div class="field">
             <label for="bp-daily">Budget Dasar Harian (Rp)</label>
             <input id="bp-daily" name="default_daily_budget" type="text" class="input num" value="${isExisting ? formatNominalInputValue(period.default_daily_budget, { keepZero: false }) : ""}" placeholder="Contoh: 100.000" inputmode="decimal" data-nominal required />
+          </div>
+          <div class="field field-full">
+            <label for="bp-eff-start">Mulai Efektif Periode (Opsional, kosong = tanggal 1)</label>
+            <input id="bp-eff-start" name="effective_start_date" type="date" class="input" min="${minDate}" max="${maxDate}" value="${escapeHtml(period.effective_start_date || "")}" />
+            <div class="form-hint">Tanggal sebelum mulai efektif tidak menghasilkan rollover semu dan tidak masuk burn rate.</div>
           </div>
           <div class="field">
             <label for="bp-sav">Porsi Tabungan (%)</label>
@@ -256,6 +285,7 @@ export function openBudgetPeriodEditor(period, { onSaved }) {
         const maxRewRaw = String(fd.get("maximum_reward") || "").trim();
         const rollCapRaw = String(fd.get("max_daily_rollover_cap") || "").trim();
         const protRaw = String(fd.get("protected_savings_buffer") || "").trim();
+        const effStartRaw = String(fd.get("effective_start_date") || "").trim();
         btn.disabled = true;
         try {
           const res = await api.saveBudgetPeriod(period.year, period.month, {
@@ -268,6 +298,8 @@ export function openBudgetPeriodEditor(period, { onSaved }) {
             rollover_release_percentage: Number(fd.get("rollover_release_percentage") || 100),
             max_daily_rollover_cap: rollCapRaw ? (parseNominal(rollCapRaw) ?? 0) : 0,
             protected_savings_buffer: protRaw ? (parseNominal(protRaw) ?? 0) : 0,
+            effective_start_date: effStartRaw || null,
+            update_effective_start_date: true,
           });
           showToast(res.message, { type: "success" });
           closeDrawer();

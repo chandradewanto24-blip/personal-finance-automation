@@ -32,6 +32,7 @@ from web.deps import (
     serialize_account,
     serialize_kpi,
     serialize_ledger_summary,
+    serialize_locked_pocket,
     serialize_period,
     serialize_projection,
     trigger_sheets_sync_after_write,
@@ -62,6 +63,7 @@ def get_dashboard(
     period_exists = saved_period is not None
     all_periods = service.list_budget_periods()
     all_accounts = service.list_accounts(active_only=True)
+    locked_pockets = service.list_locked_pockets(active_only=True)
 
     snapshot = service.get_dashboard_snapshot(y, m, as_of_date=ref_date)
     ms = snapshot.monthly_summary
@@ -95,10 +97,15 @@ def get_dashboard(
         hero_remaining = to_money_number(
             to_money_decimal(hero_available) - to_money_decimal(hero_actual)
         )
-        if not focus.is_elapsed:
+        if getattr(focus, "is_before_cutoff", False):
+            hero_tone = "neutral"
+            hero_status = "Sebelum Mulai / Di-cutoff"
+            eff_lbl = format_indonesian_date(bp.effective_start_date) if bp.effective_start_date else "-"
+            hero_subtitle = f"Periode efektif dimulai {eff_lbl}."
+        elif not focus.is_elapsed:
             hero_tone = "neutral"
             hero_status = "Belum Dimulai"
-            hero_subtitle = f"Budget dasar harian {format_rupiah(hero_base)} siap dipakai mulai awal bulan."
+            hero_subtitle = f"Budget dasar harian {format_rupiah(hero_base)} siap dipakai mulai periode berjalan."
         elif hero_remaining < 0:
             hero_tone = "red"
             hero_status = "Lewat Jatah Hari Ini"
@@ -138,11 +145,17 @@ def get_dashboard(
     util_pct_display = float(ms.budget_utilization_pct) if period_exists else 0.0
     default_daily_display = to_money_number(ms.default_daily_budget) if period_exists else 0
 
+    locked_exp_v = to_money_number(getattr(ms, "locked_pocket_expense", 0))
+    eff_start_dt = getattr(bp, "effective_start_date", None)
+    active_days_val = int(getattr(ms, "active_days_in_month", 0) or ms.total_days_in_month)
     monthly_summary_payload = {
         "year": ms.year,
         "month": ms.month,
         "month_label": format_month_year(ms.year, ms.month),
         "period_status": ms.period_status,
+        "effective_start_date": eff_start_dt.isoformat() if eff_start_dt else None,
+        "effective_start_date_label": format_indonesian_date(eff_start_dt) if eff_start_dt else "",
+        "active_days_in_month": active_days_val,
         "monthly_budget": monthly_budget_display,
         "monthly_budget_formatted": format_rupiah(monthly_budget_display),
         "default_daily_budget": default_daily_display,
@@ -151,6 +164,8 @@ def get_dashboard(
         "core_budget_expense_formatted": format_rupiah(ms.core_budget_expense),
         "reward_expense": to_money_number(ms.reward_expense),
         "reward_expense_formatted": format_rupiah(ms.reward_expense),
+        "locked_pocket_expense": locked_exp_v,
+        "locked_pocket_expense_formatted": format_rupiah(locked_exp_v),
         "total_cash_outflow": to_money_number(ms.total_cash_outflow),
         "total_cash_outflow_formatted": format_rupiah(ms.total_cash_outflow),
         "total_cash_inflow": to_money_number(ms.total_cash_inflow),
@@ -215,6 +230,7 @@ def get_dashboard(
         eff_v = to_money_number(d.effective_available_today) if period_exists else 0
         act_v = to_money_number(d.actual_today)
         rew_v = to_money_number(d.reward_spending_today)
+        locked_v = to_money_number(getattr(d, "locked_pocket_spending_today", 0))
         close_roll_v = to_money_number(d.closing_rollover) if period_exists else 0
         daily_rows.append(
             {
@@ -222,6 +238,7 @@ def get_dashboard(
                 "day": d.target_date.day,
                 "date_label": format_indonesian_date(d.target_date),
                 "is_elapsed": bool(d.is_elapsed),
+                "is_before_cutoff": bool(getattr(d, "is_before_cutoff", False)),
                 "status_label": "Belum Diatur" if not period_exists else st_lbl,
                 "status_code": "future" if not period_exists else st_code,
                 "status_tone": "neutral" if not period_exists else d.status_tone,
@@ -238,6 +255,8 @@ def get_dashboard(
                 "actual_short": format_rupiah_short(act_v),
                 "reward_spending_today": rew_v,
                 "reward_formatted": format_rupiah(rew_v),
+                "locked_pocket_spending_today": locked_v,
+                "locked_pocket_formatted": format_rupiah(locked_v),
                 "total_cash_outflow_today": to_money_number(d.total_cash_outflow_today),
                 "closing_rollover": close_roll_v,
                 "closing_rollover_formatted": (
@@ -416,18 +435,20 @@ def get_dashboard(
     projection_payload = serialize_projection(projection_obj, period_exists=period_exists)
 
     saved_allocs = service.list_budget_allocations(y, m)
-    spent_by_cat = {
-        item.category_id: to_money_number(item.total_amount)
+    breakdown_by_cat = {
+        item.category_id: item
         for item in snapshot.category_breakdown
         if item.category_id is not None
     }
-    days_in_month = max(1, int(ms.total_days_in_month))
+    divisor_days = max(1, active_days_val)
     bp_monthly_d = to_money_decimal(bp.monthly_budget)
     is_whole_bp = bp_monthly_d == bp_monthly_d.to_integral_value()
     category_allocations_payload = []
+    seen_alloc_cat_ids: set[int] = set()
     for al in saved_allocs:
         if al.percentage <= 0 and al.allocated_amount <= 0:
             continue
+        seen_alloc_cat_ids.add(int(al.category_id))
         if to_money_decimal(al.allocated_amount) > Decimal("0.00"):
             alloc_d = to_money_decimal(al.allocated_amount)
         elif is_whole_bp:
@@ -435,13 +456,16 @@ def get_dashboard(
         else:
             alloc_d = (bp_monthly_d * Decimal(int(al.percentage))) / Decimal(100)
         alloc_amt = to_money_number(alloc_d)
-        spent_amt = to_money_number(spent_by_cat.get(al.category_id, 0))
+        b_item = breakdown_by_cat.get(al.category_id)
+        spent_amt = to_money_number(b_item.total_amount) if b_item else 0
+        tx_cnt = int(b_item.transaction_count) if b_item else 0
+        pct_of_spend = round(float(b_item.percentage_of_expenses), 1) if b_item else 0.0
         spent_d = to_money_decimal(spent_amt)
         rem_amt = to_money_number(alloc_d - spent_d)
         daily_amt = (
-            to_money_number(int(alloc_d) // days_in_month)
+            to_money_number(int(alloc_d) // divisor_days)
             if (is_whole_bp and alloc_d == alloc_d.to_integral_value())
-            else to_money_number(alloc_d / Decimal(days_in_month))
+            else to_money_number(alloc_d / Decimal(divisor_days))
         )
         used_pct = round(float((spent_d * Decimal(100)) / alloc_d), 1) if alloc_d > Decimal("0.00") else 0.0
         category_allocations_payload.append(
@@ -455,10 +479,38 @@ def get_dashboard(
                 "daily_formatted": format_rupiah(daily_amt),
                 "spent_amount": spent_amt,
                 "spent_formatted": format_rupiah(spent_amt),
+                "transaction_count": tx_cnt,
+                "pct_of_spending": pct_of_spend,
                 "remaining_amount": rem_amt,
                 "remaining_formatted": format_signed_rupiah(rem_amt),
                 "used_pct": used_pct,
                 "is_over": spent_d > alloc_d,
+            }
+        )
+
+    unified_categories = list(category_allocations_payload)
+    for item in snapshot.category_breakdown:
+        cid = item.category_id
+        if cid is not None and cid in seen_alloc_cat_ids:
+            continue
+        spent_amt = to_money_number(item.total_amount)
+        unified_categories.append(
+            {
+                "category_id": cid,
+                "category_name": sanitize_copy(item.category_name),
+                "percentage": 0,
+                "allocated_amount": 0,
+                "allocated_formatted": "Rp0",
+                "daily_amount": 0,
+                "daily_formatted": "Rp0",
+                "spent_amount": spent_amt,
+                "spent_formatted": format_rupiah(spent_amt),
+                "transaction_count": int(item.transaction_count),
+                "pct_of_spending": round(float(item.percentage_of_expenses), 1),
+                "remaining_amount": to_money_number(-to_money_decimal(spent_amt)),
+                "remaining_formatted": format_signed_rupiah(-to_money_decimal(spent_amt)),
+                "used_pct": 0.0,
+                "is_over": False,
             }
         )
 
@@ -498,6 +550,8 @@ def get_dashboard(
             },
             "projection": projection_payload,
             "category_allocations": category_allocations_payload,
+            "unified_categories": unified_categories,
+            "locked_pockets": [serialize_locked_pocket(p) for p in locked_pockets],
             "monthly_summary": monthly_summary_payload,
             "ledger_summary": serialize_ledger_summary(snapshot.ledger_summary),
             "charts": {

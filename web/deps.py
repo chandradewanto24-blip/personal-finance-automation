@@ -13,11 +13,14 @@ from config.settings import (
     APP_VERSION,
     ASSET_GROUP_LABELS,
     DEFAULT_FIXED_ASSET_CATEGORIES,
+    DEFAULT_GEMINI_MODEL,
     DEFAULT_GOAL_CATEGORIES,
     DEFAULT_INCOME_SOURCES,
     DEFAULT_INVESTMENT_CATEGORIES,
     DEFAULT_LIABILITY_CATEGORIES,
+    DEFAULT_LIQUID_ASSET_CATEGORIES,
     LIABILITY_GROUP_LABELS,
+    LOCKED_POCKET_TYPE_LABELS,
     REIMBURSEMENT_DIRECTION_LABELS,
     get_app_pin,
     get_database_backend,
@@ -35,19 +38,27 @@ from models.domain import (
     Category,
     FinancialCheckupReport,
     FinancialGoal,
+    FinancialGoalContribution,
     FinancialRatioResult,
     IncomeEntry,
     KpiMetric,
     LedgerSummary,
+    LockedPocket,
     NetWorthSnapshot,
     ProjectionInsights,
     ReimbursementEntry,
+    ReimbursementPayment,
+    SplitBill,
     Transaction,
     WealthAsset,
+    WealthAssetMovement,
+    WealthCustomCategory,
     WealthLiability,
 )
 from models.validators import ValidationError, validate_rupiah_amount
 from services.budget_service import BudgetControlService
+from services.receipt_scanner import format_split_bill_share_text
+from utils.date_utils import get_today_wib
 from utils.formatting import (
     MoneyAmount,
     format_indonesian_date,
@@ -66,12 +77,7 @@ from utils.period_selection import (
 # Mengamankan operasi reset/seed SQLite agar tidak terjadi lock race saat request paralel.
 SANDBOX_LOCK = threading.RLock()
 
-QUICK_INPUT_SAMPLES: tuple[dict[str, str], ...] = (
-    {"label": "Makan siang 35rb", "text": "makan siang 35rb"},
-    {"label": "Kopi reward 45k", "text": "kopi 45k reward"},
-    {"label": "Gaji masuk 8.5jt", "text": "gaji bulanan 8.5jt"},
-    {"label": "Transfer + admin", "text": "tf bca ke gopay 200rb admin 2500"},
-)
+QUICK_INPUT_SAMPLES: tuple[dict[str, str], ...] = ()
 
 KPI_FRIENDLY_LABELS: dict[str, str] = {
     "budget_utilization": "Budget Terpakai",
@@ -223,13 +229,17 @@ def get_storage_info(service: BudgetControlService) -> dict[str, Any]:
     }
 
 
-def get_receipt_scanner_info() -> dict[str, Any]:
+def get_receipt_scanner_info(service: BudgetControlService | None = None) -> dict[str, Any]:
     """Status konfigurasi fitur Scan Struk / Screenshot Gemini Vision."""
     configured = is_receipt_scanner_configured()
-    model = get_gemini_model()
+    override = service.get_ai_model_override() if service is not None else ""
+    model = get_gemini_model(override or None)
     return {
         "configured": configured,
         "model": model,
+        "active_model": model,
+        "model_override": override,
+        "default_model": DEFAULT_GEMINI_MODEL,
         "status_label": f"Aktif ({model})" if configured else "Belum dipasang",
         "message": (
             f"Scan Struk AI aktif memakai model {model}."
@@ -295,8 +305,8 @@ def resolve_period_and_date(
     month: int | None = None,
     as_of_date: str | None = None,
 ) -> tuple[int, int, date]:
-    """Menentukan (year, month, reference_date) aktif dari query atau default periode."""
-    ref_date = parse_iso_date(as_of_date, fallback=date.today(), field_name="Tanggal acuan")
+    """Menentukan (year, month, reference_date) aktif dari query atau default periode berbasis WIB."""
+    ref_date = parse_iso_date(as_of_date, fallback=get_today_wib(), field_name="Tanggal acuan")
     if year is not None and month is not None:
         if year < 2000 or year > 2100 or month < 1 or month > 12:
             raise ValidationError("Periode tahun atau bulan tidak valid.")
@@ -317,6 +327,7 @@ def serialize_period(period: BudgetPeriod, *, exists: bool = True) -> dict[str, 
     mr = to_money_number(period.maximum_reward)
     cap = to_money_number(period.max_daily_rollover_cap) if period.max_daily_rollover_cap else 0
     psb = to_money_number(period.protected_savings_buffer)
+    eff = getattr(period, "effective_start_date", None)
     return {
         "id": period.id,
         "year": period.year,
@@ -338,6 +349,8 @@ def serialize_period(period: BudgetPeriod, *, exists: bool = True) -> dict[str, 
         "protected_savings_buffer": psb,
         "protected_savings_buffer_formatted": format_rupiah(psb),
         "funding_mode": period.funding_mode,
+        "effective_start_date": eff.isoformat() if eff else None,
+        "effective_start_date_label": format_indonesian_date(eff) if eff else "",
         "period_closed": bool(period.period_closed),
         "closed_at": _iso_dt(period.closed_at),
         "reward_disbursed_at": _iso_dt(period.reward_disbursed_at),
@@ -350,6 +363,28 @@ def serialize_category(cat: Category) -> dict[str, Any]:
         "name": cat.name,
         "transaction_type": cat.transaction_type,
         "is_active": bool(cat.is_active),
+    }
+
+
+def serialize_locked_pocket(pocket: LockedPocket) -> dict[str, Any]:
+    alloc = to_money_number(pocket.allocated_amount)
+    spent = to_money_number(pocket.spent_amount)
+    rem = to_money_number(pocket.remaining_amount)
+    return {
+        "id": pocket.id,
+        "name": sanitize_copy(pocket.name),
+        "pocket_type": pocket.pocket_type,
+        "pocket_type_label": LOCKED_POCKET_TYPE_LABELS.get(pocket.pocket_type, pocket.pocket_type),
+        "allocated_amount": alloc,
+        "allocated_amount_formatted": format_rupiah(alloc),
+        "spent_amount": spent,
+        "spent_amount_formatted": format_rupiah(spent),
+        "remaining_amount": rem,
+        "remaining_amount_formatted": format_rupiah(rem),
+        "account_id": pocket.account_id,
+        "account_name": sanitize_copy(pocket.account_name or ""),
+        "notes": sanitize_copy(pocket.notes or ""),
+        "is_active": bool(pocket.is_active),
     }
 
 
@@ -380,6 +415,20 @@ def serialize_ledger_summary(summary: LedgerSummary | None) -> dict[str, Any]:
             "savings_balance_formatted": format_rupiah(0),
             "reward_wallet_balance": 0,
             "reward_wallet_balance_formatted": format_rupiah(0),
+            "locked_savings_buffer_total": 0,
+            "locked_savings_buffer_total_formatted": format_rupiah(0),
+            "locked_obligation_total": 0,
+            "locked_obligation_total_formatted": format_rupiah(0),
+            "locked_other_total": 0,
+            "locked_other_total_formatted": format_rupiah(0),
+            "locked_pocket_total": 0,
+            "locked_pocket_total_formatted": format_rupiah(0),
+            "free_liquid_balance": 0,
+            "free_liquid_balance_formatted": format_rupiah(0),
+            "active_receivables_total": 0,
+            "active_receivables_total_formatted": format_rupiah(0),
+            "active_payables_total": 0,
+            "active_payables_total_formatted": format_rupiah(0),
             "active_account_count": 0,
             "accounts": [],
         }
@@ -387,6 +436,13 @@ def serialize_ledger_summary(summary: LedgerSummary | None) -> dict[str, Any]:
     liq = to_money_number(summary.liquid_balance)
     sav = to_money_number(summary.savings_balance)
     rew = to_money_number(summary.reward_wallet_balance)
+    lsav = to_money_number(summary.locked_savings_buffer_total)
+    lobl = to_money_number(summary.locked_obligation_total)
+    loth = to_money_number(summary.locked_other_total)
+    ltot = to_money_number(summary.locked_pocket_total)
+    free_liq = to_money_number(summary.free_liquid_balance)
+    act_rec = to_money_number(summary.active_receivables_total)
+    act_pay = to_money_number(summary.active_payables_total)
     return {
         "total_net_worth": tnw,
         "total_net_worth_formatted": format_rupiah(tnw),
@@ -396,6 +452,20 @@ def serialize_ledger_summary(summary: LedgerSummary | None) -> dict[str, Any]:
         "savings_balance_formatted": format_rupiah(sav),
         "reward_wallet_balance": rew,
         "reward_wallet_balance_formatted": format_rupiah(rew),
+        "locked_savings_buffer_total": lsav,
+        "locked_savings_buffer_total_formatted": format_rupiah(lsav),
+        "locked_obligation_total": lobl,
+        "locked_obligation_total_formatted": format_rupiah(lobl),
+        "locked_other_total": loth,
+        "locked_other_total_formatted": format_rupiah(loth),
+        "locked_pocket_total": ltot,
+        "locked_pocket_total_formatted": format_rupiah(ltot),
+        "free_liquid_balance": free_liq,
+        "free_liquid_balance_formatted": format_rupiah(free_liq),
+        "active_receivables_total": act_rec,
+        "active_receivables_total_formatted": format_rupiah(act_rec),
+        "active_payables_total": act_pay,
+        "active_payables_total_formatted": format_rupiah(act_pay),
         "active_account_count": int(summary.active_account_count),
         "accounts": [serialize_account(a) for a in summary.accounts],
     }
@@ -413,6 +483,9 @@ def serialize_transaction(tx: Transaction) -> dict[str, Any]:
         "category_name": tx.category_name or "Tanpa Kategori",
         "account_id": tx.account_id,
         "account_name": tx.account_name or "Tanpa Akun",
+        "locked_pocket_id": getattr(tx, "locked_pocket_id", None),
+        "locked_pocket_name": sanitize_copy(getattr(tx, "locked_pocket_name", None) or ""),
+        "split_bill_id": getattr(tx, "split_bill_id", None),
         "description": tx.description or "",
         "is_reward": bool(tx.is_reward),
         "is_complete": bool(tx.is_complete),
@@ -538,10 +611,34 @@ def serialize_projection(proj: ProjectionInsights, *, period_exists: bool = True
     }
 
 
+def serialize_reimbursement_payment(p: ReimbursementPayment) -> dict[str, Any]:
+    amt = to_money_number(p.amount)
+    return {
+        "id": p.id,
+        "reimbursement_id": p.reimbursement_id,
+        "account_id": p.account_id,
+        "account_name": sanitize_copy(p.account_name or ""),
+        "payment_date": p.payment_date.isoformat(),
+        "date_label": format_indonesian_date(p.payment_date),
+        "amount": amt,
+        "amount_formatted": format_rupiah(amt),
+        "notes": sanitize_copy(p.notes or ""),
+    }
+
+
 def serialize_reimbursement(item: ReimbursementEntry) -> dict[str, Any]:
     tot = to_money_number(item.total_amount)
     pers = to_money_number(item.personal_share)
     reimb = to_money_number(item.reimbursable_amount)
+    paid = to_money_number(getattr(item, "paid_amount", 0))
+    rem = to_money_number(max(to_money_decimal(0), to_money_decimal(reimb) - to_money_decimal(paid)))
+    due_dt = getattr(item, "due_date", None)
+    payments = list(getattr(item, "payments", []) or [])
+    status_lbl = (
+        "Lunas"
+        if item.status == "settled"
+        else ("Sebagian" if item.status == "partial" else "Belum Lunas")
+    )
     return {
         "id": item.id,
         "direction": item.direction,
@@ -558,17 +655,145 @@ def serialize_reimbursement(item: ReimbursementEntry) -> dict[str, Any]:
         "personal_share_formatted": format_rupiah(pers),
         "reimbursable_amount": reimb,
         "reimbursable_amount_formatted": format_rupiah(reimb),
+        "paid_amount": paid,
+        "paid_amount_formatted": format_rupiah(paid),
+        "remaining_amount": rem,
+        "remaining_amount_formatted": format_rupiah(rem),
         "split_count": int(item.split_count),
         "account_id": item.account_id,
         "account_name": sanitize_copy(item.account_name or "Tanpa Akun"),
         "linked_transaction_id": item.linked_transaction_id,
+        "due_date": due_dt.isoformat() if due_dt else None,
+        "due_date_label": format_indonesian_date(due_dt) if due_dt else "",
+        "debt_category": sanitize_copy(getattr(item, "debt_category", "") or ""),
+        "split_bill_id": getattr(item, "split_bill_id", None),
         "status": item.status,
-        "status_label": "Lunas" if item.status == "settled" else "Belum Lunas",
+        "status_label": status_lbl,
         "settlement_account_id": item.settlement_account_id,
         "settlement_account_name": sanitize_copy(item.settlement_account_name or ""),
         "settlement_date": item.settlement_date.isoformat() if item.settlement_date else None,
         "settlement_date_label": format_indonesian_date(item.settlement_date) if item.settlement_date else "",
         "settled_at": _iso_dt(item.settled_at),
+        "payments": [serialize_reimbursement_payment(p) for p in payments],
+    }
+
+
+def serialize_split_bill(sb: SplitBill) -> dict[str, Any]:
+    sub = to_money_number(sb.subtotal)
+    tax = to_money_number(sb.tax_amount)
+    srv = to_money_number(sb.service_amount)
+    fee = to_money_number(sb.fee_amount)
+    disc = to_money_number(sb.discount_amount)
+    gt = to_money_number(sb.grand_total)
+    pers = to_money_number(sb.personal_share)
+    share_payload = {
+        "merchant": sb.merchant,
+        "transaction_date": sb.transaction_date.isoformat(),
+        "payer_type": sb.payer_type,
+        "payer_name": sb.payer_name,
+        "account_name": sb.account_name or "",
+        "destination_account_info": sb.destination_account_info or "",
+        "subtotal": sub,
+        "tax_amount": tax,
+        "service_amount": srv,
+        "fee_amount": fee,
+        "discount_amount": disc,
+        "grand_total": gt,
+        "shares": sb.shares,
+        "notes": sb.notes or "",
+    }
+    return {
+        "id": sb.id,
+        "transaction_date": sb.transaction_date.isoformat(),
+        "date_label": format_indonesian_date(sb.transaction_date),
+        "merchant": sanitize_copy(sb.merchant),
+        "category_id": sb.category_id,
+        "category_name": sanitize_copy(sb.category_name or "Tanpa Kategori"),
+        "payer_type": sb.payer_type,
+        "payer_name": sanitize_copy(sb.payer_name),
+        "account_id": sb.account_id,
+        "account_name": sanitize_copy(sb.account_name or ""),
+        "subtotal": sub,
+        "subtotal_formatted": format_rupiah(sub),
+        "tax_amount": tax,
+        "tax_amount_formatted": format_rupiah(tax),
+        "service_amount": srv,
+        "service_amount_formatted": format_rupiah(srv),
+        "fee_amount": fee,
+        "fee_amount_formatted": format_rupiah(fee),
+        "discount_amount": disc,
+        "discount_amount_formatted": format_rupiah(disc),
+        "grand_total": gt,
+        "grand_total_formatted": format_rupiah(gt),
+        "personal_share": pers,
+        "personal_share_formatted": format_rupiah(pers),
+        "distribution_mode": sb.distribution_mode,
+        "participants": list(sb.participants),
+        "shares": list(sb.shares),
+        "items": [
+            {
+                "id": it.id,
+                "item_name": sanitize_copy(it.item_name),
+                "qty": float(it.qty),
+                "unit_price": to_money_number(it.unit_price),
+                "unit_price_formatted": format_rupiah(it.unit_price),
+                "subtotal": to_money_number(it.subtotal),
+                "subtotal_formatted": format_rupiah(it.subtotal),
+                "assignments": list(it.assignments),
+            }
+            for it in sb.items
+        ],
+        "linked_transaction_id": sb.linked_transaction_id,
+        "destination_account_info": sanitize_copy(sb.destination_account_info or ""),
+        "notes": sanitize_copy(sb.notes or ""),
+        "share_text": format_split_bill_share_text(share_payload),
+    }
+
+
+def serialize_wealth_custom_category(cat: WealthCustomCategory) -> dict[str, Any]:
+    parent_label = (
+        ASSET_GROUP_LABELS.get(cat.parent_group)
+        or LIABILITY_GROUP_LABELS.get(cat.parent_group)
+        or "Target Finansial"
+    )
+    return {
+        "id": cat.id,
+        "entity_type": cat.entity_type,
+        "name": sanitize_copy(cat.name),
+        "parent_group": cat.parent_group,
+        "parent_group_label": parent_label,
+        "is_active": bool(cat.is_active),
+    }
+
+
+def serialize_wealth_asset_movement(mv: WealthAssetMovement) -> dict[str, Any]:
+    amt = to_money_number(mv.amount)
+    prev_v = to_money_number(mv.previous_value)
+    new_v = to_money_number(mv.new_value)
+    delta = to_money_number(mv.delta_value)
+    type_labels = {
+        "topup": "Top Up",
+        "withdraw": "Tarik Dana",
+        "revalue": "Update Nilai Pasar",
+    }
+    return {
+        "id": mv.id,
+        "asset_id": mv.asset_id,
+        "movement_type": mv.movement_type,
+        "movement_type_label": type_labels.get(mv.movement_type, mv.movement_type),
+        "amount": amt,
+        "amount_formatted": format_rupiah(amt),
+        "previous_value": prev_v,
+        "previous_value_formatted": format_rupiah(prev_v),
+        "new_value": new_v,
+        "new_value_formatted": format_rupiah(new_v),
+        "delta_value": delta,
+        "delta_value_formatted": format_signed_rupiah(delta),
+        "account_id": mv.account_id,
+        "account_name": sanitize_copy(mv.account_name or ""),
+        "movement_date": mv.movement_date.isoformat() if mv.movement_date else "",
+        "date_label": format_indonesian_date(mv.movement_date) if mv.movement_date else "",
+        "notes": sanitize_copy(mv.notes or ""),
     }
 
 
@@ -672,6 +897,24 @@ def serialize_financial_goal(item: FinancialGoal) -> dict[str, Any]:
         "target_date": item.target_date.isoformat() if item.target_date else None,
         "target_date_label": format_indonesian_date(item.target_date) if item.target_date else "",
         "notes": sanitize_copy(item.notes or ""),
+        "linked_account_id": getattr(item, "linked_account_id", None),
+        "linked_pocket_id": getattr(item, "linked_pocket_id", None),
+        "linked_asset_id": getattr(item, "linked_asset_id", None),
+    }
+
+
+def serialize_goal_contribution(c: FinancialGoalContribution) -> dict[str, Any]:
+    amt = to_money_number(c.amount)
+    return {
+        "id": c.id,
+        "goal_id": c.goal_id,
+        "amount": amt,
+        "amount_formatted": format_rupiah(amt),
+        "account_id": c.account_id,
+        "account_name": sanitize_copy(c.account_name or ""),
+        "contribution_date": c.contribution_date.isoformat() if c.contribution_date else "",
+        "date_label": format_indonesian_date(c.contribution_date) if c.contribution_date else "",
+        "notes": sanitize_copy(c.notes or ""),
     }
 
 
@@ -749,7 +992,7 @@ def serialize_financial_checkup(
 
 def build_meta_payload(service: BudgetControlService, *, as_of_date: date | None = None) -> dict[str, Any]:
     """Menyusun metadata shell global untuk header, pemilih periode, dan form dropdown."""
-    today = as_of_date or date.today()
+    today = as_of_date or get_today_wib()
     periods = service.list_budget_periods()
     def_y, def_m = resolve_default_active_period(periods, today)
     period_options = build_period_options(periods, today)
@@ -772,7 +1015,12 @@ def build_meta_payload(service: BudgetControlService, *, as_of_date: date | None
 
     categories_active = service.list_categories(active_only=True)
     accounts_active = service.list_accounts(active_only=True)
-    open_reimbursements = service.list_reimbursements(status="open")
+    locked_pockets_active = service.list_locked_pockets(active_only=True)
+    all_reimbursements = service.list_reimbursements()
+    open_reimbursements = [
+        r for r in all_reimbursements if r.deleted_at is None and r.status in ("open", "partial")
+    ]
+    wealth_custom_cats = service.list_wealth_custom_categories()
     storage = get_storage_info(service)
 
     return sanitize_payload(
@@ -790,20 +1038,28 @@ def build_meta_payload(service: BudgetControlService, *, as_of_date: date | None
             "periods": serialized_periods,
             "categories": [serialize_category(c) for c in categories_active],
             "accounts": [serialize_account(a) for a in accounts_active],
+            "locked_pockets": [serialize_locked_pocket(p) for p in locked_pockets_active],
+            "locked_pocket_types": [
+                {"value": k, "label": v} for k, v in LOCKED_POCKET_TYPE_LABELS.items()
+            ],
             "account_types": [
                 {"value": k, "label": v} for k, v in ACCOUNT_TYPE_LABELS.items()
             ],
             "income_sources": list(DEFAULT_INCOME_SOURCES),
-            "quick_samples": list(QUICK_INPUT_SAMPLES),
+            "quick_samples": [],
             "open_reimbursements_count": len(open_reimbursements),
             "pin_enabled": bool(get_app_pin()),
-            "receipt_scanner": get_receipt_scanner_info(),
+            "receipt_scanner": get_receipt_scanner_info(service),
             "asset_categories": {
+                "liquid": list(DEFAULT_LIQUID_ASSET_CATEGORIES),
                 "investment": list(DEFAULT_INVESTMENT_CATEGORIES),
                 "fixed": list(DEFAULT_FIXED_ASSET_CATEGORIES),
             },
             "liability_categories": list(DEFAULT_LIABILITY_CATEGORIES),
             "goal_categories": list(DEFAULT_GOAL_CATEGORIES),
+            "wealth_custom_categories": [
+                serialize_wealth_custom_category(c) for c in wealth_custom_cats
+            ],
             "reimbursement_directions": [
                 {"value": k, "label": v} for k, v in REIMBURSEMENT_DIRECTION_LABELS.items()
             ],

@@ -40,11 +40,19 @@ ACCOUNT_TYPE_LABELS: dict[str, str] = {
     "reward_wallet": "Dompet Reward",
 }
 
-ALLOWED_ASSET_GROUPS: tuple[str, ...] = ("investment", "fixed")
+ALLOWED_ASSET_GROUPS: tuple[str, ...] = ("liquid", "investment", "fixed")
 ASSET_GROUP_LABELS: dict[str, str] = {
+    "liquid": "Kas Likuid",
     "investment": "Aset Investasi",
     "fixed": "Aset Tetap",
 }
+
+DEFAULT_LIQUID_ASSET_CATEGORIES: tuple[str, ...] = (
+    "Kas Cadangan",
+    "Valas / Mata Uang Asing",
+    "Rekening Darurat",
+    "Kas Likuid Lainnya",
+)
 
 DEFAULT_INVESTMENT_CATEGORIES: tuple[str, ...] = (
     "Emas",
@@ -62,6 +70,17 @@ DEFAULT_FIXED_ASSET_CATEGORIES: tuple[str, ...] = (
     "Properti",
     "Aset Tetap Lainnya",
 )
+
+ALLOWED_LOCKED_POCKET_TYPES: tuple[str, ...] = (
+    "savings_buffer",
+    "routine_obligation",
+    "other",
+)
+LOCKED_POCKET_TYPE_LABELS: dict[str, str] = {
+    "savings_buffer": "Tabungan / Buffer",
+    "routine_obligation": "Kewajiban Rutin",
+    "other": "Lainnya",
+}
 
 ALLOWED_LIABILITY_GROUPS: tuple[str, ...] = ("short_term", "long_term")
 LIABILITY_GROUP_LABELS: dict[str, str] = {
@@ -81,8 +100,8 @@ DEFAULT_LIABILITY_CATEGORIES: tuple[str, ...] = (
 
 ALLOWED_REIMBURSEMENT_DIRECTIONS: tuple[str, ...] = ("receivable", "payable")
 REIMBURSEMENT_DIRECTION_LABELS: dict[str, str] = {
-    "receivable": "Saya Talangin (Piutang)",
-    "payable": "Ditalangin Teman (Utang)",
+    "receivable": "Piutang (Orang Lain Berutang)",
+    "payable": "Utang (Saya Berutang)",
 }
 
 DEFAULT_GOAL_CATEGORIES: tuple[str, ...] = (
@@ -95,7 +114,15 @@ DEFAULT_GOAL_CATEGORIES: tuple[str, ...] = (
     "Target Lainnya",
 )
 
-DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+APP_TIMEZONE = "Asia/Jakarta"
+
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
+GEMINI_FALLBACK_MODELS: tuple[str, ...] = (
+    "gemini-3.5-flash-lite",
+    "gemini-2.5-flash",
+    "gemini-2.5-flash-lite",
+    "gemini-2.0-flash",
+)
 
 
 
@@ -280,7 +307,28 @@ DEFAULT_SETTINGS_RECORDS: tuple[tuple[str, str, str], ...] = (
         str(REWARD_POLICY.min_daily_adherence_pct),
         "Minimal konsistensi harian (%) supaya reward bulanan bisa dibuka.",
     ),
+    (
+        "gemini_model_override",
+        "",
+        "Override opsional nama model Gemini Vision untuk scan struk dan split bill.",
+    ),
+    (
+        "wealth_include_receivables",
+        "1",
+        "Sertakan Piutang aktif dari Buku Utang & Piutang ke Total Aset Mode Kekayaan (1=Ya, 0=Tidak).",
+    ),
+    (
+        "wealth_include_payables",
+        "1",
+        "Sertakan Utang aktif dari Buku Utang & Piutang ke Total Kewajiban Mode Kekayaan (1=Ya, 0=Tidak).",
+    ),
 )
+
+
+def get_app_timezone_name() -> str:
+    """Mengembalikan timezone aplikasi IANA aktif (bawaan: Asia/Jakarta / WIB)."""
+    raw = os.environ.get("APP_TIMEZONE", "").strip()
+    return raw or APP_TIMEZONE
 
 
 def get_database_url() -> str | None:
@@ -327,8 +375,10 @@ def get_gemini_api_key() -> str | None:
     return raw or None
 
 
-def get_gemini_model() -> str:
-    """Mengembalikan nama model Gemini Vision (bawaan: gemini-2.5-flash)."""
+def get_gemini_model(override: str | None = None) -> str:
+    """Mengembalikan nama model Gemini Vision aktif (override UI -> env GEMINI_MODEL -> default)."""
+    if override is not None and override.strip():
+        return override.strip()
     raw = os.environ.get("GEMINI_MODEL", "").strip()
     return raw or DEFAULT_GEMINI_MODEL
 

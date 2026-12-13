@@ -11,11 +11,14 @@ function buildQuery(params = {}) {
   return str ? `?${str}` : "";
 }
 
-async function request(method, path, body = null) {
+async function request(method, path, body = null, { signal = null } = {}) {
   const options = {
     method,
     headers: {},
   };
+  if (signal) {
+    options.signal = signal;
+  }
   if (body instanceof FormData) {
     options.body = body;
   } else if (body !== null) {
@@ -45,6 +48,8 @@ async function request(method, path, body = null) {
     !path.startsWith("/api/auth/") &&
     !path.endsWith("/parse") &&
     !path.endsWith("/parse-screenshot") &&
+    !path.endsWith("/parse-receipt") &&
+    !path.endsWith("/calculate") &&
     !path.endsWith("/preview") &&
     typeof window !== "undefined"
   ) {
@@ -83,12 +88,24 @@ export const api = {
     return request("POST", `/api/periods/${year}/${month}/disburse`, body);
   },
 
-  /* Visual Budget Planner */
+  /* Visual Budget Planner & Pos Terkunci */
   getBudgetPlanner(params) {
     return request("GET", `/api/budget-planner${buildQuery(params)}`);
   },
   saveBudgetPlanner(year, month, body) {
     return request("PUT", `/api/budget-planner/${year}/${month}`, body);
+  },
+  listLockedPockets() {
+    return request("GET", "/api/locked-pockets");
+  },
+  createLockedPocket(body) {
+    return request("POST", "/api/locked-pockets", body);
+  },
+  updateLockedPocket(id, body) {
+    return request("PUT", `/api/locked-pockets/${id}`, body);
+  },
+  deleteLockedPocket(id) {
+    return request("DELETE", `/api/locked-pockets/${id}`);
   },
 
   /* Kalender */
@@ -106,13 +123,13 @@ export const api = {
   commitQuickInput(body) {
     return request("POST", "/api/quick-input/commit", body);
   },
-  parseReceiptScreenshot(file, referenceDate = null) {
+  parseReceiptScreenshot(file, referenceDate = null, { signal = null } = {}) {
     const fd = new FormData();
     fd.append("file", file);
     if (referenceDate) {
       fd.append("reference_date", referenceDate);
     }
-    return request("POST", "/api/transactions/parse-screenshot", fd);
+    return request("POST", "/api/transactions/parse-screenshot", fd, { signal });
   },
   listTransactions(params) {
     return request("GET", `/api/transactions${buildQuery(params)}`);
@@ -139,7 +156,32 @@ export const api = {
     return `/api/transactions/csv/sample${buildQuery({ as_of_date: asOfDate })}`;
   },
 
-  /* Talangan, Reimburse & Split Bill */
+  /* Split Bill Ala GoPay */
+  parseSplitBillReceipt(file, referenceDate = null, { signal = null } = {}) {
+    const fd = new FormData();
+    fd.append("file", file);
+    if (referenceDate) {
+      fd.append("reference_date", referenceDate);
+    }
+    return request("POST", "/api/split-bills/parse-receipt", fd, { signal });
+  },
+  calculateSplitBill(body) {
+    return request("POST", "/api/split-bills/calculate", body);
+  },
+  listSplitBills() {
+    return request("GET", "/api/split-bills");
+  },
+  listSplitBillParticipants() {
+    return request("GET", "/api/split-bills/participants");
+  },
+  createSplitBill(body) {
+    return request("POST", "/api/split-bills", body);
+  },
+  deleteSplitBill(id) {
+    return request("DELETE", `/api/split-bills/${id}`);
+  },
+
+  /* Buku Utang & Piutang */
   listReimbursements(params) {
     return request("GET", `/api/reimbursements${buildQuery(params)}`);
   },
@@ -148,6 +190,9 @@ export const api = {
   },
   updateReimbursement(id, body) {
     return request("PUT", `/api/reimbursements/${id}`, body);
+  },
+  addReimbursementPayment(id, body) {
+    return request("POST", `/api/reimbursements/${id}/payments`, body);
   },
   settleReimbursement(id, body) {
     return request("POST", `/api/reimbursements/${id}/settle`, body);
@@ -192,11 +237,32 @@ export const api = {
   getWealthOverview(params) {
     return request("GET", `/api/wealth/overview${buildQuery(params)}`);
   },
+  listWealthCategories(params) {
+    return request("GET", `/api/wealth/categories${buildQuery(params)}`);
+  },
+  createWealthCategory(body) {
+    return request("POST", "/api/wealth/categories", body);
+  },
+  updateWealthCategory(id, body) {
+    return request("PUT", `/api/wealth/categories/${id}`, body);
+  },
+  deleteWealthCategory(id) {
+    return request("DELETE", `/api/wealth/categories/${id}`);
+  },
   createWealthAsset(body) {
     return request("POST", "/api/wealth/assets", body);
   },
   updateWealthAsset(id, body) {
     return request("PUT", `/api/wealth/assets/${id}`, body);
+  },
+  topupWealthAsset(id, body) {
+    return request("POST", `/api/wealth/assets/${id}/topup`, body);
+  },
+  withdrawWealthAsset(id, body) {
+    return request("POST", `/api/wealth/assets/${id}/withdraw`, body);
+  },
+  revalueWealthAsset(id, body) {
+    return request("POST", `/api/wealth/assets/${id}/revalue`, body);
   },
   deleteWealthAsset(id) {
     return request("DELETE", `/api/wealth/assets/${id}`);
@@ -216,8 +282,14 @@ export const api = {
   updateFinancialGoal(id, body) {
     return request("PUT", `/api/wealth/goals/${id}`, body);
   },
+  contributeFinancialGoal(id, body) {
+    return request("POST", `/api/wealth/goals/${id}/contribute`, body);
+  },
   deleteFinancialGoal(id) {
     return request("DELETE", `/api/wealth/goals/${id}`);
+  },
+  saveWealthSettings(body) {
+    return request("PUT", "/api/wealth/settings", body);
   },
   captureNetWorthSnapshot(body = {}) {
     return request("POST", "/api/wealth/snapshots/capture", body);
@@ -240,10 +312,13 @@ export const api = {
     return request("PUT", `/api/settings/periods/${year}/${month}`, body);
   },
   deleteBudgetPeriod(year, month) {
-    return request("DELETE", `/api/settings/periods/${year}/${month}`);
+    return request("DELETE", `/api/settings/periods/${year}/${month}`, {});
   },
   saveDefaults(body) {
     return request("PUT", "/api/settings/defaults", body);
+  },
+  saveAiConfig(body) {
+    return request("PUT", "/api/settings/ai-config", body);
   },
   createCategory(body) {
     return request("POST", "/api/settings/categories", body);

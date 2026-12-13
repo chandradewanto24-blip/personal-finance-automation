@@ -1,9 +1,15 @@
-/* Reset Modern, Tipografi Tabular, dan Utilitas Dasar */
+/* Reset dasar, tipografi tabular wajib, aksesibilitas fokus, dan prefers-reduced-motion */
 
 *,
 *::before,
 *::after {
   box-sizing: border-box;
+}
+
+html {
+  accent-color: var(--brand-accent);
+  scroll-padding-top: calc(var(--topbar-height) + 12px);
+  scroll-padding-bottom: calc(var(--mobile-nav-height) + env(safe-area-inset-bottom, 0px) + 16px);
 }
 
 html,
@@ -15,6 +21,7 @@ body {
   font-family: var(--font-sans);
   font-size: 14px;
   line-height: 1.5;
+  overflow-wrap: break-word;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   overflow-x: clip;
@@ -24,16 +31,20 @@ h1, h2, h3, h4, p {
   margin: 0;
 }
 
+h1, h2, h3 {
+  text-wrap: balance;
+}
+
 h1 {
-  font-size: 1.45rem;
+  font-size: clamp(1.22rem, 1.05rem + 0.7vw, 1.48rem);
   font-weight: 800;
   letter-spacing: -0.025em;
-  line-height: 1.25;
+  line-height: 1.24;
   color: var(--text-primary);
 }
 
 h2 {
-  font-size: 1.12rem;
+  font-size: 1.05rem;
   font-weight: 700;
   letter-spacing: -0.015em;
   line-height: 1.3;
@@ -41,7 +52,7 @@ h2 {
 }
 
 h3 {
-  font-size: 0.96rem;
+  font-size: 0.94rem;
   font-weight: 700;
   line-height: 1.35;
   color: var(--text-primary);
@@ -56,12 +67,23 @@ textarea {
   color: inherit;
 }
 
-button {
+button,
+summary,
+select,
+[role="button"],
+a[href] {
   cursor: pointer;
 }
 
+button:disabled,
+input:disabled,
+select:disabled,
+textarea:disabled {
+  cursor: not-allowed;
+}
+
 a {
-  color: var(--brand-accent);
+  color: var(--brand-accent-text);
   text-decoration: none;
 }
 
@@ -69,27 +91,60 @@ a:hover {
   text-decoration: underline;
 }
 
+/* Focus ring jelas dan kontras tinggi di seluruh mode */
+:focus-visible {
+  outline: 2px solid var(--brand-focus-ring);
+  outline-offset: 2px;
+}
+
+/* Seluruh nominal Rupiah, sen, persentase, dan angka tabel wajib sejajar */
 .num,
 .kpi-value,
 .hero-value,
+.hero-stat-val,
+.metric-card .kpi-value,
 .cal-primary,
+.cal-primary-mobile,
 .cal-roll,
 .wallet-balance,
-.tx-amount {
+.tx-amount,
+.projection-stat-val,
+.ratio-value,
+.num-col,
+[data-nominal],
+.badge.num {
   font-variant-numeric: tabular-nums;
   font-feature-settings: "tnum" 1;
 }
 
-.sr-only {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  padding: 0;
-  margin: -1px;
-  overflow: hidden;
-  clip: rect(0, 0, 0, 0);
-  white-space: nowrap;
-  border: 0;
+.sr-only,
+.visually-hidden {
+  position: absolute !important;
+  clip-path: inset(50%) !important;
+  overflow: hidden !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  white-space: nowrap !important;
+}
+
+.skip-link {
+  position: fixed;
+  top: -60px;
+  left: 12px;
+  z-index: 200;
+  background: var(--brand-accent);
+  color: var(--text-on-accent);
+  padding: 8px 14px;
+  border-radius: var(--radius-sm);
+  font-weight: 700;
+  font-size: 0.84rem;
+}
+
+.skip-link:focus {
+  top: 10px;
 }
 
 [hidden] {
@@ -120,7 +175,10 @@ a:hover {
   color: var(--tone-amber-text);
 }
 
-/* Scrollbar halus */
+.mono {
+  font-family: var(--font-mono);
+}
+
 ::-webkit-scrollbar {
   width: 7px;
   height: 7px;
@@ -135,9 +193,19 @@ a:hover {
   border-radius: 999px;
 }
 
-/* Matikan transisi sesaat saat ganti tema Terang <-> Gelap agar 100% instan tanpa kedip */
 .theme-switching *,
 .theme-switching *::before,
 .theme-switching *::after {
   transition: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

@@ -19,15 +19,20 @@ from models.domain import (
     BudgetPeriod,
     Category,
     FinancialGoal,
+    FinancialGoalContribution,
     IncomeEntry,
+    LockedPocket,
     MoneyAmount,
     NetWorthSnapshot,
     ReimbursementEntry,
+    ReimbursementPayment,
+    SplitBill,
     Transaction,
     WealthAsset,
+    WealthAssetMovement,
+    WealthCustomCategory,
     WealthLiability,
 )
-
 
 
 class BudgetPeriodRepository(ABC):
@@ -103,6 +108,30 @@ class CategoryRepository(ABC):
         """Menghapus kategori permanen berdasarkan ID."""
 
 
+class LockedPocketRepository(ABC):
+    """Kontrak akses data untuk tabel `locked_pockets` (Pos Terkunci Non-Operasional)."""
+
+    @abstractmethod
+    def list_all(self, *, active_only: bool = False) -> list[LockedPocket]:
+        """Mengembalikan seluruh pos terkunci beserta total terpakai dan sisa alokasi."""
+
+    @abstractmethod
+    def get_by_id(self, pocket_id: int) -> LockedPocket | None:
+        """Mengambil satu Pos Terkunci berdasarkan ID."""
+
+    @abstractmethod
+    def create(self, pocket: LockedPocket) -> LockedPocket:
+        """Membuat Pos Terkunci baru."""
+
+    @abstractmethod
+    def update(self, pocket: LockedPocket) -> LockedPocket:
+        """Memperbarui data Pos Terkunci yang ada."""
+
+    @abstractmethod
+    def delete(self, pocket_id: int) -> bool:
+        """Menghapus Pos Terkunci berdasarkan ID."""
+
+
 class TransactionRepository(ABC):
     """Kontrak akses data untuk tabel `transactions`."""
 
@@ -123,6 +152,10 @@ class TransactionRepository(ABC):
         include_deleted: bool = False,
     ) -> list[Transaction]:
         """Mengambil daftar transaksi dalam rentang tanggal inklusif."""
+
+    @abstractmethod
+    def list_recent(self, *, limit: int = 20) -> list[Transaction]:
+        """Mengambil transaksi aktif terbaru untuk konteks kebiasaan kategorisasi AI."""
 
     @abstractmethod
     def update(self, transaction: Transaction) -> Transaction:
@@ -311,7 +344,7 @@ class BudgetPlannerRepository(ABC):
 
 
 class ReimbursementRepository(ABC):
-    """Kontrak akses data untuk tabel `reimbursements` (talangan, reimburse, split bill)."""
+    """Kontrak akses data untuk tabel `reimbursements` dan `reimbursement_payments`."""
 
     @abstractmethod
     def list_all(
@@ -321,19 +354,36 @@ class ReimbursementRepository(ABC):
         direction: str | None = None,
         include_deleted: bool = False,
     ) -> list[ReimbursementEntry]:
-        """Mengambil daftar talangan / split bill dengan filter opsional."""
+        """Mengambil daftar utang/piutang beserta riwayat cicilan dengan filter opsional."""
 
     @abstractmethod
     def get_by_id(self, reimb_id: int, *, include_deleted: bool = False) -> ReimbursementEntry | None:
-        """Mengambil satu catatan talangan berdasarkan ID."""
+        """Mengambil satu catatan utang/piutang berdasarkan ID beserta riwayat pembayarannya."""
 
     @abstractmethod
     def create(self, entry: ReimbursementEntry) -> ReimbursementEntry:
-        """Menyimpan catatan talangan baru."""
+        """Menyimpan catatan utang/piutang baru."""
 
     @abstractmethod
     def update(self, entry: ReimbursementEntry) -> ReimbursementEntry:
-        """Memperbarui catatan talangan yang ada."""
+        """Memperbarui catatan utang/piutang yang ada."""
+
+    @abstractmethod
+    def add_payment(
+        self,
+        reimb_id: int,
+        *,
+        account_id: int,
+        payment_date: date,
+        amount: MoneyAmount,
+        notes: str = "",
+        settled_at: datetime,
+    ) -> ReimbursementEntry:
+        """Mencatat pembayaran sebagian atau penuh dan memperbarui status ('partial' / 'settled')."""
+
+    @abstractmethod
+    def list_payments(self, reimb_id: int) -> list[ReimbursementPayment]:
+        """Mengambil riwayat cicilan untuk satu item utang/piutang."""
 
     @abstractmethod
     def mark_settled(
@@ -344,23 +394,47 @@ class ReimbursementRepository(ABC):
         settlement_date: date,
         settled_at: datetime,
     ) -> ReimbursementEntry:
-        """Menandai talangan sebagai Lunas beserta akun dan tanggal pelunasan."""
+        """Menandai utang/piutang Lunas 100% beserta pembayaran sisa otomatis."""
 
     @abstractmethod
     def mark_open(self, reimb_id: int) -> ReimbursementEntry:
-        """Mengembalikan status talangan menjadi Belum Lunas."""
+        """Mengembalikan status catatan menjadi Belum Lunas dan menghapus riwayat pembayaran."""
 
     @abstractmethod
     def soft_delete(self, reimb_id: int) -> bool:
-        """Menghapus catatan talangan secara lembut (`deleted_at`)."""
+        """Menghapus catatan secara lembut (`deleted_at`)."""
+
+
+class SplitBillRepository(ABC):
+    """Kontrak akses data untuk tabel `split_bills` dan `split_bill_items`."""
+
+    @abstractmethod
+    def list_all(self, *, include_deleted: bool = False) -> list[SplitBill]:
+        """Mengembalikan seluruh riwayat Split Bill beserta item-itemnya."""
+
+    @abstractmethod
+    def get_by_id(self, split_bill_id: int, *, include_deleted: bool = False) -> SplitBill | None:
+        """Mengambil satu Split Bill lengkap berdasarkan ID."""
+
+    @abstractmethod
+    def create(self, split_bill: SplitBill) -> SplitBill:
+        """Menyimpan Split Bill baru beserta daftar item struk secara atomik."""
+
+    @abstractmethod
+    def soft_delete(self, split_bill_id: int) -> bool:
+        """Menandai Split Bill terhapus secara lembut."""
+
+    @abstractmethod
+    def list_known_participants(self) -> list[str]:
+        """Mengambil saran nama partisipan dari riwayat Split Bill dan Utang/Piutang."""
 
 
 class WealthRepository(ABC):
-    """Kontrak akses data untuk Mode Kekayaan: Aset, Utang, dan Snapshot Net Worth."""
+    """Kontrak akses data untuk Mode Kekayaan: Aset, Utang, Kategori Custom, Pergerakan, Snapshot & Target."""
 
     @abstractmethod
     def list_assets(self, *, asset_group: str | None = None) -> list[WealthAsset]:
-        """Mengambil daftar aset investasi / aset tetap."""
+        """Mengambil daftar aset kas likuid, investasi, atau aset tetap."""
 
     @abstractmethod
     def get_asset(self, asset_id: int) -> WealthAsset | None:
@@ -377,6 +451,30 @@ class WealthRepository(ABC):
     @abstractmethod
     def delete_asset(self, asset_id: int) -> bool:
         """Menghapus item aset berdasarkan ID."""
+
+    @abstractmethod
+    def record_asset_movement(self, movement: WealthAssetMovement) -> WealthAssetMovement:
+        """Menyimpan riwayat aksi Top-Up, Tarik, atau Update Nilai Pasar aset."""
+
+    @abstractmethod
+    def list_asset_movements(self, *, asset_id: int | None = None) -> list[WealthAssetMovement]:
+        """Mengambil riwayat pergerakan aset."""
+
+    @abstractmethod
+    def list_custom_categories(self, *, entity_type: str | None = None) -> list[WealthCustomCategory]:
+        """Mengambil daftar kategori custom untuk aset, utang, atau target finansial."""
+
+    @abstractmethod
+    def create_custom_category(self, category: WealthCustomCategory) -> WealthCustomCategory:
+        """Membuat kategori custom baru dengan grup induk tervalidasi."""
+
+    @abstractmethod
+    def update_custom_category(self, category_id: int, *, name: str, parent_group: str) -> WealthCustomCategory:
+        """Memperbarui nama atau grup induk kategori custom."""
+
+    @abstractmethod
+    def delete_custom_category(self, category_id: int) -> bool:
+        """Menghapus kategori custom."""
 
     @abstractmethod
     def list_liabilities(self, *, liability_group: str | None = None) -> list[WealthLiability]:
@@ -434,3 +532,10 @@ class WealthRepository(ABC):
     def delete_goal(self, goal_id: int) -> bool:
         """Menghapus Target Finansial berdasarkan ID."""
 
+    @abstractmethod
+    def add_goal_contribution(self, contribution: FinancialGoalContribution) -> FinancialGoalContribution:
+        """Mencatat penambahan dana langsung untuk Target Finansial."""
+
+    @abstractmethod
+    def list_goal_contributions(self, *, goal_id: int | None = None) -> list[FinancialGoalContribution]:
+        """Mengambil riwayat setoran Target Finansial."""

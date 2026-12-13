@@ -23,20 +23,27 @@ export async function renderTransactionsView(container, app) {
     <div class="page-header">
       <div>
         <h1>Transaksi</h1>
-        <p class="page-header-sub">Catat cepat 1 baris, kelola talangan & split bill, isi manual, atau impor CSV.</p>
+        <p class="page-header-sub">Catat cepat 1 baris, Split Bill ala GoPay, Buku Utang & Piutang, catat manual, atau impor CSV.</p>
       </div>
-      <div class="tabs-bar" role="tablist" aria-label="Submenu Transaksi">
-        <button type="button" class="tab-btn ${subTab === "history" ? "is-active" : ""}" data-sub="history" id="tab-tx-history">Riwayat & Cepat</button>
-        <button type="button" class="tab-btn ${subTab === "talangan" ? "is-active" : ""}" data-sub="talangan" id="tab-tx-talangan">
-          Talangan & Split${openReimbCount > 0 ? ` (${openReimbCount})` : ""}
-        </button>
-        <button type="button" class="tab-btn ${subTab === "manual" ? "is-active" : ""}" data-sub="manual" id="tab-tx-manual">Catat Manual</button>
-        <button type="button" class="tab-btn ${subTab === "csv" ? "is-active" : ""}" data-sub="csv" id="tab-tx-csv">Impor CSV</button>
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        <button type="button" class="btn btn-primary btn-sm" id="btn-tx-open-split-bill">Split Bill</button>
+        <div class="tabs-bar" role="tablist" aria-label="Submenu Transaksi">
+          <button type="button" class="tab-btn ${subTab === "history" ? "is-active" : ""}" data-sub="history" id="tab-tx-history">Riwayat & Cepat</button>
+          <button type="button" class="tab-btn ${subTab === "talangan" ? "is-active" : ""}" data-sub="talangan" id="tab-tx-talangan">
+            Utang & Piutang${openReimbCount > 0 ? ` (${openReimbCount})` : ""}
+          </button>
+          <button type="button" class="tab-btn ${subTab === "manual" ? "is-active" : ""}" data-sub="manual" id="tab-tx-manual">Catat Manual</button>
+          <button type="button" class="tab-btn ${subTab === "csv" ? "is-active" : ""}" data-sub="csv" id="tab-tx-csv">Impor CSV</button>
+        </div>
       </div>
     </div>
 
     <div id="tx-sub-body"></div>
   `;
+
+  container.querySelector("#btn-tx-open-split-bill")?.addEventListener("click", () => {
+    app.openQuickAdd({ initialTab: "split_bill" });
+  });
 
   container.querySelectorAll(".tab-btn[data-sub]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -147,7 +154,8 @@ async function renderHistoryTab(subBody, app) {
             <div class="list-row-main">
               <div class="list-row-title">
                 <span>${escapeHtml(tx.description || tx.category_name)}</span>
-                ${tx.is_reward ? '<span class="badge badge-amber">★ Reward</span>' : '<span class="badge badge-teal">Budget</span>'}
+                ${tx.is_reward ? '<span class="badge badge-amber">Reward</span>' : tx.locked_pocket_name ? `<span class="badge badge-neutral">Pos: ${escapeHtml(tx.locked_pocket_name)}</span>` : '<span class="badge badge-teal">Budget</span>'}
+                ${tx.split_bill_id ? '<span class="badge badge-teal">Split Bill</span>' : ""}
                 ${tx.is_deleted ? '<span class="badge badge-red">Dihapus</span>' : ""}
               </div>
               <div class="list-row-sub">
@@ -263,49 +271,69 @@ async function renderTalanganTab(subBody, app) {
   state.talanganFilter = statusFilter;
 
   const data = await api.listReimbursements({
-    status: statusFilter === "all" ? undefined : statusFilter,
+    status: statusFilter === "all" || statusFilter === "open" ? undefined : statusFilter,
   });
+
+  const visibleItems =
+    statusFilter === "open"
+      ? data.items.filter((r) => r.status === "open" || r.status === "partial")
+      : data.items;
 
   const sum = data.summary;
   const accounts = data.accounts || state.meta?.accounts || [];
   const categories = state.meta?.categories || [];
 
-  const cardsHtml = data.items.length
-    ? data.items
+  const cardsHtml = visibleItems.length
+    ? visibleItems
         .map((r) => {
           const isRec = r.direction === "receivable";
-          const isOpen = r.status === "open";
+          const isDone = r.status === "settled";
+          const isPartial = r.status === "partial";
+          const payments = Array.isArray(r.payments) ? r.payments : [];
           return `
             <article class="talangan-row" data-reimb-card="${r.id}">
               <div class="talangan-row-top">
                 <div style="min-width:0;flex:1;">
                   <div class="list-row-title">
                     <span>${escapeHtml(r.counterparty)}</span>
-                    <span class="badge ${isRec ? "badge-teal" : "badge-amber"}">${isRec ? "Piutang (Saya Talangin)" : "Utang (Ditalangin)"}</span>
-                    <span class="badge ${isOpen ? "badge-yellow" : "badge-green"}">${escapeHtml(r.status_label)}</span>
+                    <span class="badge ${isRec ? "badge-teal" : "badge-amber"}">${isRec ? "Piutang" : "Utang"}</span>
+                    <span class="badge ${isDone ? "badge-green" : isPartial ? "badge-neutral" : "badge-yellow"}">${escapeHtml(r.status_label)}</span>
+                    ${r.split_bill_id ? '<span class="badge badge-neutral">Split Bill</span>' : ""}
                   </div>
                   <div class="list-row-sub" style="margin-top:4px;">
                     ${escapeHtml(r.date_label)} | ${escapeHtml(r.description || r.category_name)}
-                    ${r.split_count > 1 ? ` | Bagi ${r.split_count} orang` : ""}
+                    ${r.debt_category ? ` | ${escapeHtml(r.debt_category)}` : ""}
+                    ${r.due_date_label ? ` | Tempo: ${escapeHtml(r.due_date_label)}` : ""}
                   </div>
                   <div class="list-row-sub">
-                    Total tagihan <strong class="num">${escapeHtml(r.total_amount_formatted)}</strong> |
-                    Porsi pribadi (budget): <strong class="num">${escapeHtml(r.personal_share_formatted)}</strong>
+                    Total <strong class="num">${escapeHtml(r.total_amount_formatted)}</strong> |
+                    Terbayar: <strong class="num">${escapeHtml(r.paid_amount_formatted || "Rp0")}</strong>
                     ${isRec && r.account_name !== "Tanpa Akun" ? ` | Sumber: ${escapeHtml(r.account_name)}` : ""}
-                    ${!isOpen && r.settlement_account_name ? ` | Lunas via ${escapeHtml(r.settlement_account_name)} (${escapeHtml(r.settlement_date_label)})` : ""}
                   </div>
+                  ${
+                    payments.length
+                      ? `<div class="debt-payment-history">
+                          ${payments
+                            .map(
+                              (p) =>
+                                `<div>${escapeHtml(p.date_label)} | <strong class="num">${escapeHtml(p.amount_formatted)}</strong> via ${escapeHtml(p.account_name || "-")}${p.notes ? ` (${escapeHtml(p.notes)})` : ""}</div>`
+                            )
+                            .join("")}
+                        </div>`
+                      : ""
+                  }
                 </div>
                 <div style="text-align:right;flex-shrink:0;">
-                  <div class="metric-label">${isRec ? "Belum Diganti" : "Harus Dibayar"}</div>
+                  <div class="metric-label">${isDone ? "Sudah Lunas" : isRec ? "Sisa Piutang" : "Sisa Utang"}</div>
                   <div class="tx-amount ${isRec ? "text-pos" : "text-neg"}" style="font-size:1.05rem;">
-                    ${escapeHtml(r.reimbursable_amount_formatted)}
+                    ${escapeHtml(isDone ? r.reimbursable_amount_formatted : (r.remaining_amount_formatted || r.reimbursable_amount_formatted))}
                   </div>
                 </div>
               </div>
 
               <div class="talangan-row-bottom">
                 ${
-                  isOpen
+                  !isDone
                     ? accounts.length > 0
                       ? `<div class="settle-inline">
                           <select class="select settle-select" data-settle-acc="${r.id}" aria-label="Pilih akun pelunasan">
@@ -316,8 +344,11 @@ async function renderTalanganTab(subBody, app) {
                               )
                               .join("")}
                           </select>
+                          <button type="button" class="btn btn-subtle btn-xs" data-pay-partial-btn="${r.id}">
+                            ${isRec ? "Terima Cicilan" : "Bayar Cicilan"}
+                          </button>
                           <button type="button" class="btn btn-primary btn-xs" data-settle-btn="${r.id}">
-                            ✓ Tandai Lunas
+                            Lunas Penuh
                           </button>
                         </div>`
                       : `<span class="text-muted" style="font-size:0.76rem;">Tambah akun di Dompet untuk melunasi.</span>`
@@ -333,27 +364,27 @@ async function renderTalanganTab(subBody, app) {
         .join("")
     : `
       <div class="empty-state">
-        <h3>${statusFilter === "open" ? "Semua talangan sudah beres!" : "Belum ada catatan talangan"}</h3>
-        <p>${statusFilter === "open" ? "Tidak ada piutang maupun utang split bill yang belum lunas saat ini." : "Klik '+ Catat Talangan / Split' untuk mencatat reimburse kantor atau patungan bareng teman."}</p>
+        <h3>${statusFilter === "open" ? "Semua utang & piutang sudah beres!" : "Belum ada catatan"}</h3>
+        <p>${statusFilter === "open" ? "Tidak ada piutang maupun utang yang belum lunas saat ini." : "Klik '+ Catat Utang/Piutang' atau pakai Split Bill ala GoPay."}</p>
       </div>
     `;
 
   subBody.innerHTML = `
     <section class="grid-3">
       <div class="metric-card">
-        <div class="metric-label">Piutang Talangan Aktif</div>
+        <div class="metric-label">Piutang Aktif</div>
         <div class="kpi-value text-pos">${escapeHtml(sum.receivable_open_formatted)}</div>
-        <div class="metric-sub">${sum.receivable_open_count} item belum diganti ke kamu</div>
+        <div class="metric-sub">${sum.receivable_open_count} item belum lunas ke kamu</div>
       </div>
       <div class="metric-card">
-        <div class="metric-label">Utang Ditalangin Aktif</div>
+        <div class="metric-label">Utang Aktif</div>
         <div class="kpi-value text-neg">${escapeHtml(sum.payable_open_formatted)}</div>
-        <div class="metric-sub">${sum.payable_open_count} item belum kamu bayar ke teman</div>
+        <div class="metric-sub">${sum.payable_open_count} item harus dibayar</div>
       </div>
       <div class="metric-card">
-        <div class="metric-label">Posisi Bersih Talangan</div>
+        <div class="metric-label">Posisi Bersih</div>
         <div class="kpi-value ${sum.net_open_total < 0 ? "text-neg" : "text-pos"}">${escapeHtml(sum.net_open_formatted)}</div>
-        <div class="metric-sub">${sum.settled_count} catatan sudah lunas</div>
+        <div class="metric-sub">${sum.settled_count} catatan lunas</div>
       </div>
     </section>
 
@@ -364,12 +395,19 @@ async function renderTalanganTab(subBody, app) {
           <button type="button" class="tab-btn ${statusFilter === "settled" ? "is-active" : ""}" data-rfilter="settled" id="filter-reimb-settled">Lunas (${sum.settled_count})</button>
           <button type="button" class="tab-btn ${statusFilter === "all" ? "is-active" : ""}" data-rfilter="all" id="filter-reimb-all">Semua (${sum.total_count})</button>
         </div>
-        <button type="button" class="btn btn-primary btn-sm" id="btn-open-new-talangan">+ Catat Talangan / Split</button>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button type="button" class="btn btn-subtle btn-sm" id="btn-tx-go-wallet-debts">Buku Utang/Piutang</button>
+          <button type="button" class="btn btn-primary btn-sm" id="btn-open-new-talangan">+ Catat Utang / Piutang</button>
+        </div>
       </div>
 
       <div class="list-stack" id="talangan-list-slot">${cardsHtml}</div>
     </section>
   `;
+
+  subBody.querySelector("#btn-tx-go-wallet-debts")?.addEventListener("click", () => {
+    app.navigate("wallets", { walletSubTab: "debts" });
+  });
 
   subBody.querySelectorAll("[data-rfilter]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -387,6 +425,77 @@ async function renderTalanganTab(subBody, app) {
       onSaved: async () => {
         await app.refreshAll();
       },
+    });
+  });
+
+  // Cicilan / Pembayaran Sebagian
+  subBody.querySelectorAll("[data-pay-partial-btn]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const id = Number(btn.dataset.payPartialBtn);
+      const item = data.items.find((x) => x.id === id);
+      const sel = subBody.querySelector(`[data-settle-acc="${id}"]`);
+      const defaultAccId = Number(sel?.value || accounts[0]?.id || 0);
+      if (!item) return;
+      const isRec = item.direction === "receivable";
+      openDrawer({
+        title: isRec ? `Terima Pembayaran dari ${item.counterparty}` : `Bayar Utang ke ${item.counterparty}`,
+        subtitle: `Sisa saat ini: ${item.remaining_amount_formatted || item.reimbursable_amount_formatted}`,
+        html: `
+          <form id="tx-partial-pay-form">
+            <div class="form-grid">
+              <div class="field">
+                <label for="tpp-acc">Dompet ${isRec ? "Tujuan" : "Sumber"}</label>
+                <select id="tpp-acc" name="account_id" class="select" required>
+                  ${accounts
+                    .map(
+                      (a) =>
+                        `<option value="${a.id}" ${a.id === defaultAccId ? "selected" : ""}>${escapeHtml(a.name)}</option>`
+                    )
+                    .join("")}
+                </select>
+              </div>
+              <div class="field">
+                <label for="tpp-amt">Nominal Bayar (Rp)</label>
+                <input id="tpp-amt" name="amount" type="text" class="input num" inputmode="decimal" data-nominal value="${formatNominalInputValue(item.remaining_amount ?? item.reimbursable_amount)}" required />
+              </div>
+              <div class="field">
+                <label for="tpp-date">Tanggal Bayar</label>
+                <input id="tpp-date" name="payment_date" type="date" class="input" value="${escapeHtml(state.asOfDate)}" required />
+              </div>
+              <div class="field">
+                <label for="tpp-notes">Catatan</label>
+                <input id="tpp-notes" name="notes" type="text" class="input" placeholder="Misal: Cicilan tahap 1" />
+              </div>
+            </div>
+            <div class="form-actions">
+              <button type="submit" class="btn btn-primary btn-block">Simpan Pembayaran</button>
+            </div>
+          </form>
+        `,
+        onMount(bodyEl) {
+          bodyEl.querySelector("#tx-partial-pay-form")?.addEventListener("submit", async (ev) => {
+            ev.preventDefault();
+            const fd = new FormData(ev.currentTarget);
+            const submitBtn = ev.currentTarget.querySelector('button[type="submit"]');
+            submitBtn.disabled = true;
+            try {
+              const res = await api.addReimbursementPayment(id, {
+                account_id: Number(fd.get("account_id")),
+                amount: String(fd.get("amount") || ""),
+                payment_date: String(fd.get("payment_date") || ""),
+                notes: String(fd.get("notes") || ""),
+              });
+              showToast(res.message, { type: "success" });
+              closeDrawer();
+              await app.refreshAll();
+            } catch (err) {
+              showToast(err.message, { type: "error" });
+            } finally {
+              submitBtn.disabled = false;
+            }
+          });
+        },
+      });
     });
   });
 
@@ -614,11 +723,12 @@ function renderManualTab(subBody, app) {
   const { state } = app;
   const categories = state.meta?.categories || [];
   const accounts = state.meta?.accounts || [];
+  const pockets = state.meta?.locked_pockets || [];
 
   subBody.innerHTML = `
     <section class="card" style="max-width:680px;">
       <h2 style="margin-bottom:4px;">Catat Pengeluaran Manual</h2>
-      <p class="text-muted" style="font-size:0.82rem;margin-bottom:14px;">Isi tanggal, nominal rupiah (mendukung hingga 2 angka sen), kategori, akun, atau aktifkan opsi Talangan / Split Bill.</p>
+      <p class="text-muted" style="font-size:0.82rem;margin-top:0;margin-bottom:14px;">Isi tanggal, nominal rupiah (mendukung hingga 2 angka sen), kategori, akun, Pos Terkunci, atau opsi Talangan / Split Bill.</p>
       <form id="manual-expense-form">
         <div class="form-grid">
           <div class="field">
@@ -642,6 +752,25 @@ function renderManualTab(subBody, app) {
               ${accounts.map((a) => `<option value="${a.id}">${escapeHtml(a.name)}</option>`).join("")}
             </select>
           </div>
+          ${
+            pockets.length
+              ? `
+            <div class="field field-full">
+              <label for="man-pocket">Ambil dari Pos Terkunci (Opsional)</label>
+              <select id="man-pocket" name="locked_pocket_id" class="select">
+                <option value="">Tidak (pakai budget harian)</option>
+                ${pockets
+                  .map(
+                    (p) =>
+                      `<option value="${p.id}">${escapeHtml(p.name)} (Sisa ${escapeHtml(p.remaining_amount_formatted)})</option>`
+                  )
+                  .join("")}
+              </select>
+              <div class="form-hint">Jika dipilih, memotong saldo dompet dan Pos Terkunci tanpa mengurangi jatah budget harian.</div>
+            </div>
+          `
+              : ""
+          }
           <div class="field field-full">
             <label for="man-desc">Catatan</label>
             <input id="man-desc" name="description" type="text" class="input" placeholder="Contoh: Belanja dapur mingguan" />
@@ -649,7 +778,7 @@ function renderManualTab(subBody, app) {
           <div class="field field-full">
             <label class="checkbox-row">
               <input type="checkbox" name="is_reward" id="man-reward-chk" />
-              <span>★ Pakai dana Reward (dicatat terpisah dari jatah budget harian)</span>
+              <span>Pakai dana Reward (dicatat terpisah dari jatah budget harian)</span>
             </label>
           </div>
           <div class="field field-full">
@@ -759,6 +888,7 @@ function renderManualTab(subBody, app) {
           amount: String(fd.get("amount") || ""),
           category_id: fd.get("category_id") ? Number(fd.get("category_id")) : null,
           account_id: fd.get("account_id") ? Number(fd.get("account_id")) : null,
+          locked_pocket_id: fd.get("locked_pocket_id") ? Number(fd.get("locked_pocket_id")) : null,
           description: String(fd.get("description") || ""),
           is_reward: fd.get("is_reward") === "on",
           is_complete: true,

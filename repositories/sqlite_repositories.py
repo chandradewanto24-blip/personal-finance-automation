@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from datetime import date, datetime, timezone
+from decimal import Decimal
+from typing import Any
 
 from database.connection import SQLiteConnectionManager
 from models.domain import (
@@ -16,12 +19,19 @@ from models.domain import (
     BudgetPeriod,
     Category,
     FinancialGoal,
+    FinancialGoalContribution,
     IncomeEntry,
+    LockedPocket,
     MoneyAmount,
     NetWorthSnapshot,
     ReimbursementEntry,
+    ReimbursementPayment,
+    SplitBill,
+    SplitBillItem,
     Transaction,
     WealthAsset,
+    WealthAssetMovement,
+    WealthCustomCategory,
     WealthLiability,
 )
 from repositories.interfaces import (
@@ -30,14 +40,17 @@ from repositories.interfaces import (
     BudgetPlannerRepository,
     CategoryRepository,
     IncomeRepository,
+    LockedPocketRepository,
     ReconciliationRepository,
     ReimbursementRepository,
     SettingsRepository,
+    SplitBillRepository,
     TransactionRepository,
     TransferRepository,
     WealthRepository,
 )
-from utils.formatting import to_money_number
+from utils.date_utils import get_today_wib
+from utils.formatting import to_money_decimal, to_money_number
 
 
 def _utc_now_iso() -> str:
@@ -91,6 +104,11 @@ class SQLiteBudgetPeriodRepository(BudgetPeriodRepository):
                 if "funding_mode" in keys and row["funding_mode"] in ("manual", "accounts")
                 else "manual"
             ),
+            effective_start_date=(
+                date.fromisoformat(str(row["effective_start_date"]))
+                if "effective_start_date" in keys and row["effective_start_date"]
+                else None
+            ),
             created_at=_parse_dt(row["created_at"]),
             updated_at=_parse_dt(row["updated_at"]),
         )
@@ -126,6 +144,11 @@ class SQLiteBudgetPeriodRepository(BudgetPeriodRepository):
             if period.reward_disbursed_at is not None
             else None
         )
+        effective_start_iso = (
+            period.effective_start_date.isoformat()
+            if period.effective_start_date is not None
+            else None
+        )
         clean_mode = period.funding_mode if period.funding_mode in ("manual", "accounts") else "manual"
         with self._cm.connection() as conn:
             conn.execute(
@@ -137,10 +160,10 @@ class SQLiteBudgetPeriodRepository(BudgetPeriodRepository):
                     period_closed, closed_at,
                     rollover_release_percentage, max_daily_rollover_cap,
                     protected_savings_buffer, reward_disbursed_at,
-                    funding_mode,
+                    funding_mode, effective_start_date,
                     created_at, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(year, month) DO UPDATE SET
                     monthly_budget = excluded.monthly_budget,
                     default_daily_budget = excluded.default_daily_budget,
@@ -152,24 +175,30 @@ class SQLiteBudgetPeriodRepository(BudgetPeriodRepository):
                     max_daily_rollover_cap = excluded.max_daily_rollover_cap,
                     protected_savings_buffer = excluded.protected_savings_buffer,
                     funding_mode = excluded.funding_mode,
+                    effective_start_date = excluded.effective_start_date,
                     updated_at = excluded.updated_at;
                 """,
                 (
                     period.year,
                     period.month,
-                    period.monthly_budget,
-                    period.default_daily_budget,
+                    to_money_number(period.monthly_budget),
+                    to_money_number(period.default_daily_budget),
                     period.savings_percentage,
                     period.reward_percentage,
                     period.next_month_buffer_percentage,
-                    period.maximum_reward,
+                    to_money_number(period.maximum_reward),
                     1 if period.period_closed else 0,
                     closed_at_iso,
                     period.rollover_release_percentage,
-                    period.max_daily_rollover_cap,
-                    period.protected_savings_buffer,
+                    (
+                        to_money_number(period.max_daily_rollover_cap)
+                        if period.max_daily_rollover_cap is not None
+                        else None
+                    ),
+                    to_money_number(period.protected_savings_buffer),
                     disbursed_at_iso,
                     clean_mode,
+                    effective_start_iso,
                     now_iso,
                     now_iso,
                 ),
@@ -350,14 +379,152 @@ class SQLiteCategoryRepository(CategoryRepository):
             return cursor.rowcount > 0
 
 
+class SQLiteLockedPocketRepository(LockedPocketRepository):
+    """Implementasi SQLite untuk `locked_pockets` (Pos Terkunci Non-Operasional)."""
+
+    _BASE_SELECT = """
+        SELECT
+            lp.*,
+            a.name AS account_name,
+            COALESCE((
+                SELECT SUM(t.amount)
+                FROM transactions t
+                WHERE t.locked_pocket_id = lp.id
+                  AND t.transaction_type = 'expense'
+                  AND t.deleted_at IS NULL
+            ), 0) AS spent_amount
+        FROM locked_pockets lp
+        LEFT JOIN accounts a ON a.id = lp.account_id
+    """
+
+    def __init__(self, conn_manager: SQLiteConnectionManager) -> None:
+        self._cm = conn_manager
+
+    @staticmethod
+    def _row_to_model(row: sqlite3.Row) -> LockedPocket:
+        allocated = to_money_number(row["allocated_amount"])
+        spent = to_money_number(row["spent_amount"])
+        remaining = max(0, to_money_number(to_money_decimal(allocated) - to_money_decimal(spent)))
+        return LockedPocket(
+            id=int(row["id"]),
+            name=str(row["name"]),
+            pocket_type=str(row["pocket_type"]),
+            allocated_amount=allocated,
+            account_id=int(row["account_id"]) if row["account_id"] is not None else None,
+            notes=str(row["notes"]),
+            is_active=bool(row["is_active"]),
+            spent_amount=spent,
+            remaining_amount=remaining,
+            account_name=str(row["account_name"]) if row["account_name"] is not None else None,
+            created_at=_parse_dt(row["created_at"]),
+            updated_at=_parse_dt(row["updated_at"]),
+        )
+
+    def list_all(self, *, active_only: bool = False) -> list[LockedPocket]:
+        sql = self._BASE_SELECT
+        if active_only:
+            sql += " WHERE lp.is_active = 1"
+        sql += " ORDER BY lp.is_active DESC, lp.name ASC, lp.id ASC;"
+        with self._cm.connection() as conn:
+            rows = conn.execute(sql).fetchall()
+        return [self._row_to_model(r) for r in rows]
+
+    def get_by_id(self, pocket_id: int) -> LockedPocket | None:
+        with self._cm.connection() as conn:
+            row = conn.execute(
+                f"{self._BASE_SELECT} WHERE lp.id = ?;",
+                (pocket_id,),
+            ).fetchone()
+        return self._row_to_model(row) if row else None
+
+    def create(self, pocket: LockedPocket) -> LockedPocket:
+        now_iso = _utc_now_iso()
+        with self._cm.connection() as conn:
+            cursor = conn.execute(
+                """
+                INSERT INTO locked_pockets (
+                    name, pocket_type, allocated_amount, account_id,
+                    notes, is_active, created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+                """,
+                (
+                    pocket.name.strip(),
+                    pocket.pocket_type,
+                    to_money_number(pocket.allocated_amount),
+                    pocket.account_id,
+                    pocket.notes,
+                    1 if pocket.is_active else 0,
+                    now_iso,
+                    now_iso,
+                ),
+            )
+            row = conn.execute(
+                f"{self._BASE_SELECT} WHERE lp.id = ?;",
+                (cursor.lastrowid,),
+            ).fetchone()
+        assert row is not None
+        return self._row_to_model(row)
+
+    def update(self, pocket: LockedPocket) -> LockedPocket:
+        if pocket.id is None:
+            raise ValueError("ID Pos Terkunci wajib tersedia untuk pembaruan.")
+        now_iso = _utc_now_iso()
+        with self._cm.connection() as conn:
+            cursor = conn.execute(
+                """
+                UPDATE locked_pockets
+                SET name = ?,
+                    pocket_type = ?,
+                    allocated_amount = ?,
+                    account_id = ?,
+                    notes = ?,
+                    is_active = ?,
+                    updated_at = ?
+                WHERE id = ?;
+                """,
+                (
+                    pocket.name.strip(),
+                    pocket.pocket_type,
+                    to_money_number(pocket.allocated_amount),
+                    pocket.account_id,
+                    pocket.notes,
+                    1 if pocket.is_active else 0,
+                    now_iso,
+                    pocket.id,
+                ),
+            )
+            if cursor.rowcount == 0:
+                raise LookupError(f"Pos Terkunci ID {pocket.id} tidak ditemukan.")
+            row = conn.execute(
+                f"{self._BASE_SELECT} WHERE lp.id = ?;",
+                (pocket.id,),
+            ).fetchone()
+        assert row is not None
+        return self._row_to_model(row)
+
+    def delete(self, pocket_id: int) -> bool:
+        with self._cm.connection() as conn:
+            cursor = conn.execute(
+                "DELETE FROM locked_pockets WHERE id = ?;",
+                (pocket_id,),
+            )
+        return cursor.rowcount > 0
+
+
 class SQLiteTransactionRepository(TransactionRepository):
     """Implementasi SQLite untuk `transactions` dengan dukungan soft delete, account link, dan idempotency."""
 
     _BASE_SELECT = """
-        SELECT t.*, c.name AS category_name, a.name AS account_name
+        SELECT
+            t.*,
+            c.name AS category_name,
+            a.name AS account_name,
+            lp.name AS locked_pocket_name
         FROM transactions t
         LEFT JOIN categories c ON c.id = t.category_id
         LEFT JOIN accounts a ON a.id = t.account_id
+        LEFT JOIN locked_pockets lp ON lp.id = t.locked_pocket_id
     """
 
     def __init__(self, conn_manager: SQLiteConnectionManager) -> None:
@@ -394,6 +561,21 @@ class SQLiteTransactionRepository(TransactionRepository):
                 if "idempotency_hash" in keys and row["idempotency_hash"] is not None
                 else None
             ),
+            locked_pocket_id=(
+                int(row["locked_pocket_id"])
+                if "locked_pocket_id" in keys and row["locked_pocket_id"] is not None
+                else None
+            ),
+            locked_pocket_name=(
+                str(row["locked_pocket_name"])
+                if "locked_pocket_name" in keys and row["locked_pocket_name"] is not None
+                else None
+            ),
+            split_bill_id=(
+                int(row["split_bill_id"])
+                if "split_bill_id" in keys and row["split_bill_id"] is not None
+                else None
+            ),
         )
 
     def create(self, transaction: Transaction) -> Transaction:
@@ -405,20 +587,23 @@ class SQLiteTransactionRepository(TransactionRepository):
                     transaction_date, transaction_type, amount, category_id,
                     description, is_reward, is_complete,
                     account_id, idempotency_hash,
+                    locked_pocket_id, split_bill_id,
                     created_at, updated_at, deleted_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL);
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL);
                 """,
                 (
                     transaction.transaction_date.isoformat(),
                     transaction.transaction_type,
-                    transaction.amount,
+                    to_money_number(transaction.amount),
                     transaction.category_id,
                     transaction.description,
                     1 if transaction.is_reward else 0,
                     1 if transaction.is_complete else 0,
                     transaction.account_id,
                     transaction.idempotency_hash,
+                    transaction.locked_pocket_id,
+                    transaction.split_bill_id,
                     now_iso,
                     now_iso,
                 ),
@@ -454,6 +639,20 @@ class SQLiteTransactionRepository(TransactionRepository):
             rows = conn.execute(sql, (start_date.isoformat(), end_date.isoformat())).fetchall()
         return [self._row_to_model(r) for r in rows]
 
+    def list_recent(self, *, limit: int = 20) -> list[Transaction]:
+        clean_limit = max(0, int(limit))
+        if clean_limit == 0:
+            return []
+        sql = (
+            f"{self._BASE_SELECT} "
+            "WHERE t.deleted_at IS NULL "
+            "ORDER BY t.transaction_date DESC, t.id DESC "
+            "LIMIT ?;"
+        )
+        with self._cm.connection() as conn:
+            rows = conn.execute(sql, (clean_limit,)).fetchall()
+        return [self._row_to_model(r) for r in rows]
+
     def update(self, transaction: Transaction) -> Transaction:
         if transaction.id is None:
             raise ValueError("ID transaksi wajib tersedia untuk pembaruan.")
@@ -470,18 +669,22 @@ class SQLiteTransactionRepository(TransactionRepository):
                     is_reward = ?,
                     is_complete = ?,
                     account_id = ?,
+                    locked_pocket_id = ?,
+                    split_bill_id = ?,
                     updated_at = ?
                 WHERE id = ? AND deleted_at IS NULL;
                 """,
                 (
                     transaction.transaction_date.isoformat(),
                     transaction.transaction_type,
-                    transaction.amount,
+                    to_money_number(transaction.amount),
                     transaction.category_id,
                     transaction.description,
                     1 if transaction.is_reward else 0,
                     1 if transaction.is_complete else 0,
                     transaction.account_id,
+                    transaction.locked_pocket_id,
+                    transaction.split_bill_id,
                     now_iso,
                     transaction.id,
                 ),
@@ -719,12 +922,52 @@ class SQLiteAccountRepository(AccountRepository):
                     (account_id, account_id),
                 ).fetchone()["cnt"]
             )
+            reimb_pay_cnt = int(
+                conn.execute(
+                    """
+                    SELECT COUNT(*) AS cnt
+                    FROM reimbursement_payments rp
+                    JOIN reimbursements r ON r.id = rp.reimbursement_id
+                    WHERE rp.account_id = ? AND r.deleted_at IS NULL;
+                    """,
+                    (account_id,),
+                ).fetchone()["cnt"]
+            )
+            pocket_cnt = int(
+                conn.execute(
+                    "SELECT COUNT(*) AS cnt FROM locked_pockets WHERE account_id = ?;",
+                    (account_id,),
+                ).fetchone()["cnt"]
+            )
+            split_cnt = int(
+                conn.execute(
+                    "SELECT COUNT(*) AS cnt FROM split_bills WHERE deleted_at IS NULL AND account_id = ?;",
+                    (account_id,),
+                ).fetchone()["cnt"]
+            )
+            asset_mov_cnt = int(
+                conn.execute(
+                    "SELECT COUNT(*) AS cnt FROM wealth_asset_movements WHERE account_id = ?;",
+                    (account_id,),
+                ).fetchone()["cnt"]
+            )
+            goal_contrib_cnt = int(
+                conn.execute(
+                    "SELECT COUNT(*) AS cnt FROM financial_goal_contributions WHERE account_id = ?;",
+                    (account_id,),
+                ).fetchone()["cnt"]
+            )
         return {
             "transactions": tx_cnt,
             "incomes": inc_cnt,
             "transfers": tr_cnt,
             "reconciliations": rec_cnt,
             "reimbursements": reimb_cnt,
+            "reimbursement_payments": reimb_pay_cnt,
+            "locked_pockets": pocket_cnt,
+            "split_bills": split_cnt,
+            "wealth_asset_movements": asset_mov_cnt,
+            "financial_goal_contributions": goal_contrib_cnt,
         }
 
     def delete(self, account_id: int) -> bool:
@@ -782,14 +1025,28 @@ class SQLiteAccountRepository(AccountRepository):
                     WHERE account_id = a.id AND direction = 'receivable' AND deleted_at IS NULL
                 ), 0)
                 + COALESCE((
-                    SELECT SUM(reimbursable_amount) FROM reimbursements
-                    WHERE settlement_account_id = a.id AND direction = 'receivable'
-                      AND status = 'settled' AND deleted_at IS NULL
+                    SELECT SUM(rp.amount)
+                    FROM reimbursement_payments rp
+                    JOIN reimbursements r ON r.id = rp.reimbursement_id
+                    WHERE rp.account_id = a.id AND r.direction = 'receivable' AND r.deleted_at IS NULL
                 ), 0)
                 - COALESCE((
-                    SELECT SUM(reimbursable_amount) FROM reimbursements
-                    WHERE settlement_account_id = a.id AND direction = 'payable'
-                      AND status = 'settled' AND deleted_at IS NULL
+                    SELECT SUM(rp.amount)
+                    FROM reimbursement_payments rp
+                    JOIN reimbursements r ON r.id = rp.reimbursement_id
+                    WHERE rp.account_id = a.id AND r.direction = 'payable' AND r.deleted_at IS NULL
+                ), 0)
+                - COALESCE((
+                    SELECT SUM(amount) FROM wealth_asset_movements
+                    WHERE account_id = a.id AND movement_type = 'topup'
+                ), 0)
+                + COALESCE((
+                    SELECT SUM(amount) FROM wealth_asset_movements
+                    WHERE account_id = a.id AND movement_type = 'withdraw'
+                ), 0)
+                - COALESCE((
+                    SELECT SUM(amount) FROM financial_goal_contributions
+                    WHERE account_id = a.id
                 ), 0) AS computed_balance
             FROM accounts a
             WHERE a.id = ?;
@@ -1254,8 +1511,18 @@ class SQLiteBudgetPlannerRepository(BudgetPlannerRepository):
         return self.list_funding_sources(year, month)
 
 
+def _parse_json_list(raw: str | None) -> list[Any]:
+    if not raw:
+        return []
+    try:
+        parsed = json.loads(raw)
+    except (TypeError, ValueError):
+        return []
+    return parsed if isinstance(parsed, list) else []
+
+
 class SQLiteReimbursementRepository(ReimbursementRepository):
-    """Implementasi SQLite untuk tabel `reimbursements` (Talangan, Reimburse, Split Bill)."""
+    """Implementasi SQLite untuk tabel `reimbursements` dan `reimbursement_payments`."""
 
     _BASE_SELECT = """
         SELECT
@@ -1273,7 +1540,52 @@ class SQLiteReimbursementRepository(ReimbursementRepository):
         self._cm = conn_manager
 
     @staticmethod
-    def _row_to_model(row: sqlite3.Row) -> ReimbursementEntry:
+    def _payment_row_to_model(row: sqlite3.Row) -> ReimbursementPayment:
+        return ReimbursementPayment(
+            id=int(row["id"]),
+            reimbursement_id=int(row["reimbursement_id"]),
+            account_id=int(row["account_id"]) if row["account_id"] is not None else None,
+            payment_date=date.fromisoformat(str(row["payment_date"])),
+            amount=to_money_number(row["amount"]),
+            notes=str(row["notes"]),
+            account_name=str(row["account_name"]) if row["account_name"] is not None else None,
+            created_at=_parse_dt(row["created_at"]),
+        )
+
+    @classmethod
+    def _fetch_payments_map(
+        cls,
+        conn: sqlite3.Connection,
+        reimb_ids: list[int],
+    ) -> dict[int, list[ReimbursementPayment]]:
+        if not reimb_ids:
+            return {}
+        payments_map: dict[int, list[ReimbursementPayment]] = {rid: [] for rid in reimb_ids}
+        chunk_size = 500
+        for idx in range(0, len(reimb_ids), chunk_size):
+            chunk = reimb_ids[idx : idx + chunk_size]
+            placeholders = ", ".join("?" for _ in chunk)
+            rows = conn.execute(
+                f"""
+                SELECT rp.*, a.name AS account_name
+                FROM reimbursement_payments rp
+                LEFT JOIN accounts a ON a.id = rp.account_id
+                WHERE rp.reimbursement_id IN ({placeholders})
+                ORDER BY rp.payment_date ASC, rp.id ASC;
+                """,
+                tuple(chunk),
+            ).fetchall()
+            for r in rows:
+                p = cls._payment_row_to_model(r)
+                payments_map.setdefault(p.reimbursement_id, []).append(p)
+        return payments_map
+
+    @staticmethod
+    def _row_to_model(
+        row: sqlite3.Row,
+        payments: list[ReimbursementPayment] | None = None,
+    ) -> ReimbursementEntry:
+        keys = row.keys()
         return ReimbursementEntry(
             id=int(row["id"]),
             direction=str(row["direction"]),
@@ -1309,6 +1621,27 @@ class SQLiteReimbursementRepository(ReimbursementRepository):
                 if row["settlement_account_name"] is not None
                 else None
             ),
+            paid_amount=(
+                to_money_number(row["paid_amount"])
+                if "paid_amount" in keys and row["paid_amount"] is not None
+                else 0
+            ),
+            due_date=(
+                date.fromisoformat(str(row["due_date"]))
+                if "due_date" in keys and row["due_date"]
+                else None
+            ),
+            debt_category=(
+                str(row["debt_category"])
+                if "debt_category" in keys and row["debt_category"] is not None
+                else ""
+            ),
+            split_bill_id=(
+                int(row["split_bill_id"])
+                if "split_bill_id" in keys and row["split_bill_id"] is not None
+                else None
+            ),
+            payments=list(payments) if payments is not None else [],
         )
 
     def list_all(
@@ -1322,7 +1655,7 @@ class SQLiteReimbursementRepository(ReimbursementRepository):
         params: list[str] = []
         if not include_deleted:
             clauses.append("r.deleted_at IS NULL")
-        if status in ("open", "settled"):
+        if status in ("open", "partial", "settled"):
             clauses.append("r.status = ?")
             params.append(status)
         if direction in ("receivable", "payable"):
@@ -1331,10 +1664,12 @@ class SQLiteReimbursementRepository(ReimbursementRepository):
         sql = self._BASE_SELECT
         if clauses:
             sql += " WHERE " + " AND ".join(clauses)
-        sql += " ORDER BY CASE WHEN r.status = 'open' THEN 0 ELSE 1 END ASC, r.transaction_date DESC, r.id DESC;"
+        sql += " ORDER BY CASE WHEN r.status IN ('open', 'partial') THEN 0 ELSE 1 END ASC, r.transaction_date DESC, r.id DESC;"
         with self._cm.connection() as conn:
             rows = conn.execute(sql, tuple(params)).fetchall()
-        return [self._row_to_model(r) for r in rows]
+            reimb_ids = [int(r["id"]) for r in rows]
+            payments_map = self._fetch_payments_map(conn, reimb_ids)
+        return [self._row_to_model(r, payments_map.get(int(r["id"]), [])) for r in rows]
 
     def get_by_id(self, reimb_id: int, *, include_deleted: bool = False) -> ReimbursementEntry | None:
         sql = f"{self._BASE_SELECT} WHERE r.id = ?"
@@ -1343,7 +1678,24 @@ class SQLiteReimbursementRepository(ReimbursementRepository):
         sql += ";"
         with self._cm.connection() as conn:
             row = conn.execute(sql, (reimb_id,)).fetchone()
-        return self._row_to_model(row) if row else None
+            if row is None:
+                return None
+            payments_map = self._fetch_payments_map(conn, [int(row["id"])])
+        return self._row_to_model(row, payments_map.get(int(row["id"]), []))
+
+    def list_payments(self, reimb_id: int) -> list[ReimbursementPayment]:
+        with self._cm.connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT rp.*, a.name AS account_name
+                FROM reimbursement_payments rp
+                LEFT JOIN accounts a ON a.id = rp.account_id
+                WHERE rp.reimbursement_id = ?
+                ORDER BY rp.payment_date ASC, rp.id ASC;
+                """,
+                (reimb_id,),
+            ).fetchall()
+        return [self._payment_row_to_model(r) for r in rows]
 
     def create(self, entry: ReimbursementEntry) -> ReimbursementEntry:
         now_iso = _utc_now_iso()
@@ -1353,6 +1705,16 @@ class SQLiteReimbursementRepository(ReimbursementRepository):
         settlement_date_iso = (
             entry.settlement_date.isoformat() if entry.settlement_date is not None else None
         )
+        due_date_iso = entry.due_date.isoformat() if entry.due_date is not None else None
+
+        reimb_amt_d = to_money_decimal(entry.reimbursable_amount)
+        entry_paid_d = to_money_decimal(entry.paid_amount)
+        if entry.status == "settled":
+            paid_d = reimb_amt_d if entry_paid_d <= Decimal("0.00") else min(entry_paid_d, reimb_amt_d)
+        else:
+            paid_d = max(Decimal("0.00"), min(entry_paid_d, reimb_amt_d))
+        paid_val = to_money_number(paid_d)
+
         with self._cm.connection() as conn:
             cursor = conn.execute(
                 """
@@ -1361,9 +1723,10 @@ class SQLiteReimbursementRepository(ReimbursementRepository):
                     total_amount, personal_share, reimbursable_amount, split_count,
                     account_id, linked_transaction_id, status,
                     settlement_account_id, settlement_date, settled_at,
+                    paid_amount, due_date, debt_category, split_bill_id,
                     created_at, updated_at, deleted_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL);
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL);
                 """,
                 (
                     entry.direction,
@@ -1373,7 +1736,7 @@ class SQLiteReimbursementRepository(ReimbursementRepository):
                     entry.category_id,
                     to_money_number(entry.total_amount),
                     to_money_number(entry.personal_share),
-                    to_money_number(entry.reimbursable_amount),
+                    to_money_number(reimb_amt_d),
                     int(entry.split_count),
                     entry.account_id,
                     entry.linked_transaction_id,
@@ -1381,23 +1744,77 @@ class SQLiteReimbursementRepository(ReimbursementRepository):
                     entry.settlement_account_id,
                     settlement_date_iso,
                     settled_at_iso,
+                    paid_val,
+                    due_date_iso,
+                    entry.debt_category,
+                    entry.split_bill_id,
                     now_iso,
                     now_iso,
                 ),
             )
+            assert cursor.lastrowid is not None
+            new_id = int(cursor.lastrowid)
+            if entry.status == "settled" and paid_d > Decimal("0.00"):
+                pay_date = (entry.settlement_date or entry.transaction_date).isoformat()
+                conn.execute(
+                    """
+                    INSERT INTO reimbursement_payments (
+                        reimbursement_id, account_id, payment_date, amount, notes, created_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?);
+                    """,
+                    (
+                        new_id,
+                        entry.settlement_account_id,
+                        pay_date,
+                        paid_val,
+                        "Pelunasan",
+                        settled_at_iso or now_iso,
+                    ),
+                )
             row = conn.execute(
                 f"{self._BASE_SELECT} WHERE r.id = ?;",
-                (cursor.lastrowid,),
+                (new_id,),
             ).fetchone()
+            payments_map = self._fetch_payments_map(conn, [new_id])
         assert row is not None
-        return self._row_to_model(row)
+        return self._row_to_model(row, payments_map.get(new_id, []))
 
     def update(self, entry: ReimbursementEntry) -> ReimbursementEntry:
         if entry.id is None:
             raise ValueError("ID talangan wajib tersedia untuk pembaruan.")
         now_iso = _utc_now_iso()
+        due_date_iso = entry.due_date.isoformat() if entry.due_date is not None else None
+        new_reimb_d = to_money_decimal(entry.reimbursable_amount)
         with self._cm.connection() as conn:
-            cursor = conn.execute(
+            existing = conn.execute(
+                """
+                SELECT paid_amount, status, settled_at
+                FROM reimbursements
+                WHERE id = ? AND deleted_at IS NULL;
+                """,
+                (entry.id,),
+            ).fetchone()
+            if existing is None:
+                raise LookupError(f"Catatan talangan ID {entry.id} tidak ditemukan.")
+
+            paid_d = to_money_decimal(existing["paid_amount"])
+            if paid_d > Decimal("0.00"):
+                if new_reimb_d < paid_d - Decimal("0.005"):
+                    raise ValueError(
+                        "Nominal tagihan tidak boleh lebih kecil daripada total yang sudah dibayar."
+                    )
+                if paid_d >= new_reimb_d - Decimal("0.005"):
+                    next_status = "settled"
+                    next_settled_at = existing["settled_at"] or now_iso
+                else:
+                    next_status = "partial"
+                    next_settled_at = None
+            else:
+                next_status = str(existing["status"])
+                next_settled_at = existing["settled_at"]
+
+            conn.execute(
                 """
                 UPDATE reimbursements
                 SET direction = ?,
@@ -1411,6 +1828,11 @@ class SQLiteReimbursementRepository(ReimbursementRepository):
                     split_count = ?,
                     account_id = ?,
                     linked_transaction_id = ?,
+                    due_date = ?,
+                    debt_category = ?,
+                    split_bill_id = ?,
+                    status = ?,
+                    settled_at = ?,
                     updated_at = ?
                 WHERE id = ? AND deleted_at IS NULL;
                 """,
@@ -1422,22 +1844,109 @@ class SQLiteReimbursementRepository(ReimbursementRepository):
                     entry.category_id,
                     to_money_number(entry.total_amount),
                     to_money_number(entry.personal_share),
-                    to_money_number(entry.reimbursable_amount),
+                    to_money_number(new_reimb_d),
                     int(entry.split_count),
                     entry.account_id,
                     entry.linked_transaction_id,
+                    due_date_iso,
+                    entry.debt_category,
+                    entry.split_bill_id,
+                    next_status,
+                    next_settled_at,
                     now_iso,
                     entry.id,
                 ),
             )
-            if cursor.rowcount == 0:
-                raise LookupError(f"Catatan talangan ID {entry.id} tidak ditemukan.")
             row = conn.execute(
                 f"{self._BASE_SELECT} WHERE r.id = ?;",
                 (entry.id,),
             ).fetchone()
+            payments_map = self._fetch_payments_map(conn, [entry.id])
         assert row is not None
-        return self._row_to_model(row)
+        return self._row_to_model(row, payments_map.get(entry.id, []))
+
+    def add_payment(
+        self,
+        reimb_id: int,
+        *,
+        account_id: int,
+        payment_date: date,
+        amount: MoneyAmount,
+        notes: str = "",
+        settled_at: datetime,
+    ) -> ReimbursementEntry:
+        amount_d = to_money_decimal(amount)
+        if amount_d <= Decimal("0.00"):
+            raise ValueError("Nominal pembayaran harus lebih besar dari Rp0.")
+        now_iso = _utc_now_iso()
+        pay_date_iso = payment_date.isoformat()
+        with self._cm.connection() as conn:
+            existing = conn.execute(
+                """
+                SELECT reimbursable_amount, paid_amount
+                FROM reimbursements
+                WHERE id = ? AND deleted_at IS NULL;
+                """,
+                (reimb_id,),
+            ).fetchone()
+            if existing is None:
+                raise LookupError(f"Catatan talangan ID {reimb_id} tidak ditemukan.")
+
+            reimb_d = to_money_decimal(existing["reimbursable_amount"])
+            paid_d = to_money_decimal(existing["paid_amount"])
+            new_paid_d = paid_d + amount_d
+            if new_paid_d > reimb_d + Decimal("0.005"):
+                raise ValueError("Nominal pembayaran melebihi sisa tagihan yang belum lunas.")
+
+            is_settled = new_paid_d >= reimb_d - Decimal("0.005")
+            final_paid_d = reimb_d if is_settled else new_paid_d
+            next_status = "settled" if is_settled else "partial"
+            settled_at_iso = settled_at.isoformat(timespec="seconds") if is_settled else None
+
+            conn.execute(
+                """
+                INSERT INTO reimbursement_payments (
+                    reimbursement_id, account_id, payment_date, amount, notes, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?);
+                """,
+                (
+                    reimb_id,
+                    account_id,
+                    pay_date_iso,
+                    to_money_number(amount_d),
+                    notes,
+                    now_iso,
+                ),
+            )
+            conn.execute(
+                """
+                UPDATE reimbursements
+                SET paid_amount = ?,
+                    status = ?,
+                    settlement_account_id = ?,
+                    settlement_date = ?,
+                    settled_at = ?,
+                    updated_at = ?
+                WHERE id = ? AND deleted_at IS NULL;
+                """,
+                (
+                    to_money_number(final_paid_d),
+                    next_status,
+                    account_id,
+                    pay_date_iso,
+                    settled_at_iso,
+                    now_iso,
+                    reimb_id,
+                ),
+            )
+            row = conn.execute(
+                f"{self._BASE_SELECT} WHERE r.id = ?;",
+                (reimb_id,),
+            ).fetchone()
+            payments_map = self._fetch_payments_map(conn, [reimb_id])
+        assert row is not None
+        return self._row_to_model(row, payments_map.get(reimb_id, []))
 
     def mark_settled(
         self,
@@ -1448,11 +1957,46 @@ class SQLiteReimbursementRepository(ReimbursementRepository):
         settled_at: datetime,
     ) -> ReimbursementEntry:
         now_iso = _utc_now_iso()
+        settle_date_iso = settlement_date.isoformat()
+        settled_at_iso = settled_at.isoformat(timespec="seconds")
         with self._cm.connection() as conn:
-            cursor = conn.execute(
+            existing = conn.execute(
+                """
+                SELECT reimbursable_amount, paid_amount
+                FROM reimbursements
+                WHERE id = ? AND deleted_at IS NULL;
+                """,
+                (reimb_id,),
+            ).fetchone()
+            if existing is None:
+                raise LookupError(f"Catatan talangan ID {reimb_id} tidak ditemukan.")
+
+            reimb_d = to_money_decimal(existing["reimbursable_amount"])
+            paid_d = to_money_decimal(existing["paid_amount"])
+            remaining_d = reimb_d - paid_d
+            if remaining_d > Decimal("0.00"):
+                conn.execute(
+                    """
+                    INSERT INTO reimbursement_payments (
+                        reimbursement_id, account_id, payment_date, amount, notes, created_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?);
+                    """,
+                    (
+                        reimb_id,
+                        settlement_account_id,
+                        settle_date_iso,
+                        to_money_number(remaining_d),
+                        "Pelunasan",
+                        now_iso,
+                    ),
+                )
+
+            conn.execute(
                 """
                 UPDATE reimbursements
                 SET status = 'settled',
+                    paid_amount = ?,
                     settlement_account_id = ?,
                     settlement_date = ?,
                     settled_at = ?,
@@ -1460,21 +2004,21 @@ class SQLiteReimbursementRepository(ReimbursementRepository):
                 WHERE id = ? AND deleted_at IS NULL;
                 """,
                 (
+                    to_money_number(reimb_d),
                     settlement_account_id,
-                    settlement_date.isoformat(),
-                    settled_at.isoformat(timespec="seconds"),
+                    settle_date_iso,
+                    settled_at_iso,
                     now_iso,
                     reimb_id,
                 ),
             )
-            if cursor.rowcount == 0:
-                raise LookupError(f"Catatan talangan ID {reimb_id} tidak ditemukan.")
             row = conn.execute(
                 f"{self._BASE_SELECT} WHERE r.id = ?;",
                 (reimb_id,),
             ).fetchone()
+            payments_map = self._fetch_payments_map(conn, [reimb_id])
         assert row is not None
-        return self._row_to_model(row)
+        return self._row_to_model(row, payments_map.get(reimb_id, []))
 
     def mark_open(self, reimb_id: int) -> ReimbursementEntry:
         now_iso = _utc_now_iso()
@@ -1483,6 +2027,7 @@ class SQLiteReimbursementRepository(ReimbursementRepository):
                 """
                 UPDATE reimbursements
                 SET status = 'open',
+                    paid_amount = 0,
                     settlement_account_id = NULL,
                     settlement_date = NULL,
                     settled_at = NULL,
@@ -1493,12 +2038,16 @@ class SQLiteReimbursementRepository(ReimbursementRepository):
             )
             if cursor.rowcount == 0:
                 raise LookupError(f"Catatan talangan ID {reimb_id} tidak ditemukan.")
+            conn.execute(
+                "DELETE FROM reimbursement_payments WHERE reimbursement_id = ?;",
+                (reimb_id,),
+            )
             row = conn.execute(
                 f"{self._BASE_SELECT} WHERE r.id = ?;",
                 (reimb_id,),
             ).fetchone()
         assert row is not None
-        return self._row_to_model(row)
+        return self._row_to_model(row, [])
 
     def soft_delete(self, reimb_id: int) -> bool:
         now_iso = _utc_now_iso()
@@ -1512,6 +2061,242 @@ class SQLiteReimbursementRepository(ReimbursementRepository):
                 (now_iso, now_iso, reimb_id),
             )
         return cursor.rowcount > 0
+
+
+class SQLiteSplitBillRepository(SplitBillRepository):
+    """Implementasi SQLite untuk `split_bills` dan `split_bill_items`."""
+
+    _BASE_SELECT = """
+        SELECT
+            sb.*,
+            c.name AS category_name,
+            a.name AS account_name
+        FROM split_bills sb
+        LEFT JOIN categories c ON c.id = sb.category_id
+        LEFT JOIN accounts a ON a.id = sb.account_id
+    """
+
+    def __init__(self, conn_manager: SQLiteConnectionManager) -> None:
+        self._cm = conn_manager
+
+    @staticmethod
+    def _item_row_to_model(row: sqlite3.Row) -> SplitBillItem:
+        raw_assignments = _parse_json_list(row["assignments_json"])
+        assignments = [item for item in raw_assignments if isinstance(item, dict)]
+        return SplitBillItem(
+            id=int(row["id"]),
+            split_bill_id=int(row["split_bill_id"]),
+            item_name=str(row["item_name"]),
+            qty=float(row["qty"]),
+            unit_price=to_money_number(row["unit_price"]),
+            subtotal=to_money_number(row["subtotal"]),
+            assignments=assignments,
+        )
+
+    @classmethod
+    def _fetch_items_map(
+        cls,
+        conn: sqlite3.Connection,
+        split_bill_ids: list[int],
+    ) -> dict[int, list[SplitBillItem]]:
+        if not split_bill_ids:
+            return {}
+        items_map: dict[int, list[SplitBillItem]] = {sid: [] for sid in split_bill_ids}
+        chunk_size = 500
+        for idx in range(0, len(split_bill_ids), chunk_size):
+            chunk = split_bill_ids[idx : idx + chunk_size]
+            placeholders = ", ".join("?" for _ in chunk)
+            rows = conn.execute(
+                f"""
+                SELECT *
+                FROM split_bill_items
+                WHERE split_bill_id IN ({placeholders})
+                ORDER BY id ASC;
+                """,
+                tuple(chunk),
+            ).fetchall()
+            for r in rows:
+                item = cls._item_row_to_model(r)
+                if item.split_bill_id is not None:
+                    items_map.setdefault(item.split_bill_id, []).append(item)
+        return items_map
+
+    @staticmethod
+    def _row_to_model(
+        row: sqlite3.Row,
+        items: list[SplitBillItem] | None = None,
+    ) -> SplitBill:
+        participants = [
+            str(p).strip()
+            for p in _parse_json_list(row["participants_json"])
+            if str(p).strip()
+        ]
+        shares = [
+            s for s in _parse_json_list(row["shares_json"]) if isinstance(s, dict)
+        ]
+        return SplitBill(
+            id=int(row["id"]),
+            transaction_date=date.fromisoformat(str(row["transaction_date"])),
+            merchant=str(row["merchant"]),
+            category_id=int(row["category_id"]) if row["category_id"] is not None else None,
+            payer_type=str(row["payer_type"]),
+            payer_name=str(row["payer_name"]),
+            account_id=int(row["account_id"]) if row["account_id"] is not None else None,
+            subtotal=to_money_number(row["subtotal"]),
+            tax_amount=to_money_number(row["tax_amount"]),
+            service_amount=to_money_number(row["service_amount"]),
+            fee_amount=to_money_number(row["fee_amount"]),
+            discount_amount=to_money_number(row["discount_amount"]),
+            grand_total=to_money_number(row["grand_total"]),
+            personal_share=to_money_number(row["personal_share"]),
+            distribution_mode=str(row["distribution_mode"]),
+            participants=participants,
+            shares=shares,
+            linked_transaction_id=(
+                int(row["linked_transaction_id"])
+                if row["linked_transaction_id"] is not None
+                else None
+            ),
+            destination_account_info=str(row["destination_account_info"]),
+            notes=str(row["notes"]),
+            category_name=str(row["category_name"]) if row["category_name"] is not None else None,
+            account_name=str(row["account_name"]) if row["account_name"] is not None else None,
+            items=list(items) if items is not None else [],
+            deleted_at=_parse_dt(row["deleted_at"]),
+            created_at=_parse_dt(row["created_at"]),
+            updated_at=_parse_dt(row["updated_at"]),
+        )
+
+    def list_all(self, *, include_deleted: bool = False) -> list[SplitBill]:
+        sql = self._BASE_SELECT
+        if not include_deleted:
+            sql += " WHERE sb.deleted_at IS NULL"
+        sql += " ORDER BY sb.transaction_date DESC, sb.id DESC;"
+        with self._cm.connection() as conn:
+            rows = conn.execute(sql).fetchall()
+            ids = [int(r["id"]) for r in rows]
+            items_map = self._fetch_items_map(conn, ids)
+        return [self._row_to_model(r, items_map.get(int(r["id"]), [])) for r in rows]
+
+    def get_by_id(self, split_bill_id: int, *, include_deleted: bool = False) -> SplitBill | None:
+        sql = f"{self._BASE_SELECT} WHERE sb.id = ?"
+        if not include_deleted:
+            sql += " AND sb.deleted_at IS NULL"
+        sql += ";"
+        with self._cm.connection() as conn:
+            row = conn.execute(sql, (split_bill_id,)).fetchone()
+            if row is None:
+                return None
+            items_map = self._fetch_items_map(conn, [int(row["id"])])
+        return self._row_to_model(row, items_map.get(int(row["id"]), []))
+
+    def create(self, split_bill: SplitBill) -> SplitBill:
+        now_iso = _utc_now_iso()
+        participants_json = json.dumps(list(split_bill.participants), ensure_ascii=False)
+        shares_json = json.dumps(list(split_bill.shares), ensure_ascii=False)
+        with self._cm.connection() as conn:
+            cursor = conn.execute(
+                """
+                INSERT INTO split_bills (
+                    transaction_date, merchant, category_id, payer_type, payer_name,
+                    account_id, subtotal, tax_amount, service_amount, fee_amount,
+                    discount_amount, grand_total, personal_share, distribution_mode,
+                    participants_json, shares_json, linked_transaction_id,
+                    destination_account_info, notes, deleted_at, created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?);
+                """,
+                (
+                    split_bill.transaction_date.isoformat(),
+                    split_bill.merchant,
+                    split_bill.category_id,
+                    split_bill.payer_type,
+                    split_bill.payer_name,
+                    split_bill.account_id,
+                    to_money_number(split_bill.subtotal),
+                    to_money_number(split_bill.tax_amount),
+                    to_money_number(split_bill.service_amount),
+                    to_money_number(split_bill.fee_amount),
+                    to_money_number(split_bill.discount_amount),
+                    to_money_number(split_bill.grand_total),
+                    to_money_number(split_bill.personal_share),
+                    split_bill.distribution_mode,
+                    participants_json,
+                    shares_json,
+                    split_bill.linked_transaction_id,
+                    split_bill.destination_account_info,
+                    split_bill.notes,
+                    now_iso,
+                    now_iso,
+                ),
+            )
+            assert cursor.lastrowid is not None
+            new_id = int(cursor.lastrowid)
+            for item in split_bill.items:
+                assignments_json = json.dumps(list(item.assignments), ensure_ascii=False)
+                conn.execute(
+                    """
+                    INSERT INTO split_bill_items (
+                        split_bill_id, item_name, qty, unit_price, subtotal, assignments_json
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?);
+                    """,
+                    (
+                        new_id,
+                        item.item_name,
+                        float(item.qty),
+                        to_money_number(item.unit_price),
+                        to_money_number(item.subtotal),
+                        assignments_json,
+                    ),
+                )
+            row = conn.execute(
+                f"{self._BASE_SELECT} WHERE sb.id = ?;",
+                (new_id,),
+            ).fetchone()
+            items_map = self._fetch_items_map(conn, [new_id])
+        assert row is not None
+        return self._row_to_model(row, items_map.get(new_id, []))
+
+    def soft_delete(self, split_bill_id: int) -> bool:
+        now_iso = _utc_now_iso()
+        with self._cm.connection() as conn:
+            cursor = conn.execute(
+                """
+                UPDATE split_bills
+                SET deleted_at = ?, updated_at = ?
+                WHERE id = ? AND deleted_at IS NULL;
+                """,
+                (now_iso, now_iso, split_bill_id),
+            )
+        return cursor.rowcount > 0
+
+    def list_known_participants(self) -> list[str]:
+        seen: dict[str, str] = {}
+        with self._cm.connection() as conn:
+            sb_rows = conn.execute(
+                "SELECT participants_json FROM split_bills WHERE deleted_at IS NULL;"
+            ).fetchall()
+            reimb_rows = conn.execute(
+                """
+                SELECT DISTINCT counterparty
+                FROM reimbursements
+                WHERE deleted_at IS NULL AND trim(counterparty) != '';
+                """
+            ).fetchall()
+
+        for row in sb_rows:
+            for raw_name in _parse_json_list(row["participants_json"]):
+                clean = str(raw_name).strip()
+                if clean and clean.lower() != "saya":
+                    seen.setdefault(clean.lower(), clean)
+
+        for row in reimb_rows:
+            clean = str(row["counterparty"]).strip()
+            if clean and clean.lower() != "saya":
+                seen.setdefault(clean.lower(), clean)
+
+        return sorted(seen.values(), key=lambda s: s.lower())
 
 
 class SQLiteWealthRepository(WealthRepository):
@@ -1572,6 +2357,7 @@ class SQLiteWealthRepository(WealthRepository):
 
     @staticmethod
     def _row_to_goal(row: sqlite3.Row) -> FinancialGoal:
+        keys = row.keys()
         return FinancialGoal(
             id=int(row["id"]),
             name=str(row["name"]),
@@ -1581,14 +2367,72 @@ class SQLiteWealthRepository(WealthRepository):
             monthly_contribution=to_money_number(row["monthly_contribution"]),
             target_date=date.fromisoformat(str(row["target_date"])) if row["target_date"] else None,
             notes=str(row["notes"]),
+            linked_account_id=(
+                int(row["linked_account_id"])
+                if "linked_account_id" in keys and row["linked_account_id"] is not None
+                else None
+            ),
+            linked_pocket_id=(
+                int(row["linked_pocket_id"])
+                if "linked_pocket_id" in keys and row["linked_pocket_id"] is not None
+                else None
+            ),
+            linked_asset_id=(
+                int(row["linked_asset_id"])
+                if "linked_asset_id" in keys and row["linked_asset_id"] is not None
+                else None
+            ),
             created_at=_parse_dt(row["created_at"]),
             updated_at=_parse_dt(row["updated_at"]),
+        )
+
+    @staticmethod
+    def _row_to_asset_movement(row: sqlite3.Row) -> WealthAssetMovement:
+        keys = row.keys()
+        return WealthAssetMovement(
+            id=int(row["id"]),
+            asset_id=int(row["asset_id"]),
+            movement_type=str(row["movement_type"]),
+            amount=to_money_number(row["amount"]),
+            previous_value=to_money_number(row["previous_value"]),
+            new_value=to_money_number(row["new_value"]),
+            delta_value=to_money_number(row["delta_value"]),
+            account_id=int(row["account_id"]) if row["account_id"] is not None else None,
+            account_name=str(row["account_name"]) if "account_name" in keys and row["account_name"] is not None else None,
+            movement_date=date.fromisoformat(str(row["movement_date"])) if row["movement_date"] else None,
+            notes=str(row["notes"]),
+            created_at=_parse_dt(row["created_at"]),
+        )
+
+    @staticmethod
+    def _row_to_custom_category(row: sqlite3.Row) -> WealthCustomCategory:
+        return WealthCustomCategory(
+            id=int(row["id"]),
+            entity_type=str(row["entity_type"]),
+            name=str(row["name"]),
+            parent_group=str(row["parent_group"]),
+            is_active=bool(row["is_active"]),
+            created_at=_parse_dt(row["created_at"]),
+        )
+
+    @staticmethod
+    def _row_to_goal_contribution(row: sqlite3.Row) -> FinancialGoalContribution:
+        keys = row.keys()
+        return FinancialGoalContribution(
+            id=int(row["id"]),
+            goal_id=int(row["goal_id"]),
+            amount=to_money_number(row["amount"]),
+            account_id=int(row["account_id"]) if row["account_id"] is not None else None,
+            account_name=str(row["account_name"]) if "account_name" in keys and row["account_name"] is not None else None,
+            contribution_date=date.fromisoformat(str(row["contribution_date"])) if row["contribution_date"] else None,
+            notes=str(row["notes"]),
+            created_at=_parse_dt(row["created_at"]),
         )
 
     def list_assets(self, *, asset_group: str | None = None) -> list[WealthAsset]:
         sql = "SELECT * FROM wealth_assets"
         params: tuple[str, ...] = ()
-        if asset_group in ("investment", "fixed"):
+        if asset_group in ("liquid", "investment", "fixed"):
             sql += " WHERE asset_group = ?"
             params = (asset_group,)
         sql += " ORDER BY asset_group ASC, current_value DESC, id ASC;"
@@ -1603,7 +2447,7 @@ class SQLiteWealthRepository(WealthRepository):
 
     def create_asset(self, asset: WealthAsset) -> WealthAsset:
         now_iso = _utc_now_iso()
-        upd_dt = (asset.updated_date or date.today()).isoformat()
+        upd_dt = (asset.updated_date or get_today_wib()).isoformat()
         with self._cm.connection() as conn:
             cursor = conn.execute(
                 """
@@ -1633,7 +2477,7 @@ class SQLiteWealthRepository(WealthRepository):
         if asset.id is None:
             raise ValueError("ID aset wajib tersedia untuk pembaruan.")
         now_iso = _utc_now_iso()
-        upd_dt = (asset.updated_date or date.today()).isoformat()
+        upd_dt = (asset.updated_date or get_today_wib()).isoformat()
         with self._cm.connection() as conn:
             cursor = conn.execute(
                 """
@@ -1663,6 +2507,122 @@ class SQLiteWealthRepository(WealthRepository):
     def delete_asset(self, asset_id: int) -> bool:
         with self._cm.connection() as conn:
             cursor = conn.execute("DELETE FROM wealth_assets WHERE id = ?;", (asset_id,))
+        return cursor.rowcount > 0
+
+    def record_asset_movement(self, movement: WealthAssetMovement) -> WealthAssetMovement:
+        now_iso = _utc_now_iso()
+        mv_dt = (movement.movement_date or get_today_wib()).isoformat()
+        with self._cm.connection() as conn:
+            cursor = conn.execute(
+                """
+                INSERT INTO wealth_asset_movements (
+                    asset_id, movement_type, amount, previous_value, new_value,
+                    delta_value, account_id, movement_date, notes, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                """,
+                (
+                    movement.asset_id,
+                    movement.movement_type,
+                    to_money_number(movement.amount),
+                    to_money_number(movement.previous_value),
+                    to_money_number(movement.new_value),
+                    to_money_number(movement.delta_value),
+                    movement.account_id,
+                    mv_dt,
+                    movement.notes,
+                    now_iso,
+                ),
+            )
+            row = conn.execute(
+                """
+                SELECT m.*, a.name AS account_name
+                FROM wealth_asset_movements m
+                LEFT JOIN accounts a ON a.id = m.account_id
+                WHERE m.id = ?;
+                """,
+                (cursor.lastrowid,),
+            ).fetchone()
+        assert row is not None
+        return self._row_to_asset_movement(row)
+
+    def list_asset_movements(self, *, asset_id: int | None = None) -> list[WealthAssetMovement]:
+        sql = """
+            SELECT m.*, a.name AS account_name
+            FROM wealth_asset_movements m
+            LEFT JOIN accounts a ON a.id = m.account_id
+        """
+        params: tuple[int, ...] = ()
+        if asset_id is not None:
+            sql += " WHERE m.asset_id = ?"
+            params = (asset_id,)
+        sql += " ORDER BY m.movement_date DESC, m.id DESC;"
+        with self._cm.connection() as conn:
+            rows = conn.execute(sql, params).fetchall()
+        return [self._row_to_asset_movement(r) for r in rows]
+
+    def list_custom_categories(self, *, entity_type: str | None = None) -> list[WealthCustomCategory]:
+        sql = "SELECT * FROM wealth_custom_categories"
+        params: tuple[str, ...] = ()
+        if entity_type in ("asset", "liability", "goal"):
+            sql += " WHERE entity_type = ? AND is_active = 1"
+            params = (entity_type,)
+        else:
+            sql += " WHERE is_active = 1"
+        sql += " ORDER BY entity_type ASC, name ASC;"
+        with self._cm.connection() as conn:
+            rows = conn.execute(sql, params).fetchall()
+        return [self._row_to_custom_category(r) for r in rows]
+
+    def create_custom_category(self, category: WealthCustomCategory) -> WealthCustomCategory:
+        now_iso = _utc_now_iso()
+        with self._cm.connection() as conn:
+            cursor = conn.execute(
+                """
+                INSERT INTO wealth_custom_categories (
+                    entity_type, name, parent_group, is_active, created_at
+                )
+                VALUES (?, ?, ?, ?, ?);
+                """,
+                (
+                    category.entity_type,
+                    category.name.strip(),
+                    category.parent_group,
+                    1 if category.is_active else 0,
+                    now_iso,
+                ),
+            )
+            row = conn.execute(
+                "SELECT * FROM wealth_custom_categories WHERE id = ?;", (cursor.lastrowid,)
+            ).fetchone()
+        assert row is not None
+        return self._row_to_custom_category(row)
+
+    def update_custom_category(
+        self, category_id: int, *, name: str, parent_group: str
+    ) -> WealthCustomCategory:
+        with self._cm.connection() as conn:
+            cursor = conn.execute(
+                """
+                UPDATE wealth_custom_categories
+                SET name = ?, parent_group = ?
+                WHERE id = ?;
+                """,
+                (name.strip(), parent_group, category_id),
+            )
+            if cursor.rowcount == 0:
+                raise LookupError(f"Kategori custom ID {category_id} tidak ditemukan.")
+            row = conn.execute(
+                "SELECT * FROM wealth_custom_categories WHERE id = ?;", (category_id,)
+            ).fetchone()
+        assert row is not None
+        return self._row_to_custom_category(row)
+
+    def delete_custom_category(self, category_id: int) -> bool:
+        with self._cm.connection() as conn:
+            cursor = conn.execute(
+                "DELETE FROM wealth_custom_categories WHERE id = ?;", (category_id,)
+            )
         return cursor.rowcount > 0
 
     def list_liabilities(self, *, liability_group: str | None = None) -> list[WealthLiability]:
@@ -1839,9 +2799,10 @@ class SQLiteWealthRepository(WealthRepository):
                 """
                 INSERT INTO financial_goals (
                     name, category, target_amount, current_amount, monthly_contribution,
-                    target_date, notes, created_at, updated_at
+                    target_date, notes, linked_account_id, linked_pocket_id, linked_asset_id,
+                    created_at, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                 """,
                 (
                     goal.name,
@@ -1851,6 +2812,9 @@ class SQLiteWealthRepository(WealthRepository):
                     to_money_number(goal.monthly_contribution),
                     target_dt_iso,
                     goal.notes,
+                    goal.linked_account_id,
+                    goal.linked_pocket_id,
+                    goal.linked_asset_id,
                     now_iso,
                     now_iso,
                 ),
@@ -1871,7 +2835,9 @@ class SQLiteWealthRepository(WealthRepository):
                 """
                 UPDATE financial_goals
                 SET name = ?, category = ?, target_amount = ?, current_amount = ?,
-                    monthly_contribution = ?, target_date = ?, notes = ?, updated_at = ?
+                    monthly_contribution = ?, target_date = ?, notes = ?,
+                    linked_account_id = ?, linked_pocket_id = ?, linked_asset_id = ?,
+                    updated_at = ?
                 WHERE id = ?;
                 """,
                 (
@@ -1882,6 +2848,9 @@ class SQLiteWealthRepository(WealthRepository):
                     to_money_number(goal.monthly_contribution),
                     target_dt_iso,
                     goal.notes,
+                    goal.linked_account_id,
+                    goal.linked_pocket_id,
+                    goal.linked_asset_id,
                     now_iso,
                     goal.id,
                 ),
@@ -1898,4 +2867,72 @@ class SQLiteWealthRepository(WealthRepository):
         with self._cm.connection() as conn:
             cursor = conn.execute("DELETE FROM financial_goals WHERE id = ?;", (goal_id,))
         return cursor.rowcount > 0
+
+    def add_goal_contribution(
+        self, contribution: FinancialGoalContribution
+    ) -> FinancialGoalContribution:
+        now_iso = _utc_now_iso()
+        contrib_dt = (contribution.contribution_date or get_today_wib()).isoformat()
+        amt_d = to_money_decimal(contribution.amount)
+        if amt_d <= Decimal("0.00"):
+            raise ValueError("Nominal tambah dana target wajib lebih besar dari Rp0.")
+        with self._cm.connection() as conn:
+            goal_row = conn.execute(
+                "SELECT id, current_amount FROM financial_goals WHERE id = ?;",
+                (contribution.goal_id,),
+            ).fetchone()
+            if goal_row is None:
+                raise LookupError(f"Target finansial ID {contribution.goal_id} tidak ditemukan.")
+            new_current = to_money_number(to_money_decimal(goal_row["current_amount"]) + amt_d)
+            cursor = conn.execute(
+                """
+                INSERT INTO financial_goal_contributions (
+                    goal_id, amount, account_id, contribution_date, notes, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?);
+                """,
+                (
+                    contribution.goal_id,
+                    to_money_number(amt_d),
+                    contribution.account_id,
+                    contrib_dt,
+                    contribution.notes,
+                    now_iso,
+                ),
+            )
+            conn.execute(
+                """
+                UPDATE financial_goals
+                SET current_amount = ?, updated_at = ?
+                WHERE id = ?;
+                """,
+                (new_current, now_iso, contribution.goal_id),
+            )
+            row = conn.execute(
+                """
+                SELECT c.*, a.name AS account_name
+                FROM financial_goal_contributions c
+                LEFT JOIN accounts a ON a.id = c.account_id
+                WHERE c.id = ?;
+                """,
+                (cursor.lastrowid,),
+            ).fetchone()
+        assert row is not None
+        return self._row_to_goal_contribution(row)
+
+    def list_goal_contributions(self, *, goal_id: int | None = None) -> list[FinancialGoalContribution]:
+        sql = """
+            SELECT c.*, a.name AS account_name
+            FROM financial_goal_contributions c
+            LEFT JOIN accounts a ON a.id = c.account_id
+        """
+        params: tuple[int, ...] = ()
+        if goal_id is not None:
+            sql += " WHERE c.goal_id = ?"
+            params = (goal_id,)
+        sql += " ORDER BY c.contribution_date DESC, c.id DESC;"
+        with self._cm.connection() as conn:
+            rows = conn.execute(sql, params).fetchall()
+        return [self._row_to_goal_contribution(r) for r in rows]
+
 

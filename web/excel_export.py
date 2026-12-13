@@ -1,4 +1,4 @@
-"""Generator laporan Excel (.xlsx) 6 sheet dengan format Rupiah Indonesia.
+"""Generator laporan Excel (.xlsx) 10 sheet dengan format Rupiah Indonesia.
 
 Sheet yang dihasilkan:
 1. Ringkasan Bulan
@@ -7,6 +7,10 @@ Sheet yang dihasilkan:
 4. Pemasukan
 5. Transfer
 6. Saldo Dompet
+7. Pos Terkunci
+8. Utang & Piutang
+9. Split Bill
+10. Kekayaan
 """
 
 from __future__ import annotations
@@ -19,7 +23,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
-from config.settings import ACCOUNT_TYPE_LABELS
+from config.settings import ACCOUNT_TYPE_LABELS, LOCKED_POCKET_TYPE_LABELS
 from services.budget_service import BudgetControlService
 from utils.budget_calendar import classify_calendar_day_status
 from utils.date_utils import INDONESIAN_WEEKDAYS, get_month_date_range
@@ -33,6 +37,10 @@ SHEET_NAMES: tuple[str, ...] = (
     "Pemasukan",
     "Transfer",
     "Saldo Dompet",
+    "Pos Terkunci",
+    "Utang & Piutang",
+    "Split Bill",
+    "Kekayaan",
 )
 
 RUPIAH_FMT = '"Rp"#,##0;-"Rp"#,##0;"Rp"0'
@@ -124,7 +132,7 @@ def build_excel_workbook_bytes(
     as_of_date: date,
     scope: str = "active",
 ) -> tuple[bytes, str]:
-    """Menghasilkan bytes file `.xlsx` 6 sheet dan nama file unduhan yang rapi."""
+    """Menghasilkan bytes file `.xlsx` 10 sheet dan nama file unduhan yang rapi."""
     normalized_scope = "all" if scope == "all" else "active"
     target_periods = _resolve_target_periods(
         service,
@@ -141,6 +149,10 @@ def build_excel_workbook_bytes(
     ws_incomes = wb.create_sheet(title=SHEET_NAMES[3])
     ws_transfers = wb.create_sheet(title=SHEET_NAMES[4])
     ws_wallets = wb.create_sheet(title=SHEET_NAMES[5])
+    ws_pockets = wb.create_sheet(title=SHEET_NAMES[6])
+    ws_debts = wb.create_sheet(title=SHEET_NAMES[7])
+    ws_splits = wb.create_sheet(title=SHEET_NAMES[8])
+    ws_wealth = wb.create_sheet(title=SHEET_NAMES[9])
 
     # ------------------------------------------------------------------
     # Sheet 1: Ringkasan Bulan
@@ -324,7 +336,13 @@ def build_excel_workbook_bytes(
                 sanitize_copy(tx.description or "-"),
                 sanitize_copy(tx.category_name or "Tanpa Kategori"),
                 sanitize_copy(tx.account_name or "Tanpa Akun"),
-                "Reward" if tx.is_reward else "Budget Harian",
+                "Reward"
+                if tx.is_reward
+                else (
+                    f"Pos Terkunci ({sanitize_copy(tx.locked_pocket_name or 'Khusus')})"
+                    if tx.locked_pocket_id
+                    else "Budget Harian"
+                ),
                 to_money_number(tx.amount),
             ]
             for col_i, val in enumerate(e_vals, start=1):
@@ -487,13 +505,271 @@ def build_excel_workbook_bytes(
             _style_data_row(ws_wallets, rr, len(rec_headers), zebra=(rr % 2 == 1))
             rr += 1
 
-    # Freeze header rows & autofit columns across all 6 sheets
+    # ------------------------------------------------------------------
+    # Sheet 7: Pos Terkunci
+    # ------------------------------------------------------------------
+    pockets = service.list_locked_pockets(active_only=False)
+    pocket_headers = ["Nama Pos", "Tipe", "Rekening Acuan", "Target Terkunci", "Terpakai", "Sisa", "Status", "Catatan"]
+    for col_i, h in enumerate(pocket_headers, start=1):
+        ws_pockets.cell(row=1, column=col_i, value=h)
+    _style_header_row(ws_pockets, 1, len(pocket_headers))
+    pr = 2
+    for p in pockets:
+        raw_p_rem = getattr(p, "remaining_amount", None)
+        if raw_p_rem is None:
+            diff_p = to_money_decimal(p.allocated_amount) - to_money_decimal(p.spent_amount)
+            p_rem = to_money_number(diff_p) if diff_p > 0 else 0
+        else:
+            p_rem = to_money_number(raw_p_rem)
+        p_vals = [
+            sanitize_copy(p.name),
+            LOCKED_POCKET_TYPE_LABELS.get(p.pocket_type, p.pocket_type),
+            sanitize_copy(p.account_name or "Tanpa Rekening"),
+            to_money_number(p.allocated_amount),
+            to_money_number(p.spent_amount),
+            p_rem,
+            "Aktif" if p.is_active else "Nonaktif",
+            sanitize_copy(p.notes or "-"),
+        ]
+        for col_i, val in enumerate(p_vals, start=1):
+            cell = ws_pockets.cell(row=pr, column=col_i, value=val)
+            if col_i in (4, 5, 6):
+                _apply_money_format(cell, val)
+        _style_data_row(ws_pockets, pr, len(pocket_headers), zebra=(pr % 2 == 1))
+        pr += 1
+
+    # ------------------------------------------------------------------
+    # Sheet 8: Utang & Piutang
+    # ------------------------------------------------------------------
+    reimbs = service.list_reimbursements()
+    debt_headers = [
+        "Tanggal",
+        "Arah",
+        "Pihak",
+        "Kategori",
+        "Keterangan",
+        "Nominal Tagihan",
+        "Sudah Dibayar",
+        "Sisa",
+        "Jatuh Tempo",
+        "Status",
+        "Akun Sumber",
+        "Akun Pelunasan",
+    ]
+    for col_i, h in enumerate(debt_headers, start=1):
+        ws_debts.cell(row=1, column=col_i, value=h)
+    _style_header_row(ws_debts, 1, len(debt_headers))
+    dr = 2
+    for r in reimbs:
+        st_lbl = "Lunas" if r.status == "settled" else ("Sebagian" if r.status == "partial" else "Belum Lunas")
+        diff_rem = to_money_decimal(r.reimbursable_amount) - to_money_decimal(r.paid_amount)
+        rem_amt = to_money_number(diff_rem) if diff_rem > 0 else 0
+        d_vals = [
+            r.transaction_date.isoformat(),
+            "Piutang (Orang Berutang)" if r.direction == "receivable" else "Utang (Saya Berutang)",
+            sanitize_copy(r.counterparty),
+            sanitize_copy(r.debt_category or r.category_name or "-"),
+            sanitize_copy(r.description or "-"),
+            to_money_number(r.reimbursable_amount),
+            to_money_number(r.paid_amount),
+            rem_amt,
+            r.due_date.isoformat() if r.due_date else "-",
+            st_lbl,
+            sanitize_copy(r.account_name or "-"),
+            sanitize_copy(r.settlement_account_name or "-"),
+        ]
+        for col_i, val in enumerate(d_vals, start=1):
+            cell = ws_debts.cell(row=dr, column=col_i, value=val)
+            if col_i in (6, 7, 8):
+                _apply_money_format(cell, val)
+        _style_data_row(ws_debts, dr, len(debt_headers), zebra=(dr % 2 == 1))
+        dr += 1
+
+    # ------------------------------------------------------------------
+    # Sheet 9: Split Bill
+    # ------------------------------------------------------------------
+    split_bills = service.list_split_bills()
+    sb_headers = [
+        "Tanggal",
+        "Merchant",
+        "Dibayar Oleh",
+        "Akun Sumber",
+        "Mode Bagi",
+        "Subtotal",
+        "Pajak",
+        "Layanan",
+        "Biaya Lain",
+        "Diskon",
+        "Total Tagihan",
+        "Porsi Saya",
+        "Partisipan",
+        "Catatan",
+    ]
+    for col_i, h in enumerate(sb_headers, start=1):
+        ws_splits.cell(row=1, column=col_i, value=h)
+    _style_header_row(ws_splits, 1, len(sb_headers))
+    sr = 2
+    for sb in split_bills:
+        s_vals = [
+            sb.transaction_date.isoformat(),
+            sanitize_copy(sb.merchant),
+            sanitize_copy(sb.payer_name),
+            sanitize_copy(sb.account_name or "-"),
+            "Proporsional" if sb.distribution_mode == "proportional" else "Bagi Rata",
+            to_money_number(sb.subtotal),
+            to_money_number(sb.tax_amount),
+            to_money_number(sb.service_amount),
+            to_money_number(sb.fee_amount),
+            to_money_number(sb.discount_amount),
+            to_money_number(sb.grand_total),
+            to_money_number(sb.personal_share),
+            sanitize_copy(", ".join(sb.participants)),
+            sanitize_copy(sb.notes or "-"),
+        ]
+        for col_i, val in enumerate(s_vals, start=1):
+            cell = ws_splits.cell(row=sr, column=col_i, value=val)
+            if col_i in (6, 7, 8, 9, 10, 11, 12):
+                _apply_money_format(cell, val)
+        _style_data_row(ws_splits, sr, len(sb_headers), zebra=(sr % 2 == 1))
+        sr += 1
+
+    # ------------------------------------------------------------------
+    # Sheet 10: Kekayaan
+    # ------------------------------------------------------------------
+    wealth_ov = service.get_wealth_overview(year, month, as_of_date=as_of_date)
+    nw = wealth_ov["net_worth"]
+    ws_wealth["A1"] = "Ringkasan Kekayaan Bersih, Aset, Utang & Target Finansial"
+    ws_wealth["A1"].font = _TITLE_FONT
+    nw_pairs = [
+        ("Total Kekayaan Bersih (Net Worth)", to_money_number(nw["net_worth"])),
+        ("Total Aset (Dompet + Aset + Piutang)", to_money_number(nw["total_assets"])),
+        ("Total Kewajiban (Utang)", to_money_number(nw["total_liabilities"])),
+        ("Piutang Aktif", to_money_number(nw.get("active_receivables", 0))),
+        ("Utang Aktif (Buku Utang)", to_money_number(nw.get("active_payables", 0))),
+    ]
+    ws_wealth.cell(row=3, column=1, value="Komponen Net Worth")
+    ws_wealth.cell(row=3, column=2, value="Nominal")
+    _style_header_row(ws_wealth, 3, 2)
+    wr = 4
+    for lbl, val in nw_pairs:
+        ws_wealth.cell(row=wr, column=1, value=lbl)
+        c_nw = ws_wealth.cell(row=wr, column=2, value=val)
+        _apply_money_format(c_nw, val, signed=(wr == 4))
+        _style_data_row(ws_wealth, wr, 2, zebra=(wr % 2 == 1))
+        wr += 1
+
+    wr += 1
+    ws_wealth.cell(row=wr, column=1, value="Daftar Aset Mode Kekayaan").font = _SECTION_FONT
+    wr += 1
+    wa_headers = ["Grup", "Kategori", "Nama Aset", "Nilai Sekarang", "Nilai Perolehan", "Selisih", "Tanggal Update", "Catatan"]
+    for col_i, h in enumerate(wa_headers, start=1):
+        ws_wealth.cell(row=wr, column=col_i, value=h)
+    _style_header_row(ws_wealth, wr, len(wa_headers))
+    wr += 1
+    for a in wealth_ov["assets"]:
+        grp_lbl = "Kas Likuid" if a.asset_group == "liquid" else ("Investasi" if a.asset_group == "investment" else "Aset Tetap")
+        delta_val = to_money_number(to_money_decimal(a.current_value) - to_money_decimal(a.acquisition_value))
+        a_row_vals = [
+            grp_lbl,
+            sanitize_copy(a.category),
+            sanitize_copy(a.name),
+            to_money_number(a.current_value),
+            to_money_number(a.acquisition_value),
+            delta_val,
+            a.updated_date.isoformat() if a.updated_date else "-",
+            sanitize_copy(a.notes or "-"),
+        ]
+        for col_i, val in enumerate(a_row_vals, start=1):
+            cell = ws_wealth.cell(row=wr, column=col_i, value=val)
+            if col_i in (4, 5):
+                _apply_money_format(cell, val)
+            elif col_i == 6:
+                _apply_money_format(cell, val, signed=True)
+        _style_data_row(ws_wealth, wr, len(wa_headers), zebra=(wr % 2 == 1))
+        wr += 1
+
+    wr += 1
+    ws_wealth.cell(row=wr, column=1, value="Daftar Utang & Cicilan").font = _SECTION_FONT
+    wr += 1
+    wl_headers = ["Grup", "Kategori", "Nama Utang", "Sisa Utang", "Cicilan Bulanan", "Jatuh Tempo", "Catatan"]
+    for col_i, h in enumerate(wl_headers, start=1):
+        ws_wealth.cell(row=wr, column=col_i, value=h)
+    _style_header_row(ws_wealth, wr, len(wl_headers))
+    wr += 1
+    for l_item in wealth_ov["liabilities"]:
+        l_row_vals = [
+            "Jangka Pendek" if l_item.liability_group == "short_term" else "Jangka Panjang",
+            sanitize_copy(l_item.category),
+            sanitize_copy(l_item.name),
+            to_money_number(l_item.remaining_amount),
+            to_money_number(l_item.monthly_installment),
+            l_item.due_date.isoformat() if l_item.due_date else "-",
+            sanitize_copy(l_item.notes or "-"),
+        ]
+        for col_i, val in enumerate(l_row_vals, start=1):
+            cell = ws_wealth.cell(row=wr, column=col_i, value=val)
+            if col_i in (4, 5):
+                _apply_money_format(cell, val)
+        _style_data_row(ws_wealth, wr, len(wl_headers), zebra=(wr % 2 == 1))
+        wr += 1
+
+    wr += 1
+    ws_wealth.cell(row=wr, column=1, value="Target Finansial").font = _SECTION_FONT
+    wr += 1
+    wg_headers = ["Nama Target", "Kategori", "Target Nominal", "Dana Efektif", "Setoran Bulanan", "Target Tanggal", "Tautan"]
+    for col_i, h in enumerate(wg_headers, start=1):
+        ws_wealth.cell(row=wr, column=col_i, value=h)
+    _style_header_row(ws_wealth, wr, len(wg_headers))
+    wr += 1
+    for g in wealth_ov["goals"]:
+        tautan = g.get("linked_source_label") or "-"
+        g_row_vals = [
+            sanitize_copy(g.get("name", "")),
+            sanitize_copy(g.get("category", "")),
+            to_money_number(g.get("target_amount", 0)),
+            to_money_number(g.get("effective_current_amount", g.get("current_amount", 0))),
+            to_money_number(g.get("monthly_contribution", 0)),
+            g.get("target_date") or "-",
+            sanitize_copy(tautan),
+        ]
+        for col_i, val in enumerate(g_row_vals, start=1):
+            cell = ws_wealth.cell(row=wr, column=col_i, value=val)
+            if col_i in (3, 4, 5):
+                _apply_money_format(cell, val)
+        _style_data_row(ws_wealth, wr, len(wg_headers), zebra=(wr % 2 == 1))
+        wr += 1
+
+    if wealth_ov["custom_categories"]:
+        wr += 1
+        ws_wealth.cell(row=wr, column=1, value="Kategori Custom Mode Kekayaan").font = _SECTION_FONT
+        wr += 1
+        wc_headers = ["Tipe", "Nama Kategori", "Grup Induk"]
+        for col_i, h in enumerate(wc_headers, start=1):
+            ws_wealth.cell(row=wr, column=col_i, value=h)
+        _style_header_row(ws_wealth, wr, len(wc_headers))
+        wr += 1
+        for cc in wealth_ov["custom_categories"]:
+            c_vals = [
+                "Aset" if cc.entity_type == "asset" else ("Utang" if cc.entity_type == "liability" else "Target"),
+                sanitize_copy(cc.name),
+                sanitize_copy(cc.parent_group or "-"),
+            ]
+            for col_i, val in enumerate(c_vals, start=1):
+                ws_wealth.cell(row=wr, column=col_i, value=val)
+            _style_data_row(ws_wealth, wr, len(wc_headers), zebra=(wr % 2 == 1))
+            wr += 1
+
+    # Freeze header rows & autofit columns across all 10 sheets
     ws_summary.freeze_panes = "A5"
     ws_daily.freeze_panes = "A2"
     ws_expenses.freeze_panes = "A2"
     ws_incomes.freeze_panes = "A2"
     ws_transfers.freeze_panes = "A2"
     ws_wallets.freeze_panes = "A4"
+    ws_pockets.freeze_panes = "A2"
+    ws_debts.freeze_panes = "A2"
+    ws_splits.freeze_panes = "A2"
+    ws_wealth.freeze_panes = "A4"
 
     for sheet in wb.worksheets:
         _autofit_columns(sheet)

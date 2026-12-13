@@ -73,12 +73,16 @@ async def parse_receipt_screenshot(
 
     accounts = service.list_accounts(active_only=True)
     categories = service.list_categories(active_only=True)
+    recent_txs = service.list_recent_transactions(limit=20)
+    model_override = service.get_ai_model_override()
     try:
         result = scan_receipt_image(
             image_bytes,
             mime_type,
             accounts=accounts,
             categories=categories,
+            recent_transactions=recent_txs,
+            model_override=model_override,
             reference_date=ref_dt,
         )
     except ReceiptScannerNotConfiguredError as exc:
@@ -158,6 +162,7 @@ def quick_input_commit(
             is_reward=bool(body.is_reward),
             is_complete=True,
             account_id=body.account_id,
+            locked_pocket_id=body.locked_pocket_id,
         )
         trigger_sheets_sync_after_write(service, reason="quick_expense")
         return sanitize_payload(
@@ -236,9 +241,12 @@ def list_transactions(
     for tx in txs:
         if category_id is not None and tx.category_id != category_id:
             continue
-        if kind == "budget" and tx.is_reward:
+        is_locked = getattr(tx, "locked_pocket_id", None) is not None
+        if kind == "budget" and (tx.is_reward or is_locked):
             continue
         if kind == "reward" and not tx.is_reward:
+            continue
+        if kind == "locked" and not is_locked:
             continue
         if q:
             haystack = " ".join(
@@ -246,6 +254,7 @@ def list_transactions(
                     tx.description or "",
                     tx.category_name or "",
                     tx.account_name or "",
+                    getattr(tx, "locked_pocket_name", None) or "",
                     tx.transaction_date.isoformat(),
                 ]
             ).lower()
@@ -257,9 +266,14 @@ def list_transactions(
     filtered.sort(key=lambda t: (t.transaction_date, t.id or 0), reverse=True)
 
     active_filtered = [t for t in filtered if t.deleted_at is None]
-    core_sum = sum_money(t.amount for t in active_filtered if not t.is_reward)
+    core_sum = sum_money(
+        t.amount for t in active_filtered if not t.is_reward and getattr(t, "locked_pocket_id", None) is None
+    )
     reward_sum = sum_money(t.amount for t in active_filtered if t.is_reward)
-    total_sum = sum_money((core_sum, reward_sum))
+    locked_sum = sum_money(
+        t.amount for t in active_filtered if getattr(t, "locked_pocket_id", None) is not None
+    )
+    total_sum = sum_money((core_sum, reward_sum, locked_sum))
 
     return sanitize_payload(
         {
@@ -272,6 +286,8 @@ def list_transactions(
                 "core_budget_expense_formatted": format_rupiah(core_sum),
                 "reward_expense": reward_sum,
                 "reward_expense_formatted": format_rupiah(reward_sum),
+                "locked_pocket_expense": locked_sum,
+                "locked_pocket_expense_formatted": format_rupiah(locked_sum),
                 "total_cash_outflow": total_sum,
                 "total_cash_outflow_formatted": format_rupiah(total_sum),
             },
@@ -295,6 +311,7 @@ def create_transaction(
         is_reward=bool(body.is_reward),
         is_complete=bool(body.is_complete),
         account_id=body.account_id,
+        locked_pocket_id=body.locked_pocket_id,
     )
     trigger_sheets_sync_after_write(service, reason="create_transaction")
     return sanitize_payload(
@@ -322,6 +339,7 @@ def update_transaction(
         is_reward=bool(body.is_reward),
         is_complete=bool(body.is_complete),
         account_id=body.account_id,
+        locked_pocket_id=body.locked_pocket_id,
     )
     trigger_sheets_sync_after_write(service, reason="update_transaction")
     return sanitize_payload(

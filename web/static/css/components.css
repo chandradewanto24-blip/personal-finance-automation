@@ -67,7 +67,7 @@
 
 .btn-primary {
   background: var(--brand-accent);
-  color: #FFFFFF;
+  color: var(--text-on-accent);
 }
 
 .btn-primary:hover:not(:disabled) {
@@ -75,12 +75,12 @@
 }
 
 .btn-navy {
-  background: #0B2A4A;
+  background: #102A26;
   color: #FFFFFF;
 }
 
 .btn-navy:hover:not(:disabled) {
-  background: #123B66;
+  background: #173B35;
 }
 
 .btn-subtle {
@@ -748,6 +748,12 @@
   opacity: 0.85;
 }
 
+.cal-cell.st-cutoff {
+  background: var(--bg-surface-soft);
+  opacity: 0.72;
+  border-style: dashed;
+}
+
 .cal-cell-top {
   display: flex;
   align-items: center;
@@ -782,6 +788,7 @@
 .st-tight .cal-status-tag { background: rgba(217, 119, 6, 0.16); color: var(--tone-yellow-text); }
 .st-over .cal-status-tag { background: rgba(220, 38, 38, 0.16); color: var(--tone-red-text); }
 .st-future .cal-status-tag { background: var(--tone-neutral-bg); color: var(--tone-neutral-text); }
+.st-cutoff .cal-status-tag { background: var(--tone-neutral-bg); color: var(--tone-neutral-text); }
 
 .cal-primary {
   font-size: 0.88rem;
@@ -1006,6 +1013,7 @@
   place-items: center;
   padding: 16px;
   z-index: 80;
+  overscroll-behavior: contain;
 }
 
 .modal-card {
@@ -1015,6 +1023,7 @@
   border-radius: var(--radius-md);
   padding: 20px;
   box-shadow: var(--shadow-md);
+  overscroll-behavior: contain;
 }
 
 .modal-title {
@@ -1036,7 +1045,7 @@
   margin-top: 18px;
 }
 
-/* Toast Stack */
+/* Toast Stack (Aman di atas modal/dropdown saat layar kecil atau form terbuka) */
 .toast-container {
   position: fixed;
   right: 20px;
@@ -1044,8 +1053,474 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
-  z-index: 90;
+  z-index: 420;
   max-width: min(390px, calc(100vw - 28px));
+  pointer-events: none;
+}
+
+.toast-container .toast {
+  pointer-events: auto;
+}
+
+body.modal-open .toast-container {
+  top: calc(env(safe-area-inset-top, 0px) + 10px);
+  bottom: auto;
+  right: 16px;
+  left: 16px;
+  margin: 0 auto;
+  max-width: 440px;
+}
+
+/* ============================================================
+   Precision Personal Fintech: Hero Lega + Rincian Padat Data
+   ============================================================ */
+.hero-card.is-precision {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  background: var(--bg-hero);
+  color: #FFFFFF;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: var(--radius-lg);
+  padding: 20px 22px;
+  box-shadow: var(--shadow-sm);
+}
+
+.hero-top-bar {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.hero-focus {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.hero-kicker {
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--text-hero-muted);
+  letter-spacing: 0.01em;
+}
+
+.hero-focus-amount {
+  font-size: clamp(1.9rem, 3.6vw, 2.55rem);
+  font-weight: 800;
+  line-height: 1.08;
+  letter-spacing: -0.025em;
+  color: #FFFFFF;
+  font-variant-numeric: tabular-nums;
+}
+
+.hero-focus-note {
+  font-size: 0.8rem;
+  color: var(--text-hero-muted);
+  margin: 2px 0 0;
+}
+
+.hero-actions-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.hero-btn-primary {
+  background: var(--brand-accent);
+  color: var(--text-on-accent);
+  border: 1px solid transparent;
+}
+
+.hero-btn-primary:hover {
+  background: var(--brand-accent-hover);
+}
+
+.hero-btn-ghost {
+  background: rgba(255, 255, 255, 0.1);
+  color: #FFFFFF;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+}
+
+.hero-btn-ghost:hover {
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.hero-metric-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  padding-top: 12px;
+  border-top: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.hero-metric-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.hero-metric-label {
+  font-size: 0.72rem;
+  color: var(--text-hero-muted);
+  font-weight: 600;
+}
+
+.hero-metric-val {
+  font-size: 0.96rem;
+  font-weight: 800;
+  color: #FFFFFF;
+  font-variant-numeric: tabular-nums;
+}
+
+.hero-guardrail-bar {
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  font-size: 0.78rem;
+  color: #FFFFFF;
+}
+
+/* Strip Metrik Padat (Proyeksi & Ringkasan Budget) */
+.compact-stat-strip {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.compact-stat-box {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface-soft);
+  border: 1px solid var(--border-subtle);
+  min-width: 0;
+}
+
+.compact-stat-label {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.compact-stat-value {
+  font-size: 0.96rem;
+  font-weight: 800;
+  color: var(--text-primary);
+  margin-top: 2px;
+  font-variant-numeric: tabular-nums;
+}
+
+.compact-stat-sub {
+  font-size: 0.72rem;
+  color: var(--text-secondary);
+  margin-top: 2px;
+}
+
+/* Daftar Kategori Terpadu */
+.cat-sort-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: var(--bg-surface-soft);
+  padding: 3px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+}
+
+.cat-unified-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cat-unified-row {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 9px 11px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+}
+
+.cat-unified-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.cat-unified-name-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.cat-unified-name {
+  font-weight: 700;
+  font-size: 0.86rem;
+  color: var(--text-primary);
+}
+
+.cat-tx-count {
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--text-muted);
+  background: var(--bg-surface-soft);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-pill);
+  padding: 1px 7px;
+  font-variant-numeric: tabular-nums;
+}
+
+.cat-unified-amounts {
+  font-size: 0.82rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.cat-thin-track {
+  width: 100%;
+  height: 5px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-surface-soft);
+  overflow: hidden;
+}
+
+.cat-thin-fill {
+  height: 100%;
+  border-radius: var(--radius-pill);
+  background: var(--brand-accent);
+  transition: width var(--motion-fast) ease;
+}
+
+.cat-thin-fill.is-over {
+  background: var(--tone-red-bar);
+}
+
+.cat-thin-fill.is-tight {
+  background: var(--tone-yellow-bar);
+}
+
+.cat-unified-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 0.74rem;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Kartu Saldo Dompet Interaktif (Button Semantik) */
+.wallet-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 10px;
+}
+
+button.wallet-kpi-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 4px;
+  width: 100%;
+  padding: 12px 13px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+  min-width: 0;
+  transition: border-color var(--motion-fast) ease, background var(--motion-fast) ease;
+}
+
+button.wallet-kpi-card:hover {
+  background: var(--bg-surface-soft);
+  border-color: var(--border-strong);
+}
+
+button.wallet-kpi-card.is-selected {
+  border-color: var(--brand-accent);
+  background: var(--brand-accent-soft);
+}
+
+.wallet-kpi-label {
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+
+.wallet-kpi-val {
+  font-size: 1.05rem;
+  font-weight: 800;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.wallet-kpi-sub {
+  font-size: 0.72rem;
+  color: var(--text-secondary);
+  line-height: 1.3;
+}
+
+.wallet-quick-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.wallet-buffer-callout {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 13px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface-soft);
+  border: 1px solid var(--border-subtle);
+  font-size: 0.8rem;
+}
+
+/* Pos Terkunci */
+.pocket-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+  gap: 10px;
+}
+
+.pocket-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  min-width: 0;
+}
+
+/* Split Bill GoPay Style */
+.sb-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.sb-participants-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.sb-person-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface-soft);
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+
+.sb-item-card {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sb-assign-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.sb-assign-chip {
+  padding: 4px 10px;
+  min-height: 32px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 0.76rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.sb-assign-chip.is-active {
+  background: var(--brand-accent-soft);
+  border-color: var(--brand-accent);
+  color: var(--brand-accent-soft-text);
+}
+
+.sb-summary-box {
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface-soft);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sb-summary-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.82rem;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Utang & Piutang + Riwayat Pembayaran */
+.debt-payment-history {
+  margin-top: 6px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface-soft);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.76rem;
+}
+
+/* Mode Kekayaan Aksi Inline */
+.wealth-item-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
 }
 
 .toast {
@@ -1588,6 +2063,7 @@
 .st-tight .cal-status-dot { background: var(--tone-yellow-bar); }
 .st-over .cal-status-dot { background: var(--tone-red-bar); }
 .st-future .cal-status-dot { background: var(--border-strong); }
+.st-cutoff .cal-status-dot { background: var(--border-strong); }
 
 /* PIN Lock Overlay */
 .pin-overlay {
@@ -1780,10 +2256,53 @@
   }
 
   .toast-container {
+    top: calc(env(safe-area-inset-top, 0px) + 8px);
     right: 12px;
     left: 12px;
-    bottom: calc(var(--mobile-nav-height) + env(safe-area-inset-bottom, 0px) + 10px);
+    bottom: auto;
     max-width: none;
+    z-index: 420;
+  }
+
+  .btn,
+  .btn-xs,
+  .tab-btn,
+  .cat-sort-group .tab-btn,
+  .nav-item,
+  button.wallet-kpi-card,
+  .sb-assign-chip {
+    min-height: 44px;
+  }
+
+  .btn-xs {
+    padding: 8px 12px;
+  }
+
+  .input,
+  .select,
+  textarea {
+    font-size: 16px;
+  }
+
+  .hero-card.is-precision {
+    padding: 16px;
+    gap: 12px;
+  }
+
+  .hero-metric-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .compact-stat-strip {
+    grid-template-columns: 1fr;
+  }
+
+  .wallet-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .wallet-kpi-grid button.wallet-kpi-card:last-child {
+    grid-column: 1 / -1;
   }
 }
 
@@ -2550,5 +3069,37 @@
     padding: 8px 6px;
     font-size: 0.76rem;
     white-space: nowrap;
+  }
+}
+
+@media (max-width: 768px) {
+  .btn,
+  .btn-sm,
+  .btn-xs,
+  .icon-btn,
+  .icon-btn-xs,
+  .tab-btn,
+  .cat-sort-group .tab-btn,
+  .nav-item,
+  .chip-btn,
+  .toast-close,
+  .toast-action,
+  .theme-choice-card,
+  button.wallet-kpi-card,
+  .sb-assign-chip {
+    min-height: 44px;
+  }
+
+  .icon-btn,
+  .icon-btn-xs,
+  .toast-close {
+    min-width: 44px;
+    height: auto;
+  }
+
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="hidden"]),
+  select,
+  textarea {
+    font-size: 16px;
   }
 }

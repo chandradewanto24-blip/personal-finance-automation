@@ -123,7 +123,7 @@ async function openCalendarDayDrawer(dateStr, calContainer, app) {
   const ds = dayData.day_summary;
   const categories = state.meta?.categories || [];
   const accounts = state.meta?.accounts || [];
-  const toneMap = { hemat: "green", nospend: "teal", tight: "yellow", over: "red", future: "neutral" };
+  const toneMap = { hemat: "green", nospend: "teal", tight: "yellow", over: "red", future: "neutral", cutoff: "neutral" };
   const tone = toneMap[ds.status_code] || "neutral";
 
   const expensesHtml = dayData.expenses.length
@@ -134,7 +134,9 @@ async function openCalendarDayDrawer(dateStr, calContainer, app) {
             <div class="list-row-main">
               <div class="list-row-title">
                 <span>${escapeHtml(tx.description || tx.category_name)}</span>
-                ${tx.is_reward ? '<span class="badge badge-amber">★ Reward</span>' : ""}
+                ${tx.is_reward ? '<span class="badge badge-amber">Reward</span>' : ""}
+                ${tx.locked_pocket_name ? `<span class="badge badge-neutral">Pos: ${escapeHtml(tx.locked_pocket_name)}</span>` : ""}
+                ${tx.split_bill_id ? '<span class="badge badge-teal">Split Bill</span>' : ""}
               </div>
               <div class="list-row-sub">${escapeHtml(tx.category_name)} | ${escapeHtml(tx.account_name)}</div>
             </div>
@@ -220,8 +222,8 @@ async function openCalendarDayDrawer(dateStr, calContainer, app) {
               </div>
               <div class="metric-card" style="padding:10px 12px;">
                 <div class="metric-label">Status</div>
-                <div style="font-weight:800;font-size:0.96rem;">Belum jalan</div>
-                <div class="metric-sub">Tanggal belum dimulai</div>
+                <div style="font-weight:800;font-size:0.96rem;">${ds.is_before_cutoff ? "Sebelum Mulai / Di-cutoff" : "Belum jalan"}</div>
+                <div class="metric-sub">${ds.is_before_cutoff ? "Dikecualikan dari rollover & burn rate" : "Tanggal belum dimulai"}</div>
               </div>
             </div>`
       }
@@ -257,6 +259,22 @@ async function openCalendarDayDrawer(dateStr, calContainer, app) {
                   ${accounts.map((a) => `<option value="${a.id}">${escapeHtml(a.name)}</option>`).join("")}
                 </select>
               </div>
+              ${
+                (state.meta?.locked_pockets || []).length
+                  ? `<div class="field field-full">
+                      <label for="cal-add-pocket">Ambil dari Pos Terkunci (Opsional)</label>
+                      <select id="cal-add-pocket" name="locked_pocket_id" class="select">
+                        <option value="">Tidak (pakai budget harian)</option>
+                        ${(state.meta?.locked_pockets || [])
+                          .map(
+                            (p) =>
+                              `<option value="${p.id}">${escapeHtml(p.name)} (Sisa ${escapeHtml(p.remaining_amount_formatted)})</option>`
+                          )
+                          .join("")}
+                      </select>
+                    </div>`
+                  : ""
+              }
               <div class="field field-full">
                 <label for="cal-add-desc">Catatan</label>
                 <input id="cal-add-desc" name="description" type="text" class="input" placeholder="Contoh: Makan siang" />
@@ -264,7 +282,7 @@ async function openCalendarDayDrawer(dateStr, calContainer, app) {
               <div class="field field-full">
                 <label class="checkbox-row">
                   <input type="checkbox" name="is_reward" />
-                  <span>★ Pakai dana Reward (di luar budget harian)</span>
+                  <span>Pakai dana Reward (di luar budget harian)</span>
                 </label>
               </div>
             </div>
@@ -332,6 +350,7 @@ async function openCalendarDayDrawer(dateStr, calContainer, app) {
             amount: String(fd.get("amount") || ""),
             category_id: fd.get("category_id") ? Number(fd.get("category_id")) : null,
             account_id: fd.get("account_id") ? Number(fd.get("account_id")) : null,
+            locked_pocket_id: fd.get("locked_pocket_id") ? Number(fd.get("locked_pocket_id")) : null,
             description: String(fd.get("description") || ""),
             is_reward: fd.get("is_reward") === "on",
             is_complete: true,

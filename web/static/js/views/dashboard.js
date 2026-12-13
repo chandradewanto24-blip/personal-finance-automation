@@ -1,11 +1,17 @@
-/* Menu 1: Dashboard (Tab 1: Ringkasan & Grafik | Tab 2: Analitik & Reward) */
+/* Menu 1: Dashboard Harian (Precision Fintech: Hero Fokus Tunggal, Catat Cepat, Proyeksi, Kategori Terpadu, Dompet Interaktif, & Grafik) */
 
 import { api } from "../api.js";
-import { renderCategoryChart, renderDailyTrendChart, renderWeeklyBarChart } from "../charts.js";
 import { renderBudgetPlanner } from "../components/budgetPlanner.js";
-import { openAccountEditor, openBudgetPeriodEditor } from "../components/editors.js";
+import { openBudgetPeriodEditor } from "../components/editors.js";
 import { renderQuickInputWidget } from "../components/quickInput.js";
-import { badgeClass, confirmDialog, escapeHtml, showToast } from "../utils.js";
+import { renderDailyTrendChart, renderWeeklyBarChart } from "../charts.js";
+import {
+  badgeClass,
+  confirmDialog,
+  escapeHtml,
+  formatRupiah,
+  showToast,
+} from "../utils.js";
 
 export async function renderDashboardView(container, app) {
   const { state } = app;
@@ -15,608 +21,544 @@ export async function renderDashboardView(container, app) {
     as_of_date: state.asOfDate,
   });
 
-  const activeTab = state.dashboardTab || "summary";
-  const period = data.period;
-  const ms = data.monthly_summary;
+  const activeTab = ["summary", "planner", "analytics"].includes(state.dashboardTab)
+    ? state.dashboardTab
+    : "summary";
+  state.dashboardTab = activeTab;
 
   container.innerHTML = `
     <div class="page-header">
       <div>
-        <h1>Dashboard ${escapeHtml(ms.month_label)}</h1>
-        <p class="page-header-sub">
-          Tanggal acuan: ${escapeHtml(data.reference_date_label)}
-          ${period.period_closed ? ' <span class="badge badge-neutral" style="margin-left:6px;">Periode Tertutup</span>' : ""}
-        </p>
+        <h1>Dashboard ${escapeHtml(data.monthly_summary.month_label)}</h1>
+        <p class="page-header-sub">Acuan tanggal: ${escapeHtml(data.reference_date_label)}</p>
       </div>
-      <div class="tabs-bar" role="tablist" aria-label="Submenu Dashboard">
-        <button type="button" class="tab-btn ${activeTab === "summary" ? "is-active" : ""}" data-tab="summary" id="tab-dashboard-summary">
-          Ringkasan & Grafik
-        </button>
-        <button type="button" class="tab-btn ${activeTab === "planner" ? "is-active" : ""}" data-tab="planner" id="tab-dashboard-planner">
-          Budget Planner
-        </button>
-        <button type="button" class="tab-btn ${activeTab === "analytics" ? "is-active" : ""}" data-tab="analytics" id="tab-dashboard-analytics">
-          Analitik & Reward
-        </button>
+      <div class="tabs-bar" role="tablist" aria-label="Tampilan Dashboard">
+        <button type="button" class="tab-btn ${activeTab === "summary" ? "is-active" : ""}" data-dtab="summary" id="tab-dash-summary">Ringkasan</button>
+        <button type="button" class="tab-btn ${activeTab === "planner" ? "is-active" : ""}" data-dtab="planner" id="tab-dash-planner">Budget Planner</button>
+        <button type="button" class="tab-btn ${activeTab === "analytics" ? "is-active" : ""}" data-dtab="analytics" id="tab-dash-analytics">Analitik & Reward</button>
       </div>
     </div>
 
-    <div id="dashboard-tab-body"></div>
+    <div id="dash-body-slot"></div>
   `;
 
-  container.querySelectorAll(".tab-btn[data-tab]").forEach((btn) => {
+  container.querySelectorAll("[data-dtab]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      state.dashboardTab = btn.dataset.tab;
+      state.dashboardTab = btn.dataset.dtab;
       renderDashboardView(container, app);
     });
   });
 
-  const tabBody = container.querySelector("#dashboard-tab-body");
+  const body = container.querySelector("#dash-body-slot");
   if (activeTab === "planner") {
-    await renderBudgetPlanner(tabBody, app, { idPrefix: "dash-bp" });
+    await renderBudgetPlanner(body, app, { idPrefix: "dash-bp" });
   } else if (activeTab === "analytics") {
-    renderAnalyticsTab(tabBody, data, app);
+    renderDashboardAnalyticsTab(body, data, container, app);
   } else {
-    renderSummaryTab(tabBody, data, app);
+    renderDashboardSummaryTab(body, data, container, app);
   }
 }
 
-function renderSummaryTab(tabBody, data, app) {
+function renderDashboardSummaryTab(body, data, rootContainer, app) {
   const { state } = app;
-  const period = data.period;
   const hero = data.hero;
   const ms = data.monthly_summary;
-  const ledger = data.ledger_summary;
-  const ob = data.onboarding;
-  const proj = data.projection;
-  const catAllocs = data.category_allocations || [];
+  const proj = data.projection || {};
+  const ledger = data.ledger_summary || {};
+  const pockets = data.locked_pockets || [];
 
-  const heroPillClass =
-    hero.status_tone === "green"
-      ? "hero-pill-ok"
+  const heroValueClass =
+    hero.remaining_today < 0
+      ? "color:#FCA5A5;"
       : hero.status_tone === "yellow"
-        ? "hero-pill-warn"
-        : hero.status_tone === "red"
-          ? "hero-pill-danger"
-          : "";
-
-  const onboardingHtml = !data.period_exists
-    ? `
-      <section class="onboarding-card" id="clean-onboarding-card">
-        <div class="card-title-row" style="margin-bottom:4px;">
-          <div>
-            <h2>Mulai Catatan Keuangan dari 0</h2>
-            <p class="text-secondary" style="font-size:0.84rem;margin-top:2px;">
-              Semua angka masih bersih Rp0. Siapkan 3 langkah singkat di bawah, atau coba isi data contoh lewat menu Pengaturan.
-            </p>
-          </div>
-          ${
-            state.meta?.storage?.can_reset_sandbox
-              ? '<button type="button" class="btn btn-subtle btn-sm" id="btn-onboard-demo">Isi Data Contoh</button>'
-              : ""
-          }
-        </div>
-        <div class="onboarding-steps">
-          <div class="onboarding-step ${ob.has_period ? "is-done" : ""}">
-            <div style="display:flex;align-items:center;gap:8px;">
-              <span class="step-num">${ob.has_period ? "✓" : "1"}</span>
-              <strong>Atur Target Budget</strong>
-            </div>
-            <p class="text-muted" style="font-size:0.78rem;">Atur target manual atau tarik persentase dari saldo akun di Budget Planner.</p>
-            <div>
-              <button type="button" class="btn btn-primary btn-xs" id="btn-onboard-period">Buka Budget Planner</button>
-            </div>
-          </div>
-          <div class="onboarding-step ${ob.has_accounts ? "is-done" : ""}">
-            <div style="display:flex;align-items:center;gap:8px;">
-              <span class="step-num">${ob.has_accounts ? "✓" : "2"}</span>
-              <strong>Tambah Rekening / Dompet</strong>
-            </div>
-            <p class="text-muted" style="font-size:0.78rem;">Catat rekening bank, e-wallet, kas tunai, atau tabunganmu.</p>
-            <div>
-              <button type="button" class="btn btn-subtle btn-xs" id="btn-onboard-account">+ Tambah Akun</button>
-            </div>
-          </div>
-          <div class="onboarding-step ${ob.has_transactions ? "is-done" : ""}">
-            <div style="display:flex;align-items:center;gap:8px;">
-              <span class="step-num">${ob.has_transactions ? "✓" : "3"}</span>
-              <strong>Catat Transaksi Pertama</strong>
-            </div>
-            <p class="text-muted" style="font-size:0.78rem;">Cukup ketik 1 baris di kotak Catat Cepat di bawah.</p>
-            <div>
-              <button type="button" class="btn btn-subtle btn-xs" id="btn-onboard-quick">Fokus Catat Cepat</button>
-            </div>
-          </div>
-        </div>
-      </section>
-    `
-    : "";
-
-  const utilPct = Math.min(100, Math.max(0, ms.budget_utilization_pct || 0));
-  const utilBarClass = utilPct >= 100 ? "is-danger" : utilPct >= 85 ? "is-warn" : "";
-
-  const burnPct = Math.min(100, Math.max(0, Number(proj?.burn_rate_pct_of_daily_budget || 0)));
-  const burnBarClass =
-    (proj?.burn_rate_pct_of_daily_budget || 0) > 105
-      ? "is-danger"
-      : (proj?.burn_rate_pct_of_daily_budget || 0) > 85
-        ? "is-warn"
+        ? "color:#FDE68A;"
         : "";
 
-  const projectionHtml = proj
-    ? `
-      <section class="section-block projection-card" id="dashboard-projection-card">
-        <div class="card-title-row" style="margin-bottom:6px;">
-          <div>
-            <h2>Proyeksi Otomatis ${escapeHtml(ms.month_label)}</h2>
-            <p class="text-secondary" style="font-size:0.82rem;margin-top:2px;">${escapeHtml(proj.headline)}</p>
-          </div>
-          <span class="${badgeClass(proj.status_tone)}">
-            ${proj.estimated_depletion_label ? `Habis ${escapeHtml(proj.estimated_depletion_label)}` : proj.projected_end_balance >= 0 ? "Estimasi Surplus" : "Perlu Rem"}
-          </span>
-        </div>
+  // Keterangan hero singkat tanpa mengulang angka 4 metrik di strip
+  const heroContextLine = !data.period_exists
+    ? `Atur target budget ${escapeHtml(ms.month_label)} agar jatah harian aktif.`
+    : ms.effective_start_date_label
+      ? `Periode efektif mulai ${escapeHtml(ms.effective_start_date_label)} (${ms.active_days_in_month} hari aktif).`
+      : "";
 
-        <div class="projection-grid">
-          <div class="projection-stat">
-            <div class="metric-label">Jatah Aman Adaptif (${proj.days_remaining_including_today} hari sisa)</div>
-            <div class="projection-stat-val num">${escapeHtml(proj.adaptive_daily_limit_formatted)}<span style="font-size:0.74rem;font-weight:600;color:var(--text-muted);">/hari</span></div>
-            <div class="metric-sub">Batas nyaman agar budget cukup sampai akhir bulan</div>
-          </div>
-          <div class="projection-stat">
-            <div class="metric-label">Kecepatan Belanja (Burn Rate)</div>
-            <div class="projection-stat-val num">${escapeHtml(proj.burn_rate_daily_formatted)}</div>
-            <div class="progress-track"><div class="progress-fill ${burnBarClass}" style="width:${burnPct}%"></div></div>
-            <div class="metric-sub">${proj.burn_rate_pct_of_daily_budget}% dari budget dasar harian</div>
-          </div>
-          <div class="projection-stat">
-            <div class="metric-label">Estimasi Akhir Bulan</div>
-            <div class="projection-stat-val num ${proj.projected_end_balance < 0 ? "text-neg" : "text-pos"}">
-              ${proj.estimated_depletion_label ? `Habis ${escapeHtml(proj.estimated_depletion_label)}` : escapeHtml(proj.projected_end_balance_formatted)}
-            </div>
-            <div class="metric-sub">${escapeHtml(proj.detail_text)}</div>
-          </div>
-        </div>
-      </section>
-    `
-    : "";
+  const depletionOnce = proj.estimated_depletion_label
+    ? {
+        label: "Estimasi Habis Budget",
+        value: proj.estimated_depletion_label,
+        sub: `Proyeksi akhir: ${proj.projected_end_balance_formatted || "Rp0"}`,
+      }
+    : {
+        label: "Proyeksi Akhir Bulan",
+        value: proj.projected_end_balance_formatted || "Rp0",
+        sub: proj.status_tone === "green" ? "Ritme belanja aman" : "Pantau belanja harian",
+      };
 
-  const allocProgressHtml = catAllocs.length
-    ? `
-      <section class="section-block card" id="dashboard-allocations-card">
-        <div class="card-title-row">
-          <div>
-            <h3>Realisasi vs Rencana Alokasi Kategori</h3>
-            <p class="text-muted" style="font-size:0.76rem;margin-top:2px;">Pantau porsi kategori yang sudah kamu atur di Budget Planner.</p>
+  const catSort = state.categorySort === "allocated" ? "allocated" : "spent";
+  state.categorySort = catSort;
+  const sortedCategories = [...(data.unified_categories || [])].sort((a, b) => {
+    if (catSort === "allocated") {
+      return (b.allocated_amount - a.allocated_amount) || (b.spent_amount - a.spent_amount);
+    }
+    return (b.spent_amount - a.spent_amount) || (b.allocated_amount - a.allocated_amount);
+  });
+
+  const walletFilter = state.walletFilter || "all";
+  state.walletFilter = walletFilter;
+  const allAccounts = ledger.accounts || [];
+  const filteredAccounts = allAccounts.filter((acc) => {
+    if (walletFilter === "liquid") return ["bank", "ewallet", "cash"].includes(acc.account_type);
+    if (walletFilter === "savings") return acc.account_type === "savings";
+    if (walletFilter === "reward") return acc.account_type === "reward_wallet";
+    return true;
+  });
+
+  body.innerHTML = `
+    <!-- 1. Hero Jatah Hari Ini (Fokus Utama Lega + 4 Metrik Inti) -->
+    <section class="hero-card is-precision" aria-label="Ringkasan jatah hari ini">
+      <div class="hero-top-bar">
+        <div class="hero-focus">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span class="hero-kicker">Sisa Jatah Hari Ini (${escapeHtml(hero.focus_date_label)})</span>
+            <span class="${badgeClass(hero.status_tone)}">${escapeHtml(hero.status_label)}</span>
           </div>
-          <button type="button" class="btn btn-ghost btn-xs" id="btn-edit-allocations">Sesuaikan Slider →</button>
+          <div class="hero-focus-amount" style="${heroValueClass}">${escapeHtml(hero.remaining_today_formatted)}</div>
+          ${heroContextLine ? `<p class="hero-focus-note">${heroContextLine}</p>` : ""}
         </div>
-        <div class="grid-2" style="gap:12px;">
-          ${catAllocs
-            .map((a) => {
-              const barW = Math.min(100, Math.max(0, Number(a.used_pct || 0)));
-              const barCls = a.is_over ? "is-danger" : barW >= 85 ? "is-warn" : "";
-              return `
-                <div class="slider-item">
-                  <div class="slider-item-head">
-                    <span class="slider-item-title">${escapeHtml(a.category_name)} <span class="text-muted" style="font-weight:500;">(${a.percentage}%)</span></span>
-                    <span class="num ${a.is_over ? "text-neg" : ""}" style="font-weight:800;font-size:0.82rem;">${escapeHtml(a.spent_formatted)} / ${escapeHtml(a.allocated_formatted)}</span>
-                  </div>
-                  <div class="progress-track"><div class="progress-fill ${barCls}" style="width:${barW}%"></div></div>
-                  <div class="slider-item-meta">
-                    <span>Jatah harian: <strong class="num">${escapeHtml(a.daily_formatted)}/hari</strong></span>
-                    <span class="num ${a.remaining_amount < 0 ? "text-neg" : "text-pos"}">Sisa ${escapeHtml(a.remaining_formatted)}</span>
-                  </div>
-                </div>
-              `;
-            })
-            .join("")}
-        </div>
-      </section>
-    `
-    : "";
-
-  const accountsStripHtml =
-    ledger.accounts && ledger.accounts.length
-      ? `
-        <div class="grid-auto-wallets" style="margin-top:12px;">
-          ${ledger.accounts
-            .slice(0, 6)
-            .map(
-              (acc) => `
-              <div class="wallet-card type-${escapeHtml(acc.account_type)}" style="padding:13px 14px;gap:6px;">
-                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
-                  <span style="font-weight:700;font-size:0.86rem;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(acc.name)}</span>
-                  <span class="badge badge-neutral">${escapeHtml(acc.account_type_label)}</span>
-                </div>
-                <div class="wallet-balance" style="font-size:1.12rem;">${escapeHtml(acc.current_balance_formatted)}</div>
-              </div>
-            `
-            )
-            .join("")}
-        </div>
-      `
-      : `
-        <div class="callout" style="margin-top:10px;">
-          Belum ada akun dompet terdaftar. Kamu bisa menambahkan rekening bank, e-wallet, atau tunai di menu <b>Dompet</b>.
-        </div>
-      `;
-
-  tabBody.innerHTML = `
-    ${onboardingHtml}
-
-    <!-- Hero Sisa Jatah Hari Ini -->
-    <section class="hero-card" id="dashboard-hero">
-      <div>
-        <div class="hero-eyebrow">Sisa Jatah Hari Ini (${escapeHtml(hero.focus_date_label)})</div>
-        <div class="hero-value" id="hero-remaining-value">${escapeHtml(hero.remaining_today_formatted)}</div>
-        <p class="hero-subtitle">${escapeHtml(hero.subtitle)}</p>
-        <div class="hero-meta-row">
-          <span class="hero-pill ${heroPillClass}">${escapeHtml(hero.status_label)}</span>
-          ${hero.guardrail_message ? `<span class="hero-pill hero-pill-warn">${escapeHtml(hero.guardrail_message)}</span>` : ""}
-          <button type="button" class="hero-pill" style="border:none;cursor:pointer;" id="btn-hero-open-planner">
-            Atur Budget Visual
-          </button>
-          <button type="button" class="hero-pill" style="border:none;cursor:pointer;" id="btn-hero-edit-period">
-            Edit Cepat Target
-          </button>
+        <div class="hero-actions-row">
+          <button type="button" class="btn hero-btn-primary btn-sm" id="btn-hero-planner">Atur Budget Visual</button>
+          <button type="button" class="btn hero-btn-ghost btn-sm" id="btn-hero-edit-target">Edit Cepat Target</button>
         </div>
       </div>
-      <div class="hero-stats">
-        <div class="hero-stat-box">
-          <div class="hero-stat-label">Jatah Hari Ini</div>
-          <div class="hero-stat-val num">${escapeHtml(hero.effective_available_formatted)}</div>
+
+      ${hero.guardrail_message ? `<div class="hero-guardrail-bar">${escapeHtml(hero.guardrail_message)}</div>` : ""}
+
+      <div class="hero-metric-strip">
+        <div class="hero-metric-cell">
+          <span class="hero-metric-label">Jatah Hari Ini</span>
+          <span class="hero-metric-val">${escapeHtml(hero.effective_available_formatted)}</span>
         </div>
-        <div class="hero-stat-box">
-          <div class="hero-stat-label">Terpakai Hari Ini</div>
-          <div class="hero-stat-val num">${escapeHtml(hero.actual_today_formatted)}</div>
+        <div class="hero-metric-cell">
+          <span class="hero-metric-label">Terpakai Hari Ini</span>
+          <span class="hero-metric-val">${escapeHtml(hero.actual_today_formatted)}</span>
         </div>
-        <div class="hero-stat-box">
-          <div class="hero-stat-label">Budget Dasar</div>
-          <div class="hero-stat-val num">${escapeHtml(hero.daily_base_formatted)}</div>
+        <div class="hero-metric-cell">
+          <span class="hero-metric-label">Budget Dasar</span>
+          <span class="hero-metric-val">${escapeHtml(hero.daily_base_formatted)}</span>
         </div>
-        <div class="hero-stat-box">
-          <div class="hero-stat-label">Rollover Kemarin</div>
-          <div class="hero-stat-val num">${escapeHtml(hero.usable_opening_formatted)}</div>
+        <div class="hero-metric-cell">
+          <span class="hero-metric-label">Rollover Kemarin</span>
+          <span class="hero-metric-val">${escapeHtml(hero.usable_opening_formatted)}</span>
         </div>
       </div>
     </section>
 
-    <!-- Catat Cepat 1 Baris -->
-    <section class="section-block" id="dashboard-quick-slot"></section>
+    <!-- 2. Catat Cepat 1 Baris (Tanpa tombol contoh demo) -->
+    <section class="section-block" id="dash-quick-input-slot"></section>
 
-    <!-- Proyeksi Otomatis Bulan Ini -->
-    ${projectionHtml}
-
-    <!-- 6 Kartu Ringkasan Bulan -->
-    <section class="section-block">
-      <div class="section-head">
-        <h2>Ringkasan Budget ${escapeHtml(ms.month_label)}</h2>
-        <span class="${badgeClass(ms.pacing_status_tone)}">${escapeHtml(ms.pacing_status_label)}</span>
-      </div>
-      <div class="grid-3">
-        <div class="metric-card">
-          <div class="metric-label">Target Budget Bulan Ini</div>
-          <div class="kpi-value">${escapeHtml(ms.monthly_budget_formatted)}</div>
-          <div class="metric-sub">Dasar harian ${escapeHtml(ms.default_daily_budget_formatted)} (${ms.elapsed_days}/${ms.total_days_in_month} hari)</div>
-        </div>
-        <div class="metric-card">
-          <div class="metric-label">Terpakai dari Budget</div>
-          <div class="kpi-value">${escapeHtml(ms.core_budget_expense_formatted)}</div>
-          <div class="progress-track"><div class="progress-fill ${utilBarClass}" style="width:${utilPct}%"></div></div>
-          <div class="metric-sub">${escapeHtml(ms.budget_utilization_formatted)} terpakai dari target</div>
-        </div>
-        <div class="metric-card">
-          <div class="metric-label">Sisa Budget Bulan Ini</div>
-          <div class="kpi-value ${ms.remaining_budget < 0 ? "text-neg" : "text-pos"}">${escapeHtml(ms.remaining_budget_formatted)}</div>
-          <div class="metric-sub">Rata-rata ${escapeHtml(ms.average_daily_spending_formatted)}/hari</div>
-        </div>
-        <div class="metric-card">
-          <div class="metric-label">Pengeluaran Reward</div>
-          <div class="kpi-value text-amber">${escapeHtml(ms.reward_expense_formatted)}</div>
-          <div class="metric-sub">Terpisah dari jatah budget harian</div>
-        </div>
-        <div class="metric-card">
-          <div class="metric-label">Total Uang Keluar</div>
-          <div class="kpi-value">${escapeHtml(ms.total_cash_outflow_formatted)}</div>
-          <div class="metric-sub">${ms.active_transaction_count} transaksi tercatat bulan ini</div>
-        </div>
-        <div class="metric-card">
-          <div class="metric-label">Pemasukan & Arus Kas</div>
-          <div class="kpi-value">${escapeHtml(ms.total_cash_inflow_formatted)}</div>
-          <div class="metric-sub">Arus kas bersih: <strong class="num ${ms.net_cash_flow < 0 ? "text-neg" : "text-pos"}">${escapeHtml(ms.net_cash_flow_formatted)}</strong></div>
-        </div>
-      </div>
-    </section>
-
-    ${allocProgressHtml}
-
-    <!-- Ringkasan Saldo Akun -->
-    <section class="section-block">
-      <div class="section-head">
-        <h2>Saldo Dompet & Rekening</h2>
-        <button type="button" class="btn btn-subtle btn-sm" id="btn-go-wallets">Kelola Dompet</button>
-      </div>
-      <div class="grid-4">
-        <div class="metric-card">
-          <div class="metric-label">Total Saldo Dompet</div>
-          <div class="kpi-value">${escapeHtml(ledger.total_net_worth_formatted)}</div>
-        </div>
-        <div class="metric-card">
-          <div class="metric-label">Dana Cair</div>
-          <div class="kpi-value">${escapeHtml(ledger.liquid_balance_formatted)}</div>
-        </div>
-        <div class="metric-card">
-          <div class="metric-label">Tabungan</div>
-          <div class="kpi-value">${escapeHtml(ledger.savings_balance_formatted)}</div>
-        </div>
-        <div class="metric-card">
-          <div class="metric-label">Dompet Reward</div>
-          <div class="kpi-value text-amber">${escapeHtml(ledger.reward_wallet_balance_formatted)}</div>
-        </div>
-      </div>
-      ${accountsStripHtml}
-    </section>
-
-    <!-- 3 Grafik Interaktif -->
-    <section class="section-block">
-      <div class="card">
-        <div class="card-title-row">
-          <div>
-            <h2>Tren Belanja Harian vs Jatah</h2>
-            <p class="text-muted" style="font-size:0.78rem;margin-top:2px;">Arahkan kursor atau sentuh grafik untuk melihat angka pasti tiap tanggal.</p>
-          </div>
-          <button type="button" class="btn btn-ghost btn-xs" id="btn-go-calendar">Buka Kalender →</button>
-        </div>
-        <div id="chart-daily-slot"></div>
-      </div>
-    </section>
-
+    <!-- 3. Proyeksi Otomatis & Ringkasan Budget (Compact Padat Data) -->
     <section class="section-block grid-2">
       <div class="card">
         <div class="card-title-row">
-          <h3>Ringkasan Mingguan (Senin sampai Minggu)</h3>
+          <div>
+            <h2>Proyeksi Otomatis</h2>
+            <p class="text-muted" style="font-size:0.78rem;margin:2px 0 0;">${escapeHtml(proj.detail_text || proj.headline || "Prediksi ritme belanja bulan berjalan.")}</p>
+          </div>
+          <span class="${badgeClass(proj.status_tone || "neutral")}">${escapeHtml(ms.pacing_status_label)}</span>
         </div>
-        <div id="chart-weekly-slot"></div>
+        <div class="compact-stat-strip">
+          <div class="compact-stat-box">
+            <div class="compact-stat-label">Jatah Aman Adaptif/hari</div>
+            <div class="compact-stat-value">${escapeHtml(proj.adaptive_daily_limit_formatted || "Rp0")}</div>
+            <div class="compact-stat-sub">${proj.days_remaining_including_today ?? ms.remaining_days} hari tersisa</div>
+          </div>
+          <div class="compact-stat-box">
+            <div class="compact-stat-label">Burn Rate/hari</div>
+            <div class="compact-stat-value">${escapeHtml(proj.burn_rate_daily_formatted || "Rp0/hari")}</div>
+            <div class="compact-stat-sub">${Number(proj.burn_rate_pct_of_daily_budget || 0).toLocaleString("id-ID", { maximumFractionDigits: 1 })}% dari dasar</div>
+          </div>
+          <div class="compact-stat-box">
+            <div class="compact-stat-label">${escapeHtml(depletionOnce.label)}</div>
+            <div class="compact-stat-value">${escapeHtml(depletionOnce.value)}</div>
+            <div class="compact-stat-sub">${escapeHtml(depletionOnce.sub)}</div>
+          </div>
+        </div>
       </div>
+
       <div class="card">
         <div class="card-title-row">
-          <h3>Pengeluaran per Kategori</h3>
+          <div>
+            <h2>Ringkasan Budget</h2>
+            <p class="text-muted" style="font-size:0.78rem;margin:2px 0 0;">
+              ${ms.elapsed_days} dari ${ms.active_days_in_month} hari aktif (${escapeHtml(ms.time_elapsed_formatted)})
+              ${ms.locked_pocket_expense > 0 ? ` | Pos Terkunci: ${escapeHtml(ms.locked_pocket_expense_formatted)}` : ""}
+            </p>
+          </div>
+          <span class="badge ${ms.budget_utilization_pct > 100 ? "badge-red" : "badge-teal"} num">${escapeHtml(ms.budget_utilization_formatted)}</span>
         </div>
-        <div id="chart-category-slot"></div>
+        <div class="compact-stat-strip">
+          <div class="compact-stat-box">
+            <div class="compact-stat-label">Target Bulanan</div>
+            <div class="compact-stat-value">${escapeHtml(ms.monthly_budget_formatted)}</div>
+            <div class="compact-stat-sub">Rollover: ${escapeHtml(ms.accumulated_rollover_formatted)}</div>
+          </div>
+          <div class="compact-stat-box">
+            <div class="compact-stat-label">Terpakai Operasional</div>
+            <div class="compact-stat-value">${escapeHtml(ms.core_budget_expense_formatted)}</div>
+            <div class="compact-stat-sub">${ms.active_transaction_count} transaksi | Reward ${escapeHtml(ms.reward_expense_formatted)}</div>
+          </div>
+          <div class="compact-stat-box">
+            <div class="compact-stat-label">Sisa Budget Bulan Ini</div>
+            <div class="compact-stat-value ${ms.remaining_budget < 0 ? "text-neg" : "text-pos"}">${escapeHtml(ms.remaining_budget_formatted)}</div>
+            <div class="compact-stat-sub">Pemasukan ${escapeHtml(ms.total_cash_inflow_formatted)}</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4. Kategori Terpadu (Realisasi vs Alokasi dalam 1 Daftar Compact) -->
+    <section class="section-block card" id="dashboard-categories-unified">
+      <div class="card-title-row">
+        <div>
+          <h2>Kategori: Realisasi & Rencana (${sortedCategories.length})</h2>
+          <p class="text-muted" style="font-size:0.78rem;margin:2px 0 0;">Gabungan realisasi pengeluaran, porsi alokasi, jatah harian, dan sisa per kategori.</p>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <div class="cat-sort-group" role="group" aria-label="Urutkan kategori">
+            <button type="button" class="tab-btn ${catSort === "spent" ? "is-active" : ""}" data-cat-sort="spent">Realisasi Terbesar</button>
+            <button type="button" class="tab-btn ${catSort === "allocated" ? "is-active" : ""}" data-cat-sort="allocated">Alokasi</button>
+          </div>
+          <button type="button" class="btn btn-subtle btn-xs" id="btn-cat-adjust-slider">Sesuaikan Slider</button>
+        </div>
+      </div>
+
+      ${
+        sortedCategories.length
+          ? `<div class="cat-unified-list">
+              ${sortedCategories
+                .map((c) => {
+                  const pctBar = c.allocated_amount > 0 ? Math.min(100, c.used_pct) : (c.spent_amount > 0 ? 100 : 0);
+                  const fillCls = c.is_over ? "is-over" : c.used_pct >= 85 ? "is-tight" : "";
+                  const remCls = c.remaining_amount < 0 ? "text-neg" : "text-pos";
+                  return `
+                    <div class="cat-unified-row">
+                      <div class="cat-unified-top">
+                        <div class="cat-unified-name-wrap">
+                          <span class="cat-unified-name">${escapeHtml(c.category_name)}</span>
+                          <span class="cat-tx-count">${c.transaction_count}x</span>
+                        </div>
+                        <div class="cat-unified-amounts">
+                          <span>${escapeHtml(c.spent_formatted)}</span>
+                          <span class="text-muted"> / ${escapeHtml(c.allocated_formatted)}</span>
+                        </div>
+                      </div>
+                      <div class="cat-thin-track" role="progressbar" aria-valuenow="${Math.round(pctBar)}" aria-valuemin="0" aria-valuemax="100">
+                        <div class="cat-thin-fill ${fillCls}" style="width:${pctBar}%;"></div>
+                      </div>
+                      <div class="cat-unified-meta">
+                        <span>Porsi ${Number(c.pct_of_spending || 0).toLocaleString("id-ID", { maximumFractionDigits: 1 })}% belanja (${Number(c.used_pct || 0).toLocaleString("id-ID", { maximumFractionDigits: 1 })}% target) | Jatah ${escapeHtml(c.daily_formatted)}/hari</span>
+                        <span class="${remCls}" style="font-weight:700;">Sisa ${escapeHtml(c.remaining_formatted)}</span>
+                      </div>
+                    </div>
+                  `;
+                })
+                .join("")}
+            </div>`
+          : `<div class="empty-state" style="padding:18px;">
+              <h3>Belum ada pengeluaran atau alokasi kategori</h3>
+              <p>Atur alokasi kategori di Budget Planner atau catat transaksi pertamamu.</p>
+            </div>`
+      }
+    </section>
+
+    <!-- 5. Saldo Dompet & Rekening Interaktif (Saldo m-Banking Utuh) -->
+    <section class="section-block card" id="dashboard-wallets-card">
+      <div class="card-title-row">
+        <div>
+          <h2>Saldo Dompet & Rekening</h2>
+          <p class="text-muted" style="font-size:0.78rem;margin:2px 0 0;">Ketuk kartu untuk memfilter daftar akun atau membuka Buku Utang & Piutang.</p>
+        </div>
+        <div class="wallet-quick-actions">
+          <button type="button" class="btn btn-subtle btn-xs" id="btn-dash-qa-wallets">Kelola Dompet</button>
+          <button type="button" class="btn btn-subtle btn-xs" id="btn-dash-qa-pockets">Atur Pos Terkunci</button>
+          <button type="button" class="btn btn-subtle btn-xs" id="btn-dash-qa-debts">Buku Utang/Piutang</button>
+          <button type="button" class="btn btn-subtle btn-xs" id="btn-dash-qa-analytics">Analitik & Reward</button>
+        </div>
+      </div>
+
+      <div class="wallet-kpi-grid" style="margin-bottom:12px;">
+        <button type="button" class="wallet-kpi-card ${walletFilter === "all" ? "is-selected" : ""}" data-dw-filter="all">
+          <span class="wallet-kpi-label">Total Saldo</span>
+          <span class="wallet-kpi-val">${escapeHtml(ledger.total_net_worth_formatted || "Rp0")}</span>
+          <span class="wallet-kpi-sub">${ledger.active_account_count || 0} akun aktif</span>
+        </button>
+        <button type="button" class="wallet-kpi-card ${walletFilter === "liquid" ? "is-selected" : ""}" data-dw-filter="liquid">
+          <span class="wallet-kpi-label">Dana Cair</span>
+          <span class="wallet-kpi-val">${escapeHtml(ledger.liquid_balance_formatted || "Rp0")}</span>
+          <span class="wallet-kpi-sub">Bebas pos: ${escapeHtml(ledger.free_liquid_balance_formatted || "Rp0")}</span>
+        </button>
+        <button type="button" class="wallet-kpi-card ${walletFilter === "savings" ? "is-selected" : ""}" data-dw-filter="savings">
+          <span class="wallet-kpi-label">Tabungan</span>
+          <span class="wallet-kpi-val">${escapeHtml(ledger.savings_balance_formatted || "Rp0")}</span>
+          <span class="wallet-kpi-sub">Buffer Pos Terkunci: ${escapeHtml(ledger.locked_savings_buffer_total_formatted || "Rp0")}</span>
+        </button>
+        <button type="button" class="wallet-kpi-card ${walletFilter === "reward" ? "is-selected" : ""}" data-dw-filter="reward">
+          <span class="wallet-kpi-label">Dompet Reward</span>
+          <span class="wallet-kpi-val text-amber">${escapeHtml(ledger.reward_wallet_balance_formatted || "Rp0")}</span>
+          <span class="wallet-kpi-sub">Hadiah terpisah harian</span>
+        </button>
+        <button type="button" class="wallet-kpi-card" id="btn-dash-debts-card">
+          <span class="wallet-kpi-label">Piutang & Utang Aktif</span>
+          <span class="wallet-kpi-val text-pos">${escapeHtml(ledger.active_receivables_total_formatted || "Rp0")}</span>
+          <span class="wallet-kpi-sub">Utang aktif: ${escapeHtml(ledger.active_payables_total_formatted || "Rp0")}</span>
+        </button>
+      </div>
+
+      ${
+        pockets.length || ledger.locked_pocket_total > 0
+          ? `<div class="wallet-buffer-callout" style="margin-bottom:12px;">
+              <span>
+                <strong>Pos Terkunci (${pockets.length}):</strong> Total <strong class="num">${escapeHtml(ledger.locked_pocket_total_formatted || "Rp0")}</strong> (Tabungan/Buffer <strong class="num">${escapeHtml(ledger.locked_savings_buffer_total_formatted || "Rp0")}</strong>) ditampilkan terpisah agar saldo m-Banking tetap cocok.
+              </span>
+            </div>`
+          : ""
+      }
+
+      ${
+        filteredAccounts.length
+          ? `<div class="grid-3">
+              ${filteredAccounts
+                .map(
+                  (acc) => `
+                <div class="list-row" style="padding:10px 12px;">
+                  <div class="list-row-main">
+                    <div class="list-row-title">${escapeHtml(acc.name)}</div>
+                    <div class="list-row-sub">${escapeHtml(acc.account_type_label)}</div>
+                  </div>
+                  <strong class="num">${escapeHtml(acc.current_balance_formatted)}</strong>
+                </div>
+              `
+                )
+                .join("")}
+            </div>`
+          : `<p class="text-muted" style="font-size:0.82rem;margin:0;">Tidak ada akun di filter ini. Ketuk <b>Kelola Dompet</b> untuk menambah akun.</p>`
+      }
+    </section>
+
+    <!-- 6. Grafik Tren Harian & Ringkasan Mingguan (2 Kolom Desktop / Bertumpuk HP) -->
+    <section class="section-block grid-2">
+      <div class="card">
+        <div class="card-title-row">
+          <div>
+            <h2>Tren Belanja Harian</h2>
+            <p class="text-muted" style="font-size:0.78rem;margin:2px 0 0;">Sentuh atau arahkan kursor ke batang tanggal untuk melihat detail.</p>
+          </div>
+        </div>
+        <div id="dash-daily-chart-slot"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-title-row">
+          <div>
+            <h2>Ringkasan Mingguan</h2>
+            <p class="text-muted" style="font-size:0.78rem;margin:2px 0 0;">Perbandingan rencana vs realisasi tiap minggu Senin sampai Minggu.</p>
+          </div>
+        </div>
+        <div id="dash-weekly-chart-slot"></div>
       </div>
     </section>
   `;
 
-  // Mount Catat Cepat
-  renderQuickInputWidget(tabBody.querySelector("#dashboard-quick-slot"), {
+  body.querySelector("#btn-hero-planner")?.addEventListener("click", () => {
+    state.dashboardTab = "planner";
+    renderDashboardView(rootContainer, app);
+  });
+  body.querySelector("#btn-hero-edit-target")?.addEventListener("click", () => {
+    openBudgetPeriodEditor(data.period, { onSaved: () => app.refreshAll() });
+  });
+
+  renderQuickInputWidget(body.querySelector("#dash-quick-input-slot"), {
     state,
-    inputId: "quick-input-box",
+    inputId: "dash-quick-input",
     onSaved: () => app.refreshAll(),
   });
 
-  // Mount 3 Grafik Interaktif
-  renderDailyTrendChart(tabBody.querySelector("#chart-daily-slot"), data.charts.daily, data.period_exists);
-  renderWeeklyBarChart(tabBody.querySelector("#chart-weekly-slot"), data.charts.weekly, data.period_exists);
-  renderCategoryChart(tabBody.querySelector("#chart-category-slot"), data.charts.categories);
-
-  // Handlers
-  const openPlannerTab = () => {
+  body.querySelectorAll("[data-cat-sort]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.categorySort = btn.dataset.catSort;
+      renderDashboardSummaryTab(body, data, rootContainer, app);
+    });
+  });
+  body.querySelector("#btn-cat-adjust-slider")?.addEventListener("click", () => {
     state.dashboardTab = "planner";
-    app.navigate("dashboard");
-  };
-  tabBody.querySelector("#btn-hero-open-planner")?.addEventListener("click", openPlannerTab);
-  tabBody.querySelector("#btn-onboard-period")?.addEventListener("click", openPlannerTab);
-  tabBody.querySelector("#btn-edit-allocations")?.addEventListener("click", openPlannerTab);
-  tabBody.querySelector("#btn-hero-edit-period")?.addEventListener("click", () => {
-    openBudgetPeriodEditor({ ...period, exists: Boolean(data.period_exists) }, { onSaved: () => app.refreshAll() });
+    renderDashboardView(rootContainer, app);
   });
-  tabBody.querySelector("#btn-onboard-account")?.addEventListener("click", () => {
-    openAccountEditor(null, { state, onSaved: () => app.refreshAll() });
+
+  body.querySelectorAll("[data-dw-filter]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.walletFilter = btn.dataset.dwFilter;
+      renderDashboardSummaryTab(body, data, rootContainer, app);
+    });
   });
-  tabBody.querySelector("#btn-onboard-quick")?.addEventListener("click", () => {
-    app.openQuickAdd();
+  body.querySelector("#btn-dash-debts-card")?.addEventListener("click", () => {
+    app.navigate("wallets", { walletSubTab: "debts" });
   });
-  tabBody.querySelector("#btn-onboard-demo")?.addEventListener("click", () => app.handleLoadDemo());
-  tabBody.querySelector("#btn-go-wallets")?.addEventListener("click", () => app.navigate("wallets"));
-  tabBody.querySelector("#btn-go-calendar")?.addEventListener("click", () => app.navigate("calendar"));
+  body.querySelector("#btn-dash-qa-wallets")?.addEventListener("click", () => {
+    app.navigate("wallets", { walletSubTab: "accounts" });
+  });
+  body.querySelector("#btn-dash-qa-pockets")?.addEventListener("click", () => {
+    app.navigate("wallets", { walletSubTab: "pockets" });
+  });
+  body.querySelector("#btn-dash-qa-debts")?.addEventListener("click", () => {
+    app.navigate("wallets", { walletSubTab: "debts" });
+  });
+  body.querySelector("#btn-dash-qa-analytics")?.addEventListener("click", () => {
+    state.dashboardTab = "analytics";
+    renderDashboardView(rootContainer, app);
+  });
+
+  renderDailyTrendChart(body.querySelector("#dash-daily-chart-slot"), data.charts.daily, data.period_exists);
+  renderWeeklyBarChart(body.querySelector("#dash-weekly-chart-slot"), data.charts.weekly, data.period_exists);
 }
 
-function renderAnalyticsTab(tabBody, data, app) {
+function renderDashboardAnalyticsTab(body, data, rootContainer, app) {
   const { state } = app;
-  const period = data.period;
-  const ms = data.monthly_summary;
-  const fc = data.forecast;
   const rw = data.reward;
+  const kpis = data.kpis || [];
+  const weekly = data.weekly_rows || [];
 
-  const kpiCardsHtml = data.kpis
-    .map(
-      (kpi) => `
-      <div class="metric-card">
-        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:6px;">
-          <span class="metric-label">${escapeHtml(kpi.label)}</span>
-          <span class="${badgeClass(kpi.status_tone)}">${escapeHtml(kpi.status_label)}</span>
-        </div>
-        <div class="kpi-value">${escapeHtml(kpi.formatted_value)}</div>
-        <div class="metric-sub">${escapeHtml(kpi.explanation)}</div>
-      </div>
-    `
-    )
-    .join("");
-
-  const checksHtml = [
-    ...(rw.passed_checks || []).map((c) => `<li class="text-pos" style="margin-bottom:4px;">✓ ${escapeHtml(c)}</li>`),
-    ...(rw.lock_reasons || []).map((r) => `<li class="text-neg" style="margin-bottom:4px;">✕ ${escapeHtml(r)}</li>`),
-  ].join("");
-
-  // Panel Tutup / Buka Periode
-  let closeControlHtml = "";
-  if (!data.period_exists) {
-    closeControlHtml = `<div class="callout">Atur target budget ${escapeHtml(ms.month_label)} dulu agar fitur tutup periode dan reward aktif.</div>`;
-  } else if (rw.can_reopen) {
-    closeControlHtml = `
-      <div class="callout callout-ok" style="margin-bottom:10px;">
-        Periode <b>${escapeHtml(ms.month_label)}</b> sudah ditutup dan dikonfirmasi. Transaksi bulan ini terkunci agar angka reward tetap konsisten.
-      </div>
-      <button type="button" class="btn btn-subtle btn-sm" id="btn-reopen-period">Buka Kembali Periode</button>
-    `;
-  } else if (rw.can_close) {
-    closeControlHtml = `
-      <form id="form-close-period" style="display:flex;flex-direction:column;gap:10px;">
-        <label class="checkbox-row">
-          <input type="checkbox" name="confirmed" id="chk-close-confirm" />
-          <span>Saya pastikan seluruh transaksi bulan ${escapeHtml(ms.month_label)} sudah dicatat lengkap.</span>
-        </label>
-        <div>
-          <button type="submit" class="btn btn-navy btn-sm" id="btn-close-period">Tutup & Konfirmasi Periode</button>
-        </div>
-      </form>
-    `;
-  } else {
-    closeControlHtml = `
-      <div class="callout">
-        Periode <b>${escapeHtml(ms.month_label)}</b> masih berjalan atau belum selesai. Penutupan dan pencairan reward baru bisa dilakukan setelah bulan berakhir.
-      </div>
-    `;
-  }
-
-  // Panel Pindah Dana ke Tabungan & Dompet Reward
-  let disburseHtml = "";
-  if (rw.is_disbursed) {
-    disburseHtml = `
-      <div class="callout callout-ok" style="margin-top:12px;">
-        Alokasi Tabungan & Dompet Reward bulan ini sudah dipindahkan ke dompet tujuan.
-      </div>
-    `;
-  } else if (rw.can_disburse) {
-    disburseHtml = `
-      <form id="form-disburse" style="margin-top:14px;padding-top:14px;border-top:1px solid var(--border-subtle);">
-        <h3 style="margin-bottom:10px;">Pindahkan Dana ke Tabungan & Dompet Reward</h3>
-        <div class="form-grid-3">
-          <div class="field">
-            <label>Dari Akun Sumber</label>
-            <select class="select" name="source_account_id">
-              ${rw.source_accounts.map((a) => `<option value="${a.id}">${escapeHtml(a.name)} (${escapeHtml(a.current_balance_formatted)})</option>`).join("")}
-            </select>
-          </div>
-          <div class="field">
-            <label>Ke Akun Tabungan (${escapeHtml(rw.savings_allocation_formatted)})</label>
-            <select class="select" name="savings_account_id">
-              ${rw.savings_accounts.map((a) => `<option value="${a.id}">${escapeHtml(a.name)}</option>`).join("")}
-            </select>
-          </div>
-          <div class="field">
-            <label>Ke Dompet Reward (${escapeHtml(rw.reward_allowance_formatted)})</label>
-            <select class="select" name="reward_account_id">
-              ${rw.reward_accounts.map((a) => `<option value="${a.id}">${escapeHtml(a.name)}</option>`).join("")}
-            </select>
-          </div>
-        </div>
-        <div class="form-actions">
-          <button type="submit" class="btn btn-primary btn-sm">Pindahkan Dana Sekarang</button>
-        </div>
-      </form>
-    `;
-  }
-
-  tabBody.innerHTML = `
-    <!-- 8 Indikator Kesehatan Budget -->
-    <section>
-      <div class="section-head">
-        <h2>8 Indikator Kesehatan Budget</h2>
-      </div>
-      <div class="grid-4">${kpiCardsHtml}</div>
-    </section>
-
-    <!-- Perkiraan Akhir Bulan + Evaluasi Reward -->
-    <section class="section-block grid-2">
-      <div class="card">
-        <div class="card-title-row">
-          <h3>Perkiraan Akhir Bulan</h3>
-          <span class="${badgeClass(fc.status_tone)}">${escapeHtml(fc.status_label)}</span>
-        </div>
-        <div class="grid-2" style="margin-bottom:12px;">
-          <div>
-            <div class="metric-label">Perkiraan Total Belanja</div>
-            <div class="kpi-value">${escapeHtml(fc.projected_end_of_month_formatted)}</div>
-          </div>
-          <div>
-            <div class="metric-label">Perkiraan Sisa / Kurang</div>
-            <div class="kpi-value ${fc.is_projected_deficit ? "text-neg" : "text-pos"}">${escapeHtml(fc.projected_surplus_or_deficit_formatted)}</div>
-          </div>
-          <div>
-            <div class="metric-label">Rata-rata Harian</div>
-            <div class="num" style="font-weight:700;">${escapeHtml(fc.average_daily_spending_formatted)}</div>
-          </div>
-          <div>
-            <div class="metric-label">Batas Aman Sisa Hari</div>
-            <div class="num" style="font-weight:700;">${escapeHtml(ms.required_daily_spending_limit_formatted)}</div>
-          </div>
-        </div>
-        <div class="callout">${escapeHtml(fc.explanation)}</div>
-      </div>
-
-      <div class="card">
-        <div class="card-title-row">
-          <h3>Reward & Alokasi Sisa Akhir Bulan</h3>
-          <span class="${badgeClass(rw.status_tone)}">${escapeHtml(rw.status_label)}</span>
-        </div>
-        <div class="grid-3" style="margin-bottom:12px;">
-          <div class="metric-card" style="padding:10px 12px;">
-            <div class="metric-label">Tabungan (${rw.savings_percentage}%)</div>
-            <div class="num" style="font-weight:800;">${escapeHtml(rw.is_unlocked ? rw.savings_allocation_formatted : rw.projected_savings_formatted)}</div>
-          </div>
-          <div class="metric-card" style="padding:10px 12px;">
-            <div class="metric-label">Reward (${rw.reward_percentage}%)</div>
-            <div class="num text-amber" style="font-weight:800;">${escapeHtml(rw.is_unlocked ? rw.reward_allowance_formatted : rw.projected_reward_formatted)}</div>
-          </div>
-          <div class="metric-card" style="padding:10px 12px;">
-            <div class="metric-label">Cadangan (${rw.next_month_buffer_percentage}%)</div>
-            <div class="num" style="font-weight:800;">${escapeHtml(rw.is_unlocked ? rw.next_month_buffer_formatted : rw.projected_buffer_formatted)}</div>
-          </div>
-        </div>
-        <p class="text-muted" style="font-size:0.76rem;margin-bottom:10px;">
-          Batas maksimal reward: <strong class="num">${escapeHtml(rw.maximum_reward_formatted)}</strong> |
-          Minimal konsistensi harian: <strong class="num">${rw.min_adherence_required_pct}%</strong>
-          ${rw.is_unlocked ? "" : " (angka di atas adalah simulasi sampai periode ditutup)."}
-        </p>
-        <ul style="margin:0 0 14px;padding-left:16px;font-size:0.8rem;list-style:none;">
-          ${checksHtml}
-        </ul>
-        ${closeControlHtml}
-        ${disburseHtml}
-      </div>
-    </section>
-
-    <!-- Tabel Rincian Mingguan -->
-    <section class="section-block card">
+  body.innerHTML = `
+    <!-- 1. Evaluasi Reward & Tutup Periode -->
+    <section class="card" id="dash-reward-card">
       <div class="card-title-row">
-        <h3>Rincian Mingguan (Senin sampai Minggu)</h3>
+        <div>
+          <h2>Evaluasi Reward & Tutup Periode (${escapeHtml(data.monthly_summary.month_label)})</h2>
+          <p class="text-muted" style="font-size:0.8rem;margin:2px 0 0;">
+            Tabungan akhir bulan diverifikasi konsistensi harian min ${rw.min_adherence_required_pct}%.
+          </p>
+        </div>
+        <span class="${badgeClass(rw.status_tone)}">${escapeHtml(rw.status_label)}</span>
       </div>
+
+      <div class="compact-stat-strip" style="margin-bottom:14px;">
+        <div class="compact-stat-box">
+          <div class="compact-stat-label">${escapeHtml(rw.savings_label)}</div>
+          <div class="compact-stat-value">${escapeHtml(rw.verified_monthly_savings_formatted)}</div>
+          <div class="compact-stat-sub">Tabungan ${rw.savings_percentage}% | Buffer ${rw.next_month_buffer_percentage}%</div>
+        </div>
+        <div class="compact-stat-box">
+          <div class="compact-stat-label">Jatah Tabungan Disalurkan</div>
+          <div class="compact-stat-value text-pos">${escapeHtml(rw.savings_allocation_formatted)}</div>
+          <div class="compact-stat-sub">Proyeksi: ${escapeHtml(rw.projected_savings_formatted)}</div>
+        </div>
+        <div class="compact-stat-box">
+          <div class="compact-stat-label">Jatah Reward</div>
+          <div class="compact-stat-value text-amber">${escapeHtml(rw.reward_allowance_formatted)}</div>
+          <div class="compact-stat-sub">Batas maks ${escapeHtml(rw.maximum_reward_formatted)}</div>
+        </div>
+      </div>
+
+      ${
+        rw.lock_reasons && rw.lock_reasons.length
+          ? `<div class="callout callout-warn" style="margin-bottom:12px;">${rw.lock_reasons.map(escapeHtml).join(" | ")}</div>`
+          : ""
+      }
+
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+        ${
+          rw.can_close
+            ? `<button type="button" class="btn btn-primary btn-sm" id="btn-close-period">Tutup & Konfirmasi Periode</button>`
+            : ""
+        }
+        ${
+          rw.can_reopen
+            ? `<button type="button" class="btn btn-subtle btn-sm" id="btn-reopen-period">Buka Kembali Periode</button>`
+            : ""
+        }
+      </div>
+
+      ${
+        rw.can_disburse
+          ? `<form id="reward-disburse-form" style="margin-top:14px;padding-top:14px;border-top:1px solid var(--border-subtle);">
+              <h3 style="margin-bottom:8px;">Salurkan Tabungan & Reward Akhir Bulan</h3>
+              <div class="form-grid">
+                <div class="field">
+                  <label for="ds-src">Dari Akun Sumber</label>
+                  <select id="ds-src" name="source_account_id" class="select">
+                    ${(rw.source_accounts || []).map((a) => `<option value="${a.id}">${escapeHtml(a.name)}</option>`).join("")}
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="ds-sav">Ke Akun Tabungan</label>
+                  <select id="ds-sav" name="savings_account_id" class="select">
+                    ${(rw.savings_accounts || []).map((a) => `<option value="${a.id}">${escapeHtml(a.name)}</option>`).join("")}
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="ds-rew">Ke Dompet Reward</label>
+                  <select id="ds-rew" name="reward_account_id" class="select">
+                    ${(rw.reward_accounts || []).map((a) => `<option value="${a.id}">${escapeHtml(a.name)}</option>`).join("")}
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="ds-date">Tanggal Penyaluran</label>
+                  <input id="ds-date" name="disbursement_date" type="date" class="input" value="${escapeHtml(state.asOfDate)}" />
+                </div>
+              </div>
+              <div class="form-actions">
+                <button type="submit" class="btn btn-primary btn-sm">Salurkan Sekarang</button>
+              </div>
+            </form>`
+          : ""
+      }
+    </section>
+
+    <!-- 2. Indikator KPI Utama -->
+    <section class="section-block card">
+      <h2 style="margin-bottom:10px;">Indikator Kinerja Budget</h2>
+      <div class="grid-3">
+        ${kpis
+          .map(
+            (k) => `
+          <div class="compact-stat-box">
+            <div style="display:flex;justify-content:space-between;gap:6px;align-items:center;">
+              <span class="compact-stat-label">${escapeHtml(k.label)}</span>
+              <span class="${badgeClass(k.status_tone)}">${escapeHtml(k.status_label)}</span>
+            </div>
+            <div class="compact-stat-value">${escapeHtml(k.formatted_value)}</div>
+            <div class="compact-stat-sub">${escapeHtml(k.explanation)}</div>
+          </div>
+        `
+          )
+          .join("")}
+      </div>
+    </section>
+
+    <!-- 3. Rincian Mingguan -->
+    <section class="section-block card">
+      <h2 style="margin-bottom:10px;">Rincian per Minggu</h2>
       <div class="table-wrap">
         <table class="data-table">
           <thead>
             <tr>
               <th>Minggu</th>
               <th>Rentang Tanggal</th>
-              <th class="text-right">Rencana</th>
-              <th class="text-right">Terpakai</th>
-              <th class="text-right">Selisih</th>
-              <th class="text-right">Konsistensi</th>
-              <th>Status</th>
+              <th class="num-col">Rencana Dasar</th>
+              <th class="num-col">Terpakai</th>
+              <th class="num-col">Selisih</th>
+              <th>Konsistensi</th>
             </tr>
           </thead>
           <tbody>
-            ${data.weekly_rows
+            ${weekly
               .map(
                 (w) => `
               <tr>
-                <td><strong>${escapeHtml(w.label)}</strong></td>
+                <td><b>${escapeHtml(w.label)}</b></td>
                 <td>${escapeHtml(w.date_range)}</td>
-                <td class="text-right num">${escapeHtml(w.planned_base_formatted)}</td>
-                <td class="text-right num">${escapeHtml(w.actual_expenses_formatted)}</td>
-                <td class="text-right num ${w.variance < 0 ? "text-neg" : "text-pos"}">${escapeHtml(w.variance_formatted)}</td>
-                <td class="text-right num">${escapeHtml(w.adherence_formatted)}</td>
-                <td><span class="${badgeClass(w.status_tone)}">${escapeHtml(w.status_label)}</span></td>
+                <td class="num-col">${escapeHtml(w.planned_base_formatted)}</td>
+                <td class="num-col">${escapeHtml(w.actual_expenses_formatted)}</td>
+                <td class="num-col ${w.variance < 0 ? "text-neg" : "text-pos"}">${escapeHtml(w.variance_formatted)}</td>
+                <td><span class="${badgeClass(w.status_tone)}">${escapeHtml(w.adherence_formatted)}</span></td>
               </tr>
             `
               )
@@ -625,56 +567,18 @@ function renderAnalyticsTab(tabBody, data, app) {
         </table>
       </div>
     </section>
-
-    <!-- Tabel Rincian Harian (Ringkas / Collapsible) -->
-    <section class="section-block card">
-      <details>
-        <summary style="cursor:pointer;font-weight:700;font-size:0.94rem;">
-          Lihat Tabel Rincian Harian Lengkap (${data.daily_rows.length} hari)
-        </summary>
-        <div class="table-wrap" style="margin-top:12px;">
-          <table class="data-table">
-            <thead>
-              <tr>
-                <th>Tanggal</th>
-                <th class="text-right">Dasar</th>
-                <th class="text-right">Rollover Kemarin</th>
-                <th class="text-right">Jatah Hari Ini</th>
-                <th class="text-right">Terpakai</th>
-                <th class="text-right">Sisa ke Besok</th>
-                <th>Status</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${data.daily_rows
-                .map(
-                  (d) => `
-                <tr>
-                  <td>${escapeHtml(d.date_label)}</td>
-                  <td class="text-right num">${escapeHtml(d.daily_base_formatted)}</td>
-                  <td class="text-right num">${escapeHtml(d.usable_opening_formatted)}</td>
-                  <td class="text-right num">${escapeHtml(d.effective_available_formatted)}</td>
-                  <td class="text-right num">${escapeHtml(d.actual_formatted)}</td>
-                  <td class="text-right num ${d.closing_rollover < 0 ? "text-neg" : d.closing_rollover > 0 ? "text-pos" : ""}">${escapeHtml(d.closing_rollover_formatted)}</td>
-                  <td><span class="${badgeClass(d.status_tone)}">${escapeHtml(d.status_label)}</span></td>
-                </tr>
-              `
-                )
-                .join("")}
-            </tbody>
-          </table>
-        </div>
-      </details>
-    </section>
   `;
 
-  // Event Handlers Tutup / Buka / Salurkan
-  tabBody.querySelector("#form-close-period")?.addEventListener("submit", async (ev) => {
-    ev.preventDefault();
-    const confirmed = Boolean(tabBody.querySelector("#chk-close-confirm")?.checked);
+  body.querySelector("#btn-close-period")?.addEventListener("click", async () => {
+    const ok = await confirmDialog({
+      title: `Tutup periode ${data.monthly_summary.month_label}?`,
+      message: "Transaksi pada bulan yang tertutup tidak bisa diedit sebelum dibuka kembali.",
+      okLabel: "Ya, Tutup Periode",
+    });
+    if (!ok) return;
     try {
-      const res = await api.closePeriod(period.year, period.month, {
-        confirmed,
+      const res = await api.closePeriod(data.period.year, data.period.month, {
+        confirmed: true,
         as_of_date: state.asOfDate,
       });
       showToast(res.message, { type: "success" });
@@ -684,16 +588,9 @@ function renderAnalyticsTab(tabBody, data, app) {
     }
   });
 
-  tabBody.querySelector("#btn-reopen-period")?.addEventListener("click", async () => {
-    const ok = await confirmDialog({
-      title: `Buka kembali ${ms.month_label}?`,
-      message: "Transaksi bulan ini akan bisa diubah lagi, dan status reward kembali terkunci sampai ditutup ulang.",
-      okLabel: "Buka Kembali",
-      danger: false,
-    });
-    if (!ok) return;
+  body.querySelector("#btn-reopen-period")?.addEventListener("click", async () => {
     try {
-      const res = await api.reopenPeriod(period.year, period.month);
+      const res = await api.reopenPeriod(data.period.year, data.period.month);
       showToast(res.message, { type: "success" });
       await app.refreshAll();
     } catch (err) {
@@ -701,14 +598,15 @@ function renderAnalyticsTab(tabBody, data, app) {
     }
   });
 
-  tabBody.querySelector("#form-disburse")?.addEventListener("submit", async (ev) => {
+  body.querySelector("#reward-disburse-form")?.addEventListener("submit", async (ev) => {
     ev.preventDefault();
     const fd = new FormData(ev.currentTarget);
     try {
-      const res = await api.disbursePeriod(period.year, period.month, {
+      const res = await api.disbursePeriod(data.period.year, data.period.month, {
         source_account_id: fd.get("source_account_id") ? Number(fd.get("source_account_id")) : null,
         savings_account_id: fd.get("savings_account_id") ? Number(fd.get("savings_account_id")) : null,
         reward_account_id: fd.get("reward_account_id") ? Number(fd.get("reward_account_id")) : null,
+        disbursement_date: String(fd.get("disbursement_date") || ""),
         as_of_date: state.asOfDate,
       });
       showToast(res.message, { type: "success" });

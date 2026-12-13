@@ -1,4 +1,4 @@
-/* Modal + Catat Cepat dengan Scan Struk / Screenshot AI (Desktop & Mobile) */
+/* Modal + Catat Cepat (Pengeluaran/Pemasukan/Transfer + Scan Struk AI + Split Bill Ala GoPay) */
 
 import { api } from "../api.js";
 import {
@@ -6,18 +6,33 @@ import {
   escapeHtml,
   formatNominalInputValue,
   formatRupiah,
+  getLocalTodayIso,
   openDrawer,
   parseNominal,
   showToast,
 } from "../utils.js";
 
+function copyTextFallback(text) {
+  const ta = document.createElement("textarea");
+  ta.value = text;
+  ta.setAttribute("readonly", "");
+  ta.style.position = "fixed";
+  ta.style.opacity = "0";
+  document.body.appendChild(ta);
+  ta.select();
+  const ok = document.execCommand("copy");
+  ta.remove();
+  return ok;
+}
+
 export function openQuickAddModal(app, { initialTab = "expense", initialDate = null, triggerFilePicker = false } = {}) {
   const meta = app.state.meta || {};
   const categories = meta.categories || [];
   const accounts = meta.accounts || [];
+  const pockets = meta.locked_pockets || [];
   const incomeSources = meta.income_sources || ["Gaji Bulanan", "Bonus", "Freelance", "Dividen / Bunga", "Lainnya"];
   const scannerConfigured = Boolean(meta.receipt_scanner?.configured);
-  const defaultDate = initialDate || app.state.asOfDate || meta.today || new Date().toISOString().slice(0, 10);
+  const defaultDate = initialDate || app.state.asOfDate || meta.today || getLocalTodayIso();
 
   const catOptions = categories
     .map((c) => `<option value="${c.id}">${escapeHtml(c.name)}</option>`)
@@ -38,13 +53,32 @@ export function openQuickAddModal(app, { initialTab = "expense", initialDate = n
         )
         .join("")
     : `<option value="">Belum ada rekening aktif</option>`;
+  const pocketOptions =
+    `<option value="">Tidak (pakai budget harian)</option>` +
+    pockets
+      .map(
+        (p) =>
+          `<option value="${p.id}">${escapeHtml(p.name)} (Sisa ${escapeHtml(p.remaining_amount_formatted)})</option>`
+      )
+      .join("");
   const incSourceOptions = incomeSources
     .map((src) => `<option value="${escapeHtml(src)}">${escapeHtml(src)}</option>`)
     .join("");
 
-  let activeTab = ["expense", "income", "transfer"].includes(initialTab) ? initialTab : "expense";
+  let activeTab = ["expense", "income", "transfer", "split_bill"].includes(initialTab) ? initialTab : "expense";
   let previewObjectUrl = null;
+  let sbPreviewObjectUrl = null;
   let pasteHandler = null;
+
+  let scanController = null;
+  let scanRequestSeq = 0;
+  let lastPickedFile = null;
+  let isScanning = false;
+
+  let sbScanController = null;
+  let sbScanRequestSeq = 0;
+  let sbLastPickedFile = null;
+  let sbIsScanning = false;
 
   function revokePreviewUrl() {
     if (previewObjectUrl) {
@@ -53,48 +87,58 @@ export function openQuickAddModal(app, { initialTab = "expense", initialDate = n
     }
   }
 
+  function revokeSbPreviewUrl() {
+    if (sbPreviewObjectUrl) {
+      URL.revokeObjectURL(sbPreviewObjectUrl);
+      sbPreviewObjectUrl = null;
+    }
+  }
+
   openDrawer({
     title: "Catat Cepat",
-    subtitle: "Scan struk atau screenshot m-Banking, atau isi cepat secara manual.",
+    subtitle: "Scan struk atau screenshot m-Banking, Split Bill ala GoPay, atau catat manual.",
     html: `
       <div class="qa-wrap">
-        <!-- Area Scan Struk / Screenshot Pintar -->
-        <div class="receipt-dropzone" id="qa-dropzone" tabindex="0" role="button" aria-label="Unggah atau tempel gambar struk atau screenshot transaksi">
-          <input type="file" id="qa-receipt-file" accept="image/*" hidden />
-          <div class="receipt-dropzone-idle" id="qa-drop-idle">
-            <div class="receipt-drop-icon" aria-hidden="true">
-              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
-            </div>
-            <div class="receipt-drop-text">
-              <div class="receipt-drop-title">Scan Struk / Screenshot</div>
-              <div class="receipt-drop-sub">Pilih foto/galeri HP, tarik gambar ke sini, atau tekan <kbd>Ctrl+V</kbd></div>
-            </div>
-            <button type="button" class="btn btn-subtle btn-xs" id="qa-btn-pick">Pilih Gambar</button>
-          </div>
-
-          <div class="receipt-dropzone-preview" id="qa-drop-preview" hidden>
-            <img id="qa-preview-img" class="receipt-thumb" alt="Pratinjau struk" />
-            <div class="receipt-preview-meta">
-              <div id="qa-scan-status" class="receipt-scan-status"></div>
-              <div id="qa-scan-warnings" class="receipt-scan-warnings"></div>
-            </div>
-            <button type="button" class="btn btn-ghost btn-xs" id="qa-btn-rescan">Ganti</button>
-          </div>
-        </div>
-
-        <div id="qa-unconfigured-note" class="receipt-info-box" ${scannerConfigured ? "hidden" : ""}>
-          Fitur Scan Struk otomatis butuh <strong>GEMINI_API_KEY</strong> di pengaturan server. Kamu tetap bisa unggah coba atau langsung isi form di bawah.
-        </div>
-
         <!-- Tab Jenis Transaksi -->
-        <div class="tabs-bar qa-tabs" role="tablist" aria-label="Jenis transaksi">
+        <div class="tabs-bar qa-tabs" role="tablist" aria-label="Jenis pencatatan">
           <button type="button" class="tab-btn ${activeTab === "expense" ? "is-active" : ""}" data-qa-tab="expense" id="qa-tab-expense">Pengeluaran</button>
           <button type="button" class="tab-btn ${activeTab === "income" ? "is-active" : ""}" data-qa-tab="income" id="qa-tab-income">Pemasukan</button>
           <button type="button" class="tab-btn ${activeTab === "transfer" ? "is-active" : ""}" data-qa-tab="transfer" id="qa-tab-transfer">Transfer</button>
+          <button type="button" class="tab-btn ${activeTab === "split_bill" ? "is-active" : ""}" data-qa-tab="split_bill" id="qa-tab-split_bill">Split Bill</button>
         </div>
 
-        <!-- Form Utama -->
-        <form id="qa-form" class="form-stack">
+        <!-- Area Scan Struk / Screenshot Pintar (Transaksi Tunggal) -->
+        <div id="qa-single-scan-wrap" ${activeTab === "split_bill" ? "hidden" : ""}>
+          <div class="receipt-dropzone" id="qa-dropzone" tabindex="0" role="button" aria-label="Unggah atau tempel gambar struk atau screenshot transaksi">
+            <input type="file" id="qa-receipt-file" accept="image/*" hidden />
+            <div class="receipt-dropzone-idle" id="qa-drop-idle">
+              <div class="receipt-drop-icon" aria-hidden="true">
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
+              </div>
+              <div class="receipt-drop-text">
+                <div class="receipt-drop-title">Scan Struk / Screenshot</div>
+                <div class="receipt-drop-sub">Pilih foto/galeri HP, tarik gambar ke sini, atau tekan <kbd>Ctrl+V</kbd></div>
+              </div>
+              <button type="button" class="btn btn-subtle btn-xs" id="qa-btn-pick">Pilih Gambar</button>
+            </div>
+
+            <div class="receipt-dropzone-preview" id="qa-drop-preview" hidden>
+              <img id="qa-preview-img" class="receipt-thumb" alt="Pratinjau struk" />
+              <div class="receipt-preview-meta">
+                <div id="qa-scan-status" class="receipt-scan-status"></div>
+                <div id="qa-scan-warnings" class="receipt-scan-warnings"></div>
+              </div>
+              <button type="button" class="btn btn-ghost btn-xs" id="qa-btn-rescan">Ganti</button>
+            </div>
+          </div>
+
+          <div id="qa-unconfigured-note" class="receipt-info-box" ${scannerConfigured ? "hidden" : ""} style="margin-top:8px;">
+            Fitur Scan Struk otomatis butuh <strong>GEMINI_API_KEY</strong> di pengaturan server. Kamu tetap bisa isi form manual di bawah.
+          </div>
+        </div>
+
+        <!-- Form Utama Transaksi Tunggal -->
+        <form id="qa-form" class="form-stack" novalidate ${activeTab === "split_bill" ? "hidden" : ""}>
           <div class="form-grid">
             <div class="field">
               <label class="field-label" for="qa-date">Tanggal</label>
@@ -102,7 +146,7 @@ export function openQuickAddModal(app, { initialTab = "expense", initialDate = n
             </div>
             <div class="field">
               <label class="field-label" for="qa-amount">Nominal (Rp)</label>
-              <input id="qa-amount" class="input" type="text" inputmode="decimal" data-nominal placeholder="Contoh: 45.000 atau 745.142,89" required />
+              <input id="qa-amount" class="input num" type="text" inputmode="decimal" data-nominal placeholder="Contoh: 45.000 atau 745.142,89" required />
             </div>
           </div>
 
@@ -118,6 +162,17 @@ export function openQuickAddModal(app, { initialTab = "expense", initialDate = n
                 <select id="qa-exp-account" class="select">${accOptionsOptional}</select>
               </div>
             </div>
+            ${
+              pockets.length
+                ? `
+              <div class="field">
+                <label class="field-label" for="qa-exp-pocket">Ambil dari Pos Terkunci (Opsional)</label>
+                <select id="qa-exp-pocket" class="select">${pocketOptions}</select>
+                <div class="form-hint">Jika dipilih, transaksi memotong saldo dompet dan sisa Pos Terkunci tanpa mengurangi jatah harian.</div>
+              </div>
+            `
+                : ""
+            }
             <div class="field">
               <label class="field-label" for="qa-exp-desc">Judul Transaksi</label>
               <input id="qa-exp-desc" class="input" type="text" maxlength="140" placeholder="Contoh: Kopi Fore, Indomaret, PLN Token" />
@@ -165,7 +220,7 @@ export function openQuickAddModal(app, { initialTab = "expense", initialDate = n
             <div class="form-grid">
               <div class="field">
                 <label class="field-label" for="qa-tr-fee">Biaya Admin (opsional)</label>
-                <input id="qa-tr-fee" class="input" type="text" inputmode="decimal" data-nominal placeholder="Contoh: 2.500" />
+                <input id="qa-tr-fee" class="input num" type="text" inputmode="decimal" data-nominal placeholder="Contoh: 2.500" />
               </div>
               <div class="field">
                 <label class="field-label" for="qa-tr-notes">Catatan</label>
@@ -179,18 +234,169 @@ export function openQuickAddModal(app, { initialTab = "expense", initialDate = n
             <button type="submit" class="btn btn-primary" id="qa-btn-submit">Simpan Pengeluaran</button>
           </div>
         </form>
+
+        <!-- Mode Split Bill Ala GoPay -->
+        <div id="qa-fields-split_bill" class="sb-section" ${activeTab === "split_bill" ? "" : "hidden"}>
+          <div class="receipt-dropzone" id="sb-dropzone" tabindex="0" role="button" aria-label="Scan struk Split Bill per item">
+            <input type="file" id="sb-receipt-file" accept="image/*" hidden />
+            <div class="receipt-dropzone-idle" id="sb-drop-idle">
+              <div class="receipt-drop-icon" aria-hidden="true">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>
+              </div>
+              <div class="receipt-drop-text">
+                <div class="receipt-drop-title">Scan Struk Split Bill Per Item</div>
+                <div class="receipt-drop-sub">Ekstrak daftar menu, pajak, ongkir, dan diskon otomatis, atau tambah manual di bawah.</div>
+              </div>
+              <button type="button" class="btn btn-subtle btn-xs" id="sb-btn-pick">Pilih Struk</button>
+            </div>
+            <div class="receipt-dropzone-preview" id="sb-drop-preview" hidden>
+              <img id="sb-preview-img" class="receipt-thumb" alt="Pratinjau struk split bill" />
+              <div class="receipt-preview-meta">
+                <div id="sb-scan-status" class="receipt-scan-status"></div>
+                <div id="sb-scan-warnings" class="receipt-scan-warnings"></div>
+              </div>
+              <button type="button" class="btn btn-ghost btn-xs" id="sb-btn-rescan">Ganti</button>
+            </div>
+          </div>
+
+          <div class="form-grid">
+            <div class="field">
+              <label for="sb-merchant">Nama Tempat / Struk</label>
+              <input id="sb-merchant" type="text" class="input" placeholder="Misal: RamenYA, Kopi Kenangan" />
+            </div>
+            <div class="field">
+              <label for="sb-date">Tanggal</label>
+              <input id="sb-date" type="date" class="input" value="${escapeHtml(defaultDate)}" />
+            </div>
+            <div class="field">
+              <label for="sb-category">Kategori Porsi Saya</label>
+              <select id="sb-category" class="select">${catOptions}</select>
+            </div>
+            <div class="field">
+              <label for="sb-dist-mode">Distribusi Pajak/Ongkir/Diskon</label>
+              <select id="sb-dist-mode" class="select">
+                <option value="proportional">Proporsional sesuai pesanan</option>
+                <option value="equal">Bagi rata per orang</option>
+              </select>
+            </div>
+          </div>
+
+          <!-- Partisipan -->
+          <div style="border-top:1px solid var(--border-subtle);padding-top:10px;">
+            <div class="card-title-row" style="margin-bottom:6px;">
+              <h3>Siapa Saja yang Ikut?</h3>
+              <span class="text-muted" style="font-size:0.74rem;">Ketuk nama di daftar atau tambah baru</span>
+            </div>
+            <div class="sb-participants-bar" id="sb-participants-bar"></div>
+            <div id="sb-known-suggestions" class="sb-participants-bar" style="margin-top:6px;"></div>
+            <div style="display:flex;gap:8px;margin-top:8px;">
+              <input id="sb-new-person-input" type="text" class="input" placeholder="Nama teman baru (misal: Budi)" />
+              <button type="button" class="btn btn-subtle btn-sm" id="sb-add-person-btn">+ Tambah</button>
+            </div>
+          </div>
+
+          <!-- Daftar Item Struk -->
+          <div style="border-top:1px solid var(--border-subtle);padding-top:10px;">
+            <div class="card-title-row" style="margin-bottom:8px;">
+              <h3>Daftar Item (${accounts.length ? "Ketuk nama yang memesan" : "Assign per orang"})</h3>
+              <button type="button" class="btn btn-subtle btn-xs" id="sb-add-item-btn">+ Tambah Item</button>
+            </div>
+            <div id="sb-items-list" class="list-stack"></div>
+          </div>
+
+          <!-- Biaya Tambahan & Diskon -->
+          <div class="form-grid" style="border-top:1px solid var(--border-subtle);padding-top:10px;">
+            <div class="field">
+              <label for="sb-tax">Pajak / PB1 (Rp)</label>
+              <input id="sb-tax" type="text" class="input num" inputmode="decimal" data-nominal placeholder="0" />
+            </div>
+            <div class="field">
+              <label for="sb-service">Service Charge (Rp)</label>
+              <input id="sb-service" type="text" class="input num" inputmode="decimal" data-nominal placeholder="0" />
+            </div>
+            <div class="field">
+              <label for="sb-fee">Ongkir / Biaya Layanan (Rp)</label>
+              <input id="sb-fee" type="text" class="input num" inputmode="decimal" data-nominal placeholder="0" />
+            </div>
+            <div class="field">
+              <label for="sb-discount">Diskon / Voucher (Rp)</label>
+              <input id="sb-discount" type="text" class="input num" inputmode="decimal" data-nominal placeholder="0" />
+            </div>
+          </div>
+
+          <!-- Akuntansi Pembayar -->
+          <div style="border-top:1px solid var(--border-subtle);padding-top:10px;">
+            <div class="form-grid">
+              <div class="field">
+                <label for="sb-payer-type">Dibayar Duluan Oleh</label>
+                <select id="sb-payer-type" class="select">
+                  <option value="self">Saya (Nalangin teman)</option>
+                  <option value="other">Orang Lain (Saya punya utang)</option>
+                </select>
+              </div>
+              <div class="field" id="sb-self-acc-wrap">
+                <label for="sb-account">Dompet Pembayar (Saya)</label>
+                <select id="sb-account" class="select">${accOptionsOptional}</select>
+              </div>
+              <div class="field" id="sb-other-payer-wrap" hidden>
+                <label for="sb-payer-name">Nama yang Bayar</label>
+                <select id="sb-payer-name" class="select"></select>
+              </div>
+              <div class="field">
+                <label for="sb-dest-info">Info Rekening Transfer (opsional, untuk teks WA)</label>
+                <input id="sb-dest-info" type="text" class="input" placeholder="Misal: BCA 1234567890 a.n. Chandra" />
+              </div>
+              <div class="field">
+                <label for="sb-due-date">Jatuh Tempo (opsional)</label>
+                <input id="sb-due-date" type="date" class="input" />
+              </div>
+              <div class="field field-full">
+                <label for="sb-notes">Catatan Split Bill (opsional)</label>
+                <input id="sb-notes" type="text" class="input" placeholder="Misal: Makan siang tim proyek" />
+              </div>
+            </div>
+          </div>
+
+          <!-- Ringkasan Pembagian -->
+          <div class="sb-summary-box" id="sb-summary-box">
+            <div class="text-muted" style="font-size:0.8rem;">Tambahkan item dan pilih orang untuk melihat ringkasan pembagian tagihan.</div>
+          </div>
+
+          <div class="form-actions" style="justify-content:space-between;flex-wrap:wrap;">
+            <button type="button" class="btn btn-subtle btn-sm" id="sb-copy-share">Salin Ringkasan Tagihan</button>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button type="button" class="btn btn-subtle btn-sm" id="sb-btn-cancel">Batal</button>
+              <button type="button" class="btn btn-primary btn-sm" id="sb-submit-btn">Simpan Split Bill</button>
+            </div>
+          </div>
+        </div>
       </div>
     `,
     onClose: () => {
+      if (scanController) {
+        scanController.abort();
+        scanController = null;
+      }
+      if (sbScanController) {
+        sbScanController.abort();
+        sbScanController = null;
+      }
       revokePreviewUrl();
+      revokeSbPreviewUrl();
       if (pasteHandler) {
         window.removeEventListener("paste", pasteHandler);
         pasteHandler = null;
       }
     },
     onMount: (bodyEl) => {
+      const singleScanWrap = bodyEl.querySelector("#qa-single-scan-wrap");
+      const qaForm = bodyEl.querySelector("#qa-form");
+      const splitPanel = bodyEl.querySelector("#qa-fields-split_bill");
+
       const dropzone = bodyEl.querySelector("#qa-dropzone");
       const fileInput = bodyEl.querySelector("#qa-receipt-file");
+      const btnPick = bodyEl.querySelector("#qa-btn-pick");
+      const btnRescan = bodyEl.querySelector("#qa-btn-rescan");
       const dropIdle = bodyEl.querySelector("#qa-drop-idle");
       const dropPreview = bodyEl.querySelector("#qa-drop-preview");
       const previewImg = bodyEl.querySelector("#qa-preview-img");
@@ -215,45 +421,57 @@ export function openQuickAddModal(app, { initialTab = "expense", initialDate = n
       };
 
       function switchTab(nextTab) {
-        if (!["expense", "income", "transfer"].includes(nextTab)) return;
+        if (!["expense", "income", "transfer", "split_bill"].includes(nextTab)) return;
         activeTab = nextTab;
         bodyEl.querySelectorAll("[data-qa-tab]").forEach((btn) => {
           btn.classList.toggle("is-active", btn.dataset.qaTab === activeTab);
         });
-        expFields.hidden = activeTab !== "expense";
-        incFields.hidden = activeTab !== "income";
-        trFields.hidden = activeTab !== "transfer";
-        submitBtn.textContent = tabLabels[activeTab];
+        const isSplit = activeTab === "split_bill";
+        singleScanWrap.hidden = isSplit;
+        qaForm.hidden = isSplit;
+        splitPanel.hidden = !isSplit;
+        if (!isSplit) {
+          expFields.hidden = activeTab !== "expense";
+          incFields.hidden = activeTab !== "income";
+          trFields.hidden = activeTab !== "transfer";
+          submitBtn.textContent = tabLabels[activeTab];
+        }
       }
 
       switchTab(activeTab);
-
       bodyEl.querySelectorAll("[data-qa-tab]").forEach((btn) => {
         btn.addEventListener("click", () => switchTab(btn.dataset.qaTab));
       });
 
+      function setScanLock(locked) {
+        isScanning = locked;
+        if (fileInput) fileInput.disabled = locked;
+        if (btnPick) btnPick.disabled = locked;
+        if (btnRescan) btnRescan.disabled = locked;
+      }
+
       function openPicker(ev) {
         if (ev) ev.stopPropagation();
+        if (isScanning) return;
         fileInput?.click();
       }
 
-      bodyEl.querySelector("#qa-btn-pick")?.addEventListener("click", openPicker);
-      bodyEl.querySelector("#qa-btn-rescan")?.addEventListener("click", openPicker);
+      btnPick?.addEventListener("click", openPicker);
+      btnRescan?.addEventListener("click", openPicker);
       dropzone?.addEventListener("click", (ev) => {
-        if (ev.target.closest("button")) return;
+        if (ev.target.closest("button") || isScanning) return;
         fileInput?.click();
       });
       dropzone?.addEventListener("keydown", (ev) => {
-        if (ev.key === "Enter" || ev.key === " ") {
+        if ((ev.key === "Enter" || ev.key === " ") && !isScanning) {
           ev.preventDefault();
           fileInput?.click();
         }
       });
 
-      // Drag and drop
       dropzone?.addEventListener("dragover", (ev) => {
         ev.preventDefault();
-        dropzone.classList.add("is-dragover");
+        if (!isScanning) dropzone.classList.add("is-dragover");
       });
       dropzone?.addEventListener("dragleave", () => {
         dropzone.classList.remove("is-dragover");
@@ -261,22 +479,17 @@ export function openQuickAddModal(app, { initialTab = "expense", initialDate = n
       dropzone?.addEventListener("drop", (ev) => {
         ev.preventDefault();
         dropzone.classList.remove("is-dragover");
+        if (isScanning) return;
         const dropped = ev.dataTransfer?.files?.[0];
-        if (dropped) {
-          processReceiptFile(dropped);
-        }
+        if (dropped) processReceiptFile(dropped);
       });
 
-      // File picker change
       fileInput?.addEventListener("change", () => {
         const picked = fileInput.files?.[0];
-        if (picked) {
-          processReceiptFile(picked);
-        }
+        if (picked && !isScanning) processReceiptFile(picked);
         fileInput.value = "";
       });
 
-      // Clipboard Ctrl+V paste gambar langsung di desktop
       pasteHandler = (ev) => {
         const items = ev.clipboardData?.items;
         if (!items) return;
@@ -287,7 +500,11 @@ export function openQuickAddModal(app, { initialTab = "expense", initialDate = n
               ev.preventDefault();
               const ext = item.type.split("/")[1] || "png";
               const file = new File([blob], `clipboard-receipt.${ext}`, { type: item.type });
-              processReceiptFile(file);
+              if (activeTab === "split_bill") {
+                if (!sbIsScanning) processSplitBillFile(file);
+              } else if (!isScanning) {
+                processReceiptFile(file);
+              }
               break;
             }
           }
@@ -300,7 +517,13 @@ export function openQuickAddModal(app, { initialTab = "expense", initialDate = n
           showToast("Pilih file gambar (JPG, PNG, WEBP, atau screenshot).", { type: "error" });
           return;
         }
+        lastPickedFile = file;
+        scanRequestSeq += 1;
+        const reqId = scanRequestSeq;
+        if (scanController) scanController.abort();
+        scanController = new AbortController();
 
+        setScanLock(true);
         revokePreviewUrl();
         previewObjectUrl = URL.createObjectURL(file);
         previewImg.src = previewObjectUrl;
@@ -313,13 +536,22 @@ export function openQuickAddModal(app, { initialTab = "expense", initialDate = n
 
         try {
           const refDate = bodyEl.querySelector("#qa-date")?.value || defaultDate;
-          const res = await api.parseReceiptScreenshot(file, refDate);
+          const res = await api.parseReceiptScreenshot(file, refDate, { signal: scanController.signal });
+          if (reqId !== scanRequestSeq) return;
+          setScanLock(false);
           dropzone.classList.remove("is-scanning");
 
           if (!res.configured || res.ok === false) {
             dropzone.classList.add("is-warn");
             statusEl.innerHTML = `<strong>Scan otomatis belum aktif</strong>`;
-            warnEl.innerHTML = `<div>${escapeHtml(res.message || "Fitur Scan Struk membutuhkan GEMINI_API_KEY di pengaturan server.")}</div>`;
+            warnEl.innerHTML = `
+              <div>${escapeHtml(res.message || "Fitur Scan Struk membutuhkan GEMINI_API_KEY di pengaturan server.")}</div>
+              <div style="margin-top:6px;"><button type="button" class="btn btn-subtle btn-xs" id="qa-btn-retry">Coba Lagi</button></div>
+            `;
+            warnEl.querySelector("#qa-btn-retry")?.addEventListener("click", (e) => {
+              e.stopPropagation();
+              if (lastPickedFile) processReceiptFile(lastPickedFile);
+            });
             if (unconfEl) {
               unconfEl.hidden = false;
               unconfEl.textContent = res.message || unconfEl.textContent;
@@ -336,10 +568,8 @@ export function openQuickAddModal(app, { initialTab = "expense", initialDate = n
             ? warnings.map((w) => `<div>Catatan: ${escapeHtml(w)}</div>`).join("")
             : `<div>Cek sekilas hasil di bawah, lalu tekan Simpan.</div>`;
 
-          // Pindah tab otomatis
           switchTab(res.type || "expense");
 
-          // Isi tanggal & nominal utama
           const dateInput = bodyEl.querySelector("#qa-date");
           if (dateInput && res.date) dateInput.value = res.date;
           const amountInput = bodyEl.querySelector("#qa-amount");
@@ -366,8 +596,7 @@ export function openQuickAddModal(app, { initialTab = "expense", initialDate = n
             if (accSel && res.account_id) accSel.value = String(res.account_id);
             const notesIn = bodyEl.querySelector("#qa-inc-notes");
             if (notesIn) {
-              const combined = [res.description, res.notes].filter(Boolean).join(" - ").slice(0, 180);
-              notesIn.value = combined;
+              notesIn.value = [res.description, res.notes].filter(Boolean).join(" - ").slice(0, 180);
             }
           } else if (res.type === "transfer") {
             if (trFrom && (res.from_account_id || res.account_id)) {
@@ -382,24 +611,33 @@ export function openQuickAddModal(app, { initialTab = "expense", initialDate = n
             }
             const notesIn = bodyEl.querySelector("#qa-tr-notes");
             if (notesIn) {
-              const combined = [res.description, res.notes].filter(Boolean).join(" - ").slice(0, 180);
-              notesIn.value = combined;
+              notesIn.value = [res.description, res.notes].filter(Boolean).join(" - ").slice(0, 180);
             }
           }
 
           showToast("Struk berhasil dibaca. Cek sekilas lalu tekan Simpan.", { type: "success" });
         } catch (err) {
+          if (err?.name === "AbortError" || reqId !== scanRequestSeq) return;
+          setScanLock(false);
           dropzone.classList.remove("is-scanning");
           dropzone.classList.add("is-warn");
+          const friendly = err?.message || "Gagal membaca gambar struk. Coba lagi atau isi manual.";
           statusEl.innerHTML = `<strong>Gagal membaca gambar</strong>`;
-          warnEl.innerHTML = `<div>${escapeHtml(err.message || "Coba foto yang lebih jelas atau isi manual.")}</div>`;
-          showToast(err.message || "Gagal membaca gambar struk.", { type: "error" });
+          warnEl.innerHTML = `
+            <div>${escapeHtml(friendly)}</div>
+            <div style="margin-top:6px;"><button type="button" class="btn btn-subtle btn-xs" id="qa-btn-retry">Coba Lagi</button></div>
+          `;
+          warnEl.querySelector("#qa-btn-retry")?.addEventListener("click", (e) => {
+            e.stopPropagation();
+            if (lastPickedFile) processReceiptFile(lastPickedFile);
+          });
+          showToast(friendly, { type: "error" });
         }
       }
 
       bodyEl.querySelector("#qa-btn-cancel")?.addEventListener("click", closeDrawer);
 
-      bodyEl.querySelector("#qa-form")?.addEventListener("submit", async (ev) => {
+      qaForm?.addEventListener("submit", async (ev) => {
         ev.preventDefault();
         const entryDate = bodyEl.querySelector("#qa-date")?.value;
         const amountVal = parseNominal(bodyEl.querySelector("#qa-amount")?.value);
@@ -414,6 +652,7 @@ export function openQuickAddModal(app, { initialTab = "expense", initialDate = n
           if (activeTab === "expense") {
             const categoryId = Number(bodyEl.querySelector("#qa-category")?.value);
             const accVal = bodyEl.querySelector("#qa-exp-account")?.value;
+            const pocketVal = bodyEl.querySelector("#qa-exp-pocket")?.value;
             const title = (bodyEl.querySelector("#qa-exp-desc")?.value || "").trim();
             const notes = (bodyEl.querySelector("#qa-exp-notes")?.value || "").trim();
             const description =
@@ -429,6 +668,7 @@ export function openQuickAddModal(app, { initialTab = "expense", initialDate = n
               description,
               is_reward: isReward,
               account_id: accVal ? Number(accVal) : null,
+              locked_pocket_id: pocketVal ? Number(pocketVal) : null,
             });
             closeDrawer();
             showToast(res.message || "Pengeluaran tersimpan.", { type: "success" });
@@ -451,7 +691,7 @@ export function openQuickAddModal(app, { initialTab = "expense", initialDate = n
             closeDrawer();
             showToast(res.message || "Pemasukan tersimpan.", { type: "success" });
             await app.refreshAll();
-          } else {
+          } else if (activeTab === "transfer") {
             const fromId = Number(trFrom?.value);
             const toId = Number(trTo?.value);
             if (!fromId || !toId) {
@@ -484,7 +724,540 @@ export function openQuickAddModal(app, { initialTab = "expense", initialDate = n
         }
       });
 
-      if (triggerFilePicker) {
+      /* ================== LOGIKA SPLIT BILL ALA GOPAY ================== */
+      const sbState = {
+        participants: ["Saya"],
+        knownSuggestions: [],
+        items: [{ item_name: "", qty: 1, unit_price: 0, assignments: ["Saya"] }],
+        calcResult: null,
+      };
+
+      const sbDropzone = bodyEl.querySelector("#sb-dropzone");
+      const sbFileInput = bodyEl.querySelector("#sb-receipt-file");
+      const sbBtnPick = bodyEl.querySelector("#sb-btn-pick");
+      const sbBtnRescan = bodyEl.querySelector("#sb-btn-rescan");
+      const sbDropIdle = bodyEl.querySelector("#sb-drop-idle");
+      const sbDropPreview = bodyEl.querySelector("#sb-drop-preview");
+      const sbPreviewImg = bodyEl.querySelector("#sb-preview-img");
+      const sbStatusEl = bodyEl.querySelector("#sb-scan-status");
+      const sbWarnEl = bodyEl.querySelector("#sb-scan-warnings");
+
+      const sbMerchantIn = bodyEl.querySelector("#sb-merchant");
+      const sbDateIn = bodyEl.querySelector("#sb-date");
+      const sbCatSel = bodyEl.querySelector("#sb-category");
+      const sbDistSel = bodyEl.querySelector("#sb-dist-mode");
+      const sbPartBar = bodyEl.querySelector("#sb-participants-bar");
+      const sbSugBar = bodyEl.querySelector("#sb-known-suggestions");
+      const sbNewPersonIn = bodyEl.querySelector("#sb-new-person-input");
+      const sbItemsList = bodyEl.querySelector("#sb-items-list");
+      const sbTaxIn = bodyEl.querySelector("#sb-tax");
+      const sbServiceIn = bodyEl.querySelector("#sb-service");
+      const sbFeeIn = bodyEl.querySelector("#sb-fee");
+      const sbDiscountIn = bodyEl.querySelector("#sb-discount");
+      const sbPayerTypeSel = bodyEl.querySelector("#sb-payer-type");
+      const sbSelfAccWrap = bodyEl.querySelector("#sb-self-acc-wrap");
+      const sbAccountSel = bodyEl.querySelector("#sb-account");
+      const sbOtherPayerWrap = bodyEl.querySelector("#sb-other-payer-wrap");
+      const sbPayerNameSel = bodyEl.querySelector("#sb-payer-name");
+      const sbDestIn = bodyEl.querySelector("#sb-dest-info");
+      const sbDueIn = bodyEl.querySelector("#sb-due-date");
+      const sbNotesIn = bodyEl.querySelector("#sb-notes");
+      const sbSummaryBox = bodyEl.querySelector("#sb-summary-box");
+      const sbCopyBtn = bodyEl.querySelector("#sb-copy-share");
+      const sbSubmitBtn = bodyEl.querySelector("#sb-submit-btn");
+
+      function setSbScanLock(locked) {
+        sbIsScanning = locked;
+        if (sbFileInput) sbFileInput.disabled = locked;
+        if (sbBtnPick) sbBtnPick.disabled = locked;
+        if (sbBtnRescan) sbBtnRescan.disabled = locked;
+      }
+
+      sbBtnPick?.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (!sbIsScanning) sbFileInput?.click();
+      });
+      sbBtnRescan?.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (!sbIsScanning) sbFileInput?.click();
+      });
+      sbDropzone?.addEventListener("click", (ev) => {
+        if (ev.target.closest("button") || sbIsScanning) return;
+        sbFileInput?.click();
+      });
+      sbFileInput?.addEventListener("change", () => {
+        const picked = sbFileInput.files?.[0];
+        if (picked && !sbIsScanning) processSplitBillFile(picked);
+        sbFileInput.value = "";
+      });
+
+      function buildSplitBillPayloadBase() {
+        const normalizedItems = sbState.items
+          .filter((it) => (it.item_name || "").trim() || Number(it.unit_price) > 0)
+          .map((it) => {
+            const q = Math.max(0.01, Number(it.qty) || 1);
+            const up = Number(it.unit_price) || 0;
+            const assignees = Array.isArray(it.assignments) && it.assignments.length ? it.assignments : ["Saya"];
+            return {
+              item_name: (it.item_name || "Item").trim(),
+              qty: q,
+              unit_price: up,
+              subtotal: Math.round(q * up * 100) / 100,
+              assignments: assignees.map((a) =>
+                typeof a === "string"
+                  ? { participant: a, qty: 1 }
+                  : { participant: a.participant, qty: Number(a.qty || 1) }
+              ),
+            };
+          });
+        const payerType = sbPayerTypeSel?.value || "self";
+        const payerName = payerType === "self" ? "Saya" : (sbPayerNameSel?.value || "Teman");
+        return {
+          merchant: (sbMerchantIn?.value || "").trim() || "Split Bill",
+          transaction_date: sbDateIn?.value || defaultDate,
+          participants: sbState.participants,
+          items: normalizedItems,
+          tax_amount: parseNominal(sbTaxIn?.value) ?? 0,
+          service_amount: parseNominal(sbServiceIn?.value) ?? 0,
+          fee_amount: parseNominal(sbFeeIn?.value) ?? 0,
+          discount_amount: parseNominal(sbDiscountIn?.value) ?? 0,
+          distribution_mode: sbDistSel?.value || "proportional",
+          payer_type: payerType,
+          payer_name: payerName,
+          destination_account_info: (sbDestIn?.value || "").trim(),
+          notes: (sbNotesIn?.value || "").trim(),
+        };
+      }
+
+      let calcSeq = 0;
+      async function refreshSplitSummary() {
+        const base = buildSplitBillPayloadBase();
+        if (!base.items.length) {
+          sbState.calcResult = null;
+          sbSummaryBox.innerHTML = `<div class="text-muted" style="font-size:0.8rem;">Tambahkan minimal 1 item untuk melihat pembagian per orang.</div>`;
+          return;
+        }
+        calcSeq += 1;
+        const mySeq = calcSeq;
+        try {
+          const calc = await api.calculateSplitBill(base);
+          if (mySeq !== calcSeq) return;
+          sbState.calcResult = calc;
+          const payerNote =
+            base.payer_type === "self"
+              ? `Dompet berkurang penuh <b>${escapeHtml(formatRupiah(calc.grand_total))}</b>. Budget harian hanya terpotong porsi Saya <b>${escapeHtml(formatRupiah(calc.personal_share))}</b>. Sisanya masuk Buku Piutang.`
+              : `Budget harian terpotong porsi Saya <b>${escapeHtml(formatRupiah(calc.personal_share))}</b> dan masuk Buku Utang ke ${escapeHtml(base.payer_name)}.`;
+          sbSummaryBox.innerHTML = `
+            <div style="font-weight:800;font-size:0.86rem;margin-bottom:4px;">Ringkasan Tagihan (Total: ${escapeHtml(formatRupiah(calc.grand_total))})</div>
+            ${(calc.shares || [])
+              .map(
+                (s) => `
+              <div class="sb-summary-row">
+                <span><strong>${escapeHtml(s.participant)}</strong> <span class="text-muted">(Item ${escapeHtml(formatRupiah(s.items_subtotal))})</span></span>
+                <strong>${escapeHtml(formatRupiah(s.total))}</strong>
+              </div>
+            `
+              )
+              .join("")}
+            <div class="text-muted" style="font-size:0.75rem;margin-top:4px;border-top:1px solid var(--border-subtle);padding-top:6px;">
+              ${payerNote}
+            </div>
+          `;
+        } catch (err) {
+          if (mySeq === calcSeq) {
+            sbSummaryBox.innerHTML = `<div class="text-neg" style="font-size:0.78rem;">${escapeHtml(err.message)}</div>`;
+          }
+        }
+      }
+
+      function renderParticipantsBar() {
+        sbPartBar.innerHTML = sbState.participants
+          .map(
+            (name) => `
+          <span class="sb-person-chip">
+            <span>${escapeHtml(name)}</span>
+            ${
+              name !== "Saya"
+                ? `<button type="button" class="btn btn-ghost btn-xs" style="min-height:22px;padding:0 4px;" data-sb-rm-person="${escapeHtml(name)}" aria-label="Hapus ${escapeHtml(name)}">x</button>`
+                : ""
+            }
+          </span>
+        `
+          )
+          .join("");
+
+        sbPartBar.querySelectorAll("[data-sb-rm-person]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const target = btn.dataset.sbRmPerson;
+            sbState.participants = sbState.participants.filter((p) => p !== target);
+            sbState.items.forEach((it) => {
+              it.assignments = (it.assignments || []).filter((a) => (typeof a === "string" ? a : a.participant) !== target);
+              if (!it.assignments.length) it.assignments = ["Saya"];
+            });
+            renderParticipantsBar();
+            renderSplitItems();
+            refreshSplitSummary();
+          });
+        });
+
+        const availableSugs = sbState.knownSuggestions.filter(
+          (n) => n && !sbState.participants.some((p) => p.toLowerCase() === n.toLowerCase())
+        );
+        sbSugBar.innerHTML = availableSugs.length
+          ? `<span class="text-muted" style="font-size:0.74rem;">Riwayat:</span>` +
+            availableSugs
+              .slice(0, 8)
+              .map(
+                (n) => `<button type="button" class="sb-assign-chip" data-sb-sug-person="${escapeHtml(n)}">+ ${escapeHtml(n)}</button>`
+              )
+              .join("")
+          : "";
+        sbSugBar.querySelectorAll("[data-sb-sug-person]").forEach((btn) => {
+          btn.addEventListener("click", () => addParticipantName(btn.dataset.sbSugPerson));
+        });
+
+        const others = sbState.participants.filter((p) => p !== "Saya");
+        const prevPayer = sbPayerNameSel.value;
+        sbPayerNameSel.innerHTML = others.length
+          ? others.map((o) => `<option value="${escapeHtml(o)}" ${o === prevPayer ? "selected" : ""}>${escapeHtml(o)}</option>`).join("")
+          : `<option value="Teman">Teman</option>`;
+      }
+
+      function addParticipantName(rawName) {
+        const clean = String(rawName || "").trim();
+        if (!clean) return;
+        if (!sbState.participants.some((p) => p.toLowerCase() === clean.toLowerCase())) {
+          sbState.participants.push(clean);
+          renderParticipantsBar();
+          renderSplitItems();
+          refreshSplitSummary();
+        }
+      }
+
+      bodyEl.querySelector("#sb-add-person-btn")?.addEventListener("click", () => {
+        addParticipantName(sbNewPersonIn.value);
+        sbNewPersonIn.value = "";
+      });
+      sbNewPersonIn?.addEventListener("keydown", (ev) => {
+        if (ev.isComposing) return;
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          addParticipantName(sbNewPersonIn.value);
+          sbNewPersonIn.value = "";
+        }
+      });
+
+      function renderSplitItems() {
+        sbItemsList.innerHTML = sbState.items
+          .map((it, idx) => {
+            const sub = Math.round((Number(it.qty) || 1) * (Number(it.unit_price) || 0) * 100) / 100;
+            const assignedNames = new Set(
+              (it.assignments || []).map((a) => (typeof a === "string" ? a : a.participant))
+            );
+            return `
+            <div class="sb-item-card" data-sb-item-idx="${idx}">
+              <div class="form-grid" style="align-items:end;">
+                <div class="field field-full">
+                  <label>Nama Item #${idx + 1}</label>
+                  <input type="text" class="input" data-sb-field="item_name" value="${escapeHtml(it.item_name || "")}" placeholder="Contoh: Ramen Curry" />
+                </div>
+                <div class="field">
+                  <label>Qty</label>
+                  <input type="number" step="0.5" min="0.5" class="input num" data-sb-field="qty" value="${escapeHtml(String(it.qty ?? 1))}" />
+                </div>
+                <div class="field">
+                  <label>Harga Satuan (Rp)</label>
+                  <input type="text" class="input num" inputmode="decimal" data-nominal data-sb-field="unit_price" value="${it.unit_price ? formatNominalInputValue(it.unit_price, { keepZero: false }) : ""}" placeholder="0" />
+                </div>
+              </div>
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                <span class="text-muted" style="font-size:0.76rem;">Subtotal: <strong class="num" data-sb-item-sub>${escapeHtml(formatRupiah(sub))}</strong></span>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                  <button type="button" class="btn btn-subtle btn-xs" data-sb-toggle-qtymode="${idx}">${it.customQty ? "Mode Bagi Rata" : "Atur Qty/Orang"}</button>
+                  <button type="button" class="btn btn-danger-soft btn-xs" data-sb-del-item="${idx}">Hapus Item</button>
+                </div>
+              </div>
+              <div class="sb-assign-chips">
+                ${sbState.participants
+                  .map(
+                    (person) => `
+                  <button type="button" class="sb-assign-chip ${assignedNames.has(person) ? "is-active" : ""}" data-sb-toggle-assign="${idx}:${escapeHtml(person)}">
+                    ${escapeHtml(person)}
+                  </button>
+                `
+                  )
+                  .join("")}
+              </div>
+              ${
+                it.customQty
+                  ? `<div class="form-grid" style="margin-top:6px;">
+                      ${(it.assignments || [])
+                        .map((a) => {
+                          const pName = typeof a === "string" ? a : a.participant;
+                          const pQty = typeof a === "string" ? 1 : Number(a.qty || 1);
+                          return `<div class="field">
+                            <label>Porsi Qty ${escapeHtml(pName)}</label>
+                            <input type="number" step="0.5" min="0.5" class="input num" data-sb-assign-qty="${idx}:${escapeHtml(pName)}" value="${escapeHtml(String(pQty))}" />
+                          </div>`;
+                        })
+                        .join("")}
+                    </div>`
+                  : ""
+              }
+            </div>
+          `;
+          })
+          .join("");
+
+        sbItemsList.querySelectorAll("[data-sb-item-idx]").forEach((card) => {
+          const idx = Number(card.dataset.sbItemIdx);
+          card.querySelectorAll("[data-sb-field]").forEach((inp) => {
+            inp.addEventListener("input", () => {
+              const field = inp.dataset.sbField;
+              if (field === "item_name") {
+                sbState.items[idx].item_name = inp.value;
+              } else if (field === "qty") {
+                sbState.items[idx].qty = Math.max(0.01, Number(inp.value || 1));
+              } else if (field === "unit_price") {
+                sbState.items[idx].unit_price = parseNominal(inp.value) ?? 0;
+              }
+              const subEl = card.querySelector("[data-sb-item-sub]");
+              const s = Math.round((sbState.items[idx].qty || 1) * (sbState.items[idx].unit_price || 0) * 100) / 100;
+              if (subEl) subEl.textContent = formatRupiah(s);
+              refreshSplitSummary();
+            });
+          });
+        });
+
+        sbItemsList.querySelectorAll("[data-sb-toggle-qtymode]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const idx = Number(btn.dataset.sbToggleQtymode);
+            sbState.items[idx].customQty = !sbState.items[idx].customQty;
+            renderSplitItems();
+            refreshSplitSummary();
+          });
+        });
+
+        sbItemsList.querySelectorAll("[data-sb-assign-qty]").forEach((inp) => {
+          inp.addEventListener("input", () => {
+            const raw = inp.dataset.sbAssignQty || "";
+            const sep = raw.indexOf(":");
+            const idx = Number(raw.slice(0, sep));
+            const person = raw.slice(sep + 1);
+            const qVal = Math.max(0.5, Number(inp.value || 1));
+            sbState.items[idx].assignments = (sbState.items[idx].assignments || []).map((a) => {
+              const name = typeof a === "string" ? a : a.participant;
+              return name === person ? { participant: name, qty: qVal } : (typeof a === "string" ? { participant: a, qty: 1 } : a);
+            });
+            refreshSplitSummary();
+          });
+        });
+
+        sbItemsList.querySelectorAll("[data-sb-del-item]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const idx = Number(btn.dataset.sbDelItem);
+            if (sbState.items.length > 1) {
+              sbState.items.splice(idx, 1);
+            } else {
+              sbState.items[0] = { item_name: "", qty: 1, unit_price: 0, assignments: ["Saya"] };
+            }
+            renderSplitItems();
+            refreshSplitSummary();
+          });
+        });
+
+        sbItemsList.querySelectorAll("[data-sb-toggle-assign]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const raw = btn.dataset.sbToggleAssign || "";
+            const sep = raw.indexOf(":");
+            const idx = Number(raw.slice(0, sep));
+            const person = raw.slice(sep + 1);
+            const cur = sbState.items[idx].assignments || [];
+            const exists = cur.some((a) => (typeof a === "string" ? a : a.participant) === person);
+            if (exists) {
+              const next = cur.filter((a) => (typeof a === "string" ? a : a.participant) !== person);
+              if (!next.length) {
+                showToast("Minimal 1 orang harus dipilih untuk item ini.", { type: "error" });
+                return;
+              }
+              sbState.items[idx].assignments = next;
+            } else {
+              sbState.items[idx].assignments = [...cur, { participant: person, qty: 1 }];
+            }
+            renderSplitItems();
+            refreshSplitSummary();
+          });
+        });
+      }
+
+      bodyEl.querySelector("#sb-add-item-btn")?.addEventListener("click", () => {
+        sbState.items.push({ item_name: "", qty: 1, unit_price: 0, assignments: [...sbState.participants] });
+        renderSplitItems();
+        refreshSplitSummary();
+      });
+
+      [sbTaxIn, sbServiceIn, sbFeeIn, sbDiscountIn, sbDistSel, sbPayerTypeSel, sbPayerNameSel, sbMerchantIn, sbDateIn, sbDestIn].forEach((el) => {
+        el?.addEventListener("input", refreshSplitSummary);
+        el?.addEventListener("change", () => {
+          const isSelf = (sbPayerTypeSel?.value || "self") === "self";
+          if (sbSelfAccWrap) sbSelfAccWrap.hidden = !isSelf;
+          if (sbOtherPayerWrap) sbOtherPayerWrap.hidden = isSelf;
+          refreshSplitSummary();
+        });
+      });
+
+      async function processSplitBillFile(file) {
+        if (!file.type || !file.type.startsWith("image/")) {
+          showToast("Pilih file gambar struk (JPG, PNG, WEBP).", { type: "error" });
+          return;
+        }
+        sbLastPickedFile = file;
+        sbScanRequestSeq += 1;
+        const reqId = sbScanRequestSeq;
+        if (sbScanController) sbScanController.abort();
+        sbScanController = new AbortController();
+
+        setSbScanLock(true);
+        revokeSbPreviewUrl();
+        sbPreviewObjectUrl = URL.createObjectURL(file);
+        sbPreviewImg.src = sbPreviewObjectUrl;
+        sbDropIdle.hidden = true;
+        sbDropPreview.hidden = false;
+        sbDropzone.classList.add("is-scanning");
+        sbDropzone.classList.remove("is-detected", "is-warn");
+        sbStatusEl.innerHTML = `<span class="receipt-spinner" aria-hidden="true"></span><span>Membaca item struk untuk Split Bill...</span>`;
+        sbWarnEl.innerHTML = "";
+
+        try {
+          const res = await api.parseSplitBillReceipt(file, sbDateIn?.value || defaultDate, {
+            signal: sbScanController.signal,
+          });
+          if (reqId !== sbScanRequestSeq) return;
+          setSbScanLock(false);
+          sbDropzone.classList.remove("is-scanning");
+
+          if (!res.configured || res.ok === false) {
+            sbDropzone.classList.add("is-warn");
+            sbStatusEl.innerHTML = `<strong>Gagal membaca struk otomatis</strong>`;
+            sbWarnEl.innerHTML = `
+              <div>${escapeHtml(res.message || "Scan Split Bill butuh GEMINI_API_KEY aktif.")}</div>
+              <div style="margin-top:6px;"><button type="button" class="btn btn-subtle btn-xs" id="sb-btn-retry">Coba Lagi</button></div>
+            `;
+            sbWarnEl.querySelector("#sb-btn-retry")?.addEventListener("click", (e) => {
+              e.stopPropagation();
+              if (sbLastPickedFile) processSplitBillFile(sbLastPickedFile);
+            });
+            return;
+          }
+
+          sbDropzone.classList.add("is-detected");
+          sbStatusEl.innerHTML = `<strong>${escapeHtml(res.merchant || "Struk Split Bill")}</strong> (${(res.items || []).length} item)`;
+          sbWarnEl.innerHTML = (res.warnings || []).map((w) => `<div>${escapeHtml(w)}</div>`).join("");
+
+          if (res.merchant && sbMerchantIn) sbMerchantIn.value = res.merchant;
+          if (res.transaction_date && sbDateIn) sbDateIn.value = res.transaction_date;
+          if (sbTaxIn) sbTaxIn.value = res.tax_amount ? formatNominalInputValue(res.tax_amount, { keepZero: false }) : "";
+          if (sbServiceIn) sbServiceIn.value = res.service_amount ? formatNominalInputValue(res.service_amount, { keepZero: false }) : "";
+          if (sbFeeIn) sbFeeIn.value = res.fee_amount ? formatNominalInputValue(res.fee_amount, { keepZero: false }) : "";
+          if (sbDiscountIn) sbDiscountIn.value = res.discount_amount ? formatNominalInputValue(res.discount_amount, { keepZero: false }) : "";
+          if (res.notes && sbNotesIn) sbNotesIn.value = res.notes;
+
+          if (Array.isArray(res.items) && res.items.length) {
+            sbState.items = res.items.map((it) => ({
+              item_name: it.item_name || "Item Struk",
+              qty: Number(it.qty || 1),
+              unit_price: Number(it.unit_price || 0),
+              assignments: [...sbState.participants],
+            }));
+          }
+          renderSplitItems();
+          await refreshSplitSummary();
+          showToast("Daftar item Split Bill berhasil dibaca.", { type: "success" });
+        } catch (err) {
+          if (err?.name === "AbortError" || reqId !== sbScanRequestSeq) return;
+          setSbScanLock(false);
+          sbDropzone.classList.remove("is-scanning");
+          sbDropzone.classList.add("is-warn");
+          const friendly = err?.message || "Gagal membaca struk Split Bill. Coba lagi.";
+          sbStatusEl.innerHTML = `<strong>Scan gagal</strong>`;
+          sbWarnEl.innerHTML = `
+            <div>${escapeHtml(friendly)}</div>
+            <div style="margin-top:6px;"><button type="button" class="btn btn-subtle btn-xs" id="sb-btn-retry">Coba Lagi</button></div>
+          `;
+          sbWarnEl.querySelector("#sb-btn-retry")?.addEventListener("click", (e) => {
+            e.stopPropagation();
+            if (sbLastPickedFile) processSplitBillFile(sbLastPickedFile);
+          });
+          showToast(friendly, { type: "error" });
+        }
+      }
+
+      sbCopyBtn?.addEventListener("click", async () => {
+        await refreshSplitSummary();
+        const text = sbState.calcResult?.share_text;
+        if (!text) {
+          showToast("Isi minimal 1 item dulu sebelum menyalin ringkasan tagihan.", { type: "error" });
+          return;
+        }
+        let copied = false;
+        try {
+          if (navigator.clipboard?.writeText) {
+            await navigator.clipboard.writeText(text);
+            copied = true;
+          }
+        } catch (_err) {
+          copied = false;
+        }
+        if (!copied) {
+          try {
+            copied = copyTextFallback(text);
+          } catch (_err2) {
+            copied = false;
+          }
+        }
+        showToast(
+          copied ? "Ringkasan tagihan WhatsApp disalin ke clipboard." : "Gagal menyalin otomatis.",
+          { type: copied ? "success" : "error" }
+        );
+      });
+
+      bodyEl.querySelector("#sb-btn-cancel")?.addEventListener("click", closeDrawer);
+
+      sbSubmitBtn?.addEventListener("click", async () => {
+        const base = buildSplitBillPayloadBase();
+        if (!base.items.length) {
+          showToast("Tambahkan minimal 1 item dulu untuk menyimpan Split Bill.", { type: "error" });
+          return;
+        }
+        sbSubmitBtn.disabled = true;
+        try {
+          const payload = {
+            ...base,
+            category_id: sbCatSel?.value ? Number(sbCatSel.value) : null,
+            account_id: base.payer_type === "self" && sbAccountSel?.value ? Number(sbAccountSel.value) : null,
+            due_date: (sbDueIn?.value || "").trim() || null,
+          };
+          const res = await api.createSplitBill(payload);
+          closeDrawer();
+          showToast(res.message || "Split Bill tersimpan.", { type: "success" });
+          await app.refreshAll();
+        } catch (err) {
+          showToast(err.message, { type: "error" });
+        } finally {
+          sbSubmitBtn.disabled = false;
+        }
+      });
+
+      renderParticipantsBar();
+      renderSplitItems();
+      api.listSplitBillParticipants()
+        .then((res) => {
+          sbState.knownSuggestions = res?.participants || [];
+          renderParticipantsBar();
+        })
+        .catch(() => {});
+
+      if (triggerFilePicker && activeTab !== "split_bill") {
         setTimeout(() => fileInput?.click(), 120);
       }
     },

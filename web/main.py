@@ -6,7 +6,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from config.settings import APP_NAME, APP_VERSION, get_database_backend
@@ -17,9 +17,11 @@ from web.deps import ensure_web_database_ready, sanitize_copy
 from web.routers import (
     calendar,
     dashboard,
+    locked_pockets,
     planner,
     reimbursements,
     settings,
+    split_bills,
     sync,
     transactions,
     wallets,
@@ -68,10 +70,12 @@ def create_app() -> FastAPI:
     application.include_router(calendar.router)
     application.include_router(transactions.router)
     application.include_router(wallets.router)
+    application.include_router(locked_pockets.router)
     application.include_router(settings.router)
     application.include_router(sync.router)
     application.include_router(planner.router)
     application.include_router(reimbursements.router)
+    application.include_router(split_bills.router)
     application.include_router(wealth.router)
 
     @application.get("/healthz", tags=["system"])
@@ -80,6 +84,16 @@ def create_app() -> FastAPI:
 
     if STATIC_DIR.exists():
         application.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+    @application.get("/favicon.ico", include_in_schema=False)
+    def serve_favicon() -> Response:
+        svg = (
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28">'
+            '<rect width="28" height="28" rx="8" fill="#0F766E"/>'
+            '<path d="M7 18l5-5 4 4 5-7" stroke="#ffffff" stroke-width="2.4" fill="none" '
+            'stroke-linecap="round" stroke-linejoin="round"/></svg>'
+        )
+        return Response(content=svg, media_type="image/svg+xml", headers={"Cache-Control": "public, max-age=86400"})
 
     @application.get("/", include_in_schema=False)
     def serve_index() -> FileResponse:

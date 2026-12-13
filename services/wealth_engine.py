@@ -42,27 +42,41 @@ def compute_net_worth_breakdown(
     reimbursements: list[ReimbursementEntry],
     assets: list[WealthAsset],
     liabilities: list[WealthLiability],
+    include_receivables: bool = True,
+    include_payables: bool = True,
 ) -> dict[str, MoneyAmount]:
     """Menghitung rincian Kekayaan Bersih (Net Worth) secara deterministik dengan presisi 2 desimal."""
+    def _remaining_debt(entry: ReimbursementEntry) -> Decimal:
+        total_d = to_money_decimal(entry.reimbursable_amount)
+        paid_d = to_money_decimal(getattr(entry, "paid_amount", 0))
+        return max(Decimal("0.00"), total_d - paid_d)
+
     active_receivables_d = sum(
         (
-            to_money_decimal(r.reimbursable_amount)
+            _remaining_debt(r)
             for r in reimbursements
-            if r.deleted_at is None and r.status == "open" and r.direction == "receivable"
+            if r.deleted_at is None and r.status in ("open", "partial") and r.direction == "receivable"
         ),
         Decimal("0.00"),
     )
     active_payables_d = sum(
         (
-            to_money_decimal(r.reimbursable_amount)
+            _remaining_debt(r)
             for r in reimbursements
-            if r.deleted_at is None and r.status == "open" and r.direction == "payable"
+            if r.deleted_at is None and r.status in ("open", "partial") and r.direction == "payable"
         ),
         Decimal("0.00"),
     )
 
     wallet_cash_d = to_money_decimal(wallet_cash_balance)
-    cash_assets_d = wallet_cash_d + active_receivables_d
+    liquid_assets_d = sum(
+        (to_money_decimal(a.current_value) for a in assets if a.asset_group == "liquid"),
+        Decimal("0.00"),
+    )
+    effective_receivables_d = active_receivables_d if include_receivables else Decimal("0.00")
+    effective_payables_d = active_payables_d if include_payables else Decimal("0.00")
+
+    cash_assets_d = wallet_cash_d + liquid_assets_d + effective_receivables_d
     investment_assets_d = sum(
         (to_money_decimal(a.current_value) for a in assets if a.asset_group == "investment"),
         Decimal("0.00"),
@@ -77,7 +91,7 @@ def compute_net_worth_breakdown(
         (to_money_decimal(l.remaining_amount) for l in liabilities if l.liability_group == "short_term"),
         Decimal("0.00"),
     )
-    short_term_liabilities_d = active_payables_d + manual_short_term_d
+    short_term_liabilities_d = effective_payables_d + manual_short_term_d
     long_term_liabilities_d = sum(
         (to_money_decimal(l.remaining_amount) for l in liabilities if l.liability_group == "long_term"),
         Decimal("0.00"),
@@ -91,12 +105,17 @@ def compute_net_worth_breakdown(
 
     return {
         "wallet_cash_balance": to_money_number(wallet_cash_d),
+        "liquid_assets": to_money_number(liquid_assets_d),
         "active_receivables": to_money_number(active_receivables_d),
+        "included_receivables": to_money_number(effective_receivables_d),
+        "include_receivables": bool(include_receivables),
         "cash_assets": to_money_number(cash_assets_d),
         "investment_assets": to_money_number(investment_assets_d),
         "fixed_assets": to_money_number(fixed_assets_d),
         "total_assets": to_money_number(total_assets_d),
         "active_payables": to_money_number(active_payables_d),
+        "included_payables": to_money_number(effective_payables_d),
+        "include_payables": bool(include_payables),
         "manual_short_term_liabilities": to_money_number(manual_short_term_d),
         "short_term_liabilities": to_money_number(short_term_liabilities_d),
         "long_term_liabilities": to_money_number(long_term_liabilities_d),
@@ -394,14 +413,33 @@ def evaluate_financial_goals(
     *,
     avg_monthly_savings: MoneyAmount,
     reference_date: date,
+    linked_balances: dict[str, dict[int, tuple[str, MoneyAmount]]] | None = None,
 ) -> list[dict[str, Any]]:
     """Menghitung progres %, sisa nominal, dan estimasi bulan/tahun tercapai untuk setiap Target Finansial."""
     avg_sav_d = max(Decimal("0.00"), to_money_decimal(avg_monthly_savings))
+    links = linked_balances or {}
+    accounts_map = links.get("accounts", {})
+    pockets_map = links.get("pockets", {})
+    assets_map = links.get("assets", {})
     results: list[dict[str, Any]] = []
 
     for goal in goals:
         target_d = to_money_decimal(goal.target_amount)
         curr_d = to_money_decimal(goal.current_amount)
+        link_source_label = ""
+        if goal.linked_account_id is not None and goal.linked_account_id in accounts_map:
+            acc_name, acc_bal = accounts_map[goal.linked_account_id]
+            curr_d = max(curr_d, to_money_decimal(acc_bal)) if to_money_decimal(acc_bal) >= Decimal("0.00") else curr_d
+            link_source_label = f"Akun: {acc_name}"
+        elif goal.linked_pocket_id is not None and goal.linked_pocket_id in pockets_map:
+            pkt_name, pkt_rem = pockets_map[goal.linked_pocket_id]
+            curr_d = max(curr_d, to_money_decimal(pkt_rem))
+            link_source_label = f"Pos Terkunci: {pkt_name}"
+        elif goal.linked_asset_id is not None and goal.linked_asset_id in assets_map:
+            ast_name, ast_val = assets_map[goal.linked_asset_id]
+            curr_d = max(curr_d, to_money_decimal(ast_val))
+            link_source_label = f"Aset: {ast_name}"
+
         monthly_custom_d = to_money_decimal(goal.monthly_contribution)
         remaining_d = max(Decimal("0.00"), target_d - curr_d)
         is_completed = curr_d >= target_d and target_d > Decimal("0.00")
@@ -462,6 +500,7 @@ def evaluate_financial_goals(
                 "target_amount_formatted": format_rupiah(target_d),
                 "current_amount": to_money_number(curr_d),
                 "current_amount_formatted": format_rupiah(curr_d),
+                "manual_current_amount": to_money_number(goal.current_amount),
                 "remaining_amount": to_money_number(remaining_d),
                 "remaining_amount_formatted": format_rupiah(remaining_d),
                 "monthly_contribution": to_money_number(monthly_custom_d),
@@ -480,6 +519,10 @@ def evaluate_financial_goals(
                 "target_date": goal.target_date.isoformat() if goal.target_date else None,
                 "target_date_label": format_indonesian_date(goal.target_date) if goal.target_date else "",
                 "notes": goal.notes or "",
+                "linked_account_id": goal.linked_account_id,
+                "linked_pocket_id": goal.linked_pocket_id,
+                "linked_asset_id": goal.linked_asset_id,
+                "link_source_label": link_source_label,
             }
         )
 

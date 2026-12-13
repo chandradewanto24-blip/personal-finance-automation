@@ -43,10 +43,14 @@ const state = {
   activeMenu: "dashboard",
   wealthTab: "networth", // "networth" | "cashflow" | "progress" | "checkup"
   dashboardTab: "summary",
+  categorySort: "spent", // "spent" | "allocated"
+  walletFilter: "all", // "all" | "liquid" | "savings" | "reward"
   txSubTab: "history",
   talanganFilter: "open",
+  debtDirection: "all", // "all" | "receivable" | "payable"
+  debtStatus: "open", // "open" | "partial" | "settled" | "all"
   txFilters: { search: "", category_id: "", kind: "all", include_deleted: false },
-  walletSubTab: "incomes",
+  walletSubTab: "accounts",
   selectedCalDate: null,
   year: null,
   month: null,
@@ -407,10 +411,16 @@ const app = {
     window.scrollTo({ top: 0, behavior: "instant" });
   },
 
-  async navigate(menu) {
+  async navigate(menu, options = {}) {
     if (!MENU_ORDER.includes(menu)) return;
     state.appMode = "daily";
     state.activeMenu = menu;
+    if (options.dashboardTab) state.dashboardTab = options.dashboardTab;
+    const targetSubtab = options.walletSubTab || options.subtab;
+    if (targetSubtab) state.walletSubTab = targetSubtab;
+    if (options.walletFilter) state.walletFilter = options.walletFilter;
+    if (options.debtDirection) state.debtDirection = options.debtDirection;
+    if (options.debtStatus) state.debtStatus = options.debtStatus;
     closeDrawer();
     await renderCurrentView();
     window.scrollTo({ top: 0, behavior: "instant" });

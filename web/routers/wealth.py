@@ -7,6 +7,7 @@ from datetime import date
 from fastapi import APIRouter, Depends, Query
 
 from services.budget_service import BudgetControlService
+from utils.date_utils import get_today_wib
 from utils.formatting import format_month_year, format_rupiah, format_signed_rupiah, to_money_number
 from web.deps import (
     get_service,
@@ -18,19 +19,28 @@ from web.deps import (
     serialize_account,
     serialize_financial_checkup,
     serialize_financial_goal,
+    serialize_goal_contribution,
+    serialize_locked_pocket,
     serialize_net_worth_snapshot,
     serialize_reimbursement,
     serialize_wealth_asset,
+    serialize_wealth_asset_movement,
+    serialize_wealth_custom_category,
     serialize_wealth_liability,
     trigger_sheets_sync_after_write,
 )
 from web.schemas import (
     CheckupAssumptionsSaveRequest,
+    FinancialGoalContributeRequest,
     FinancialGoalSaveRequest,
     NetWorthSnapshotCaptureRequest,
     NetWorthSnapshotSaveRequest,
+    WealthAssetMovementRequest,
+    WealthAssetRevalueRequest,
     WealthAssetSaveRequest,
+    WealthCustomCategorySaveRequest,
     WealthLiabilitySaveRequest,
+    WealthSettingsSaveRequest,
 )
 
 router = APIRouter(prefix="/api/wealth", tags=["wealth"])
@@ -122,12 +132,38 @@ def get_wealth_overview(
             "open_receivables": [serialize_reimbursement(r) for r in overview["open_receivables"]],
             "open_payables": [serialize_reimbursement(r) for r in overview["open_payables"]],
             "assets": [serialize_wealth_asset(a) for a in overview["assets"]],
+            "liquid_assets": [
+                serialize_wealth_asset(a) for a in overview["assets"] if a.asset_group == "liquid"
+            ],
             "investment_assets": [
                 serialize_wealth_asset(a) for a in overview["assets"] if a.asset_group == "investment"
             ],
             "fixed_assets": [
                 serialize_wealth_asset(a) for a in overview["assets"] if a.asset_group == "fixed"
             ],
+            "custom_categories": [
+                serialize_wealth_custom_category(c) for c in overview["custom_categories"]
+            ],
+            "asset_movements": [
+                serialize_wealth_asset_movement(m) for m in overview["asset_movements"]
+            ],
+            "goal_contributions": [
+                serialize_goal_contribution(c) for c in overview["goal_contributions"]
+            ],
+            "locked_pockets": [
+                serialize_locked_pocket(p) for p in overview["locked_pockets"]
+            ],
+            "integration_settings": overview["integration_settings"],
+            "receivables_summary": {
+                **overview["receivables_summary"],
+                "total": to_money_number(overview["receivables_summary"]["total"]),
+                "total_formatted": format_rupiah(overview["receivables_summary"]["total"]),
+            },
+            "payables_summary": {
+                **overview["payables_summary"],
+                "total": to_money_number(overview["payables_summary"]["total"]),
+                "total_formatted": format_rupiah(overview["payables_summary"]["total"]),
+            },
             "liabilities": [serialize_wealth_liability(item) for item in overview["liabilities"]],
             "short_term_liabilities": [
                 serialize_wealth_liability(item)
@@ -160,7 +196,7 @@ def create_wealth_asset(
 ) -> dict:
     curr_val = parse_rupiah_input(body.current_value, "Nilai aset saat ini", allow_zero=True)
     acq_val = parse_rupiah_input(body.acquisition_value, "Nilai perolehan", allow_zero=True)
-    upd_dt = parse_iso_date(body.updated_date, fallback=date.today(), field_name="Tanggal pembaruan")
+    upd_dt = parse_iso_date(body.updated_date, fallback=get_today_wib(), field_name="Tanggal pembaruan")
     created = service.create_wealth_asset(
         asset_group=body.asset_group,
         category=body.category,
@@ -187,7 +223,7 @@ def update_wealth_asset(
 ) -> dict:
     curr_val = parse_rupiah_input(body.current_value, "Nilai aset saat ini", allow_zero=True)
     acq_val = parse_rupiah_input(body.acquisition_value, "Nilai perolehan", allow_zero=True)
-    upd_dt = parse_iso_date(body.updated_date, fallback=date.today(), field_name="Tanggal pembaruan")
+    upd_dt = parse_iso_date(body.updated_date, fallback=get_today_wib(), field_name="Tanggal pembaruan")
     updated = service.update_wealth_asset(
         asset_id,
         asset_group=body.asset_group,
@@ -301,7 +337,7 @@ def capture_net_worth_snapshot(
     snap_dt = (
         parse_iso_date(body.snapshot_date, field_name="Tanggal snapshot")
         if body.snapshot_date
-        else date.today()
+        else get_today_wib()
     )
     y = int(body.year) if body.year is not None else snap_dt.year
     m = int(body.month) if body.month is not None else snap_dt.month
@@ -417,6 +453,9 @@ def create_financial_goal(
         monthly_contribution=monthly_val,
         target_date=target_dt,
         notes=body.notes,
+        linked_account_id=body.linked_account_id,
+        linked_pocket_id=body.linked_pocket_id,
+        linked_asset_id=body.linked_asset_id,
     )
     trigger_sheets_sync_after_write(service, reason="save_financial_goal")
     return sanitize_payload(
@@ -452,6 +491,9 @@ def update_financial_goal(
         monthly_contribution=monthly_val,
         target_date=target_dt,
         notes=body.notes,
+        linked_account_id=body.linked_account_id,
+        linked_pocket_id=body.linked_pocket_id,
+        linked_asset_id=body.linked_asset_id,
     )
     trigger_sheets_sync_after_write(service, reason="save_financial_goal")
     return sanitize_payload(
@@ -472,3 +514,219 @@ def delete_financial_goal(
         raise LookupError("Target finansial tidak ditemukan.")
     trigger_sheets_sync_after_write(service, reason="delete_financial_goal")
     return sanitize_payload({"deleted": True, "message": "Target finansial berhasil dihapus."})
+
+
+@router.put("/settings")
+def save_wealth_settings(
+    body: WealthSettingsSaveRequest,
+    service: BudgetControlService = Depends(get_service),
+) -> dict:
+    saved = service.save_wealth_integration_settings(
+        include_receivables=bool(body.include_receivables),
+        include_payables=bool(body.include_payables),
+    )
+    trigger_sheets_sync_after_write(service, reason="save_wealth_settings")
+    return sanitize_payload(
+        {
+            "integration_settings": saved,
+            "message": "Pengaturan integrasi Utang & Piutang di Mode Kekayaan berhasil disimpan.",
+        }
+    )
+
+
+@router.get("/categories")
+def list_wealth_custom_categories(
+    entity_type: str | None = None,
+    service: BudgetControlService = Depends(get_service),
+) -> dict:
+    cats = service.list_wealth_custom_categories(entity_type=entity_type)
+    return sanitize_payload(
+        {"categories": [serialize_wealth_custom_category(c) for c in cats]}
+    )
+
+
+@router.post("/categories", status_code=201)
+def create_wealth_custom_category(
+    body: WealthCustomCategorySaveRequest,
+    service: BudgetControlService = Depends(get_service),
+) -> dict:
+    created = service.create_wealth_custom_category(
+        entity_type=body.entity_type,
+        name=body.name,
+        parent_group=body.parent_group,
+    )
+    trigger_sheets_sync_after_write(service, reason="save_wealth_custom_category")
+    return sanitize_payload(
+        {
+            "category": serialize_wealth_custom_category(created),
+            "message": f"Kategori custom '{created.name}' berhasil ditambahkan.",
+        }
+    )
+
+
+@router.put("/categories/{category_id}")
+def update_wealth_custom_category(
+    category_id: int,
+    body: WealthCustomCategorySaveRequest,
+    service: BudgetControlService = Depends(get_service),
+) -> dict:
+    updated = service.update_wealth_custom_category(
+        category_id,
+        name=body.name,
+        parent_group=body.parent_group,
+        entity_type=body.entity_type,
+    )
+    trigger_sheets_sync_after_write(service, reason="save_wealth_custom_category")
+    return sanitize_payload(
+        {
+            "category": serialize_wealth_custom_category(updated),
+            "message": f"Kategori custom '{updated.name}' berhasil diperbarui.",
+        }
+    )
+
+
+@router.delete("/categories/{category_id}")
+def delete_wealth_custom_category(
+    category_id: int,
+    service: BudgetControlService = Depends(get_service),
+) -> dict:
+    deleted = service.delete_wealth_custom_category(category_id)
+    if not deleted:
+        raise LookupError("Kategori custom Mode Kekayaan tidak ditemukan.")
+    trigger_sheets_sync_after_write(service, reason="delete_wealth_custom_category")
+    return sanitize_payload(
+        {"deleted": True, "message": "Kategori custom berhasil dihapus."}
+    )
+
+
+@router.get("/assets/{asset_id}/movements")
+def list_wealth_asset_movements(
+    asset_id: int,
+    service: BudgetControlService = Depends(get_service),
+) -> dict:
+    movements = service.list_wealth_asset_movements(asset_id=asset_id)
+    return sanitize_payload(
+        {"movements": [serialize_wealth_asset_movement(m) for m in movements]}
+    )
+
+
+@router.post("/assets/{asset_id}/topup", status_code=201)
+def topup_wealth_asset(
+    asset_id: int,
+    body: WealthAssetMovementRequest,
+    service: BudgetControlService = Depends(get_service),
+) -> dict:
+    amt = parse_rupiah_input(body.amount, "Nominal top up aset", allow_zero=False)
+    move_dt = parse_iso_date(
+        body.movement_date, fallback=get_today_wib(), field_name="Tanggal top up aset"
+    )
+    result = service.topup_wealth_asset(
+        asset_id,
+        amount=amt,
+        movement_date=move_dt,
+        account_id=body.account_id,
+        notes=body.notes,
+    )
+    reason = "asset_movement" if body.account_id is not None else "save_wealth_asset"
+    trigger_sheets_sync_after_write(service, reason=reason)
+    return sanitize_payload(
+        {
+            "asset": serialize_wealth_asset(result["asset"]),
+            "movement": serialize_wealth_asset_movement(result["movement"]),
+            "message": f"Top up aset '{result['asset'].name}' sebesar {format_rupiah(amt)} berhasil dicatat.",
+        }
+    )
+
+
+@router.post("/assets/{asset_id}/withdraw", status_code=201)
+def withdraw_wealth_asset(
+    asset_id: int,
+    body: WealthAssetMovementRequest,
+    service: BudgetControlService = Depends(get_service),
+) -> dict:
+    amt = parse_rupiah_input(body.amount, "Nominal penarikan aset", allow_zero=False)
+    move_dt = parse_iso_date(
+        body.movement_date, fallback=get_today_wib(), field_name="Tanggal penarikan aset"
+    )
+    result = service.withdraw_wealth_asset(
+        asset_id,
+        amount=amt,
+        movement_date=move_dt,
+        account_id=body.account_id,
+        notes=body.notes,
+    )
+    reason = "asset_movement" if body.account_id is not None else "save_wealth_asset"
+    trigger_sheets_sync_after_write(service, reason=reason)
+    return sanitize_payload(
+        {
+            "asset": serialize_wealth_asset(result["asset"]),
+            "movement": serialize_wealth_asset_movement(result["movement"]),
+            "message": f"Penarikan aset '{result['asset'].name}' sebesar {format_rupiah(amt)} berhasil dicatat.",
+        }
+    )
+
+
+@router.post("/assets/{asset_id}/revalue", status_code=201)
+def revalue_wealth_asset(
+    asset_id: int,
+    body: WealthAssetRevalueRequest,
+    service: BudgetControlService = Depends(get_service),
+) -> dict:
+    new_val = parse_rupiah_input(body.new_value, "Nilai pasar terbaru", allow_zero=True)
+    move_dt = parse_iso_date(
+        body.movement_date, fallback=get_today_wib(), field_name="Tanggal update nilai pasar"
+    )
+    result = service.revalue_wealth_asset(
+        asset_id,
+        new_value=new_val,
+        movement_date=move_dt,
+        notes=body.notes,
+    )
+    trigger_sheets_sync_after_write(service, reason="save_wealth_asset")
+    return sanitize_payload(
+        {
+            "asset": serialize_wealth_asset(result["asset"]),
+            "movement": serialize_wealth_asset_movement(result["movement"]),
+            "message": f"Nilai pasar '{result['asset'].name}' diperbarui menjadi {format_rupiah(new_val)}.",
+        }
+    )
+
+
+@router.get("/goals/{goal_id}/contributions")
+def list_financial_goal_contributions(
+    goal_id: int,
+    service: BudgetControlService = Depends(get_service),
+) -> dict:
+    contribs = service.list_goal_contributions(goal_id=goal_id)
+    return sanitize_payload(
+        {"contributions": [serialize_goal_contribution(c) for c in contribs]}
+    )
+
+
+@router.post("/goals/{goal_id}/contribute", status_code=201)
+def contribute_financial_goal(
+    goal_id: int,
+    body: FinancialGoalContributeRequest,
+    service: BudgetControlService = Depends(get_service),
+) -> dict:
+    amt = parse_rupiah_input(body.amount, "Nominal tambah dana target", allow_zero=False)
+    contrib_dt = parse_iso_date(
+        body.contribution_date, fallback=get_today_wib(), field_name="Tanggal setoran target"
+    )
+    result = service.contribute_financial_goal(
+        goal_id,
+        amount=amt,
+        contribution_date=contrib_dt,
+        account_id=body.account_id,
+        notes=body.notes,
+    )
+    reason = "contribute_financial_goal" if body.account_id is not None else "save_financial_goal"
+    trigger_sheets_sync_after_write(service, reason=reason)
+    goal_obj = result.get("goal")
+    return sanitize_payload(
+        {
+            "goal": serialize_financial_goal(goal_obj) if goal_obj is not None else None,
+            "contribution": serialize_goal_contribution(result["contribution"]),
+            "message": f"Dana sebesar {format_rupiah(amt)} berhasil ditambahkan ke target.",
+        }
+    )

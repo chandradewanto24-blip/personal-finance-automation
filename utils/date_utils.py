@@ -1,9 +1,11 @@
-"""Utilitas kalender untuk hitungan harian, mingguan, dan bulanan."""
+"""Utilitas kalender dan timezone Indonesia (WIB / Asia/Jakarta) untuk hitungan harian, mingguan, dan bulanan."""
 
 from __future__ import annotations
 
 import calendar
-from datetime import date, timedelta
+import os
+from datetime import date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 INDONESIAN_MONTHS: dict[int, str] = {
     1: "Januari",
@@ -31,6 +33,29 @@ INDONESIAN_WEEKDAYS: dict[int, str] = {
 }
 
 
+def get_app_timezone() -> ZoneInfo:
+    """Mengembalikan ZoneInfo aplikasi (env `APP_TIMEZONE`, bawaan `Asia/Jakarta` WIB)."""
+    tz_name = os.environ.get("APP_TIMEZONE", "Asia/Jakarta").strip() or "Asia/Jakarta"
+    try:
+        return ZoneInfo(tz_name)
+    except ZoneInfoNotFoundError:
+        return ZoneInfo("Asia/Jakarta")
+
+
+def get_now_wib(utc_now: datetime | None = None) -> datetime:
+    """Mengembalikan datetime saat ini di zona waktu Asia/Jakarta (atau APP_TIMEZONE)."""
+    tz = get_app_timezone()
+    if utc_now is None:
+        return datetime.now(tz)
+    base = utc_now if utc_now.tzinfo is not None else utc_now.replace(tzinfo=timezone.utc)
+    return base.astimezone(tz)
+
+
+def get_today_wib(utc_now: datetime | None = None) -> date:
+    """Mengembalikan tanggal kalender 'Hari Ini' menurut Asia/Jakarta (mencegah bug offset UTC)."""
+    return get_now_wib(utc_now).date()
+
+
 def get_days_in_month(year: int, month: int) -> int:
     """Mengembalikan jumlah hari dalam bulan tertentu (28, 29 kabisat, 30, atau 31)."""
     if month < 1 or month > 12:
@@ -43,6 +68,33 @@ def get_month_date_range(year: int, month: int) -> tuple[date, date]:
     """Mengembalikan tuple (tanggal pertama, tanggal terakhir) bulan aktif."""
     total_days = get_days_in_month(year, month)
     return date(year, month, 1), date(year, month, total_days)
+
+
+def resolve_effective_start_date(
+    year: int,
+    month: int,
+    effective_start_date: date | None = None,
+) -> date:
+    """Mengembalikan tanggal cutoff mulai efektif periode di dalam bulan [month_start, month_end]."""
+    month_start, month_end = get_month_date_range(year, month)
+    if effective_start_date is None:
+        return month_start
+    if effective_start_date < month_start:
+        return month_start
+    if effective_start_date > month_end:
+        return month_end
+    return effective_start_date
+
+
+def resolve_active_days_count(
+    year: int,
+    month: int,
+    effective_start_date: date | None = None,
+) -> int:
+    """Jumlah hari aktif dari tanggal cutoff sampai akhir bulan."""
+    cutoff = resolve_effective_start_date(year, month, effective_start_date)
+    _, month_end = get_month_date_range(year, month)
+    return max(1, (month_end - cutoff).days + 1)
 
 
 def get_month_dates(year: int, month: int) -> list[date]:
@@ -62,7 +114,6 @@ def get_calendar_weeks_in_month(year: int, month: int) -> list[tuple[date, date]
 
     current_start = month_start
     while current_start <= month_end:
-        # weekday(): Senin=0 ... Minggu=6
         days_until_sunday = 6 - current_start.weekday()
         current_end = min(current_start + timedelta(days=days_until_sunday), month_end)
         weeks.append((current_start, current_end))
@@ -71,25 +122,25 @@ def get_calendar_weeks_in_month(year: int, month: int) -> list[tuple[date, date]
     return weeks
 
 
-def resolve_elapsed_days(year: int, month: int, as_of_date: date) -> tuple[int, str]:
-    """Menentukan jumlah hari yang sudah berjalan dan status periode bulan.
-
-    Aturan referensi tanggal:
-    - Bulan yang sudah selesai (`as_of_date > month_end`): seluruh hari dalam bulan
-      dianggap telah berjalan (`period_status = "past"`).
-    - Bulan yang sedang berjalan (`month_start <= as_of_date <= month_end`):
-      jumlah hari berjalan = `as_of_date.day` (`period_status = "current"`).
-    - Bulan di masa depan (`as_of_date < month_start`):
-      jumlah hari berjalan = 0 (`period_status = "future"`).
-    """
+def resolve_elapsed_days(
+    year: int,
+    month: int,
+    as_of_date: date,
+    *,
+    effective_start_date: date | None = None,
+) -> tuple[int, str]:
+    """Menentukan jumlah hari aktif yang sudah berjalan dan status periode bulan."""
     month_start, month_end = get_month_date_range(year, month)
-    total_days = month_end.day
+    cutoff = resolve_effective_start_date(year, month, effective_start_date)
+    active_days = (month_end - cutoff).days + 1
 
     if as_of_date < month_start:
         return 0, "future"
     if as_of_date > month_end:
-        return total_days, "past"
-    return as_of_date.day, "current"
+        return active_days, "past"
+    if as_of_date < cutoff:
+        return 0, "current"
+    return (as_of_date - cutoff).days + 1, "current"
 
 
 def shift_year_month(year: int, month: int, delta_months: int) -> tuple[int, int]:

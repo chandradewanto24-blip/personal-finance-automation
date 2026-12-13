@@ -6,15 +6,17 @@ Aturan arsitektur:
 - Mode fallback otomatis: jika `GOOGLE_SHEET_ID` atau `GOOGLE_SERVICE_ACCOUNT_JSON`
   belum dipasang, seluruh operasi sinkronisasi dilewati dengan aman tanpa error
   sehingga aplikasi tetap berjalan normal memakai SQLite lokal.
-- Mendukung 8 tab otomatis di Google Sheets:
+- Mendukung 10 tab otomatis di Google Sheets:
   1. `Ringkasan` (Web -> Sheets, ringkasan KPI bulan aktif & per periode)
   2. `Kalender_Harian` (Web -> Sheets, tabel rollover harian tanggal 1 sampai 31)
   3. `Transaksi` (Dua Arah: Pengeluaran, Pemasukan, Transfer, Penyesuaian Saldo)
   4. `Dompet_Akun` (Dua Arah: Nama Akun, Jenis, Saldo Awal, Saldo Saat Ini, Status)
-  5. `Pengaturan` (Dua Arah: Target Budget Bulanan, Daftar Kategori, Mode Sandbox, & Override Checkup)
+  5. `Pengaturan` (Dua Arah: Target Budget Bulanan, Daftar Kategori, Mode Sandbox, AI Model, & Override Checkup)
   6. `Alokasi_Budget` (Dua Arah: Alokasi Kategori & Sumber Akun Budget Planner)
-  7. `Talangan_Split` (Dua Arah: Talangan, Reimburse, & Split Bill)
-  8. `Kekayaan_NetWorth` (Dua Arah: Aset Investasi/Tetap, Utang, & Snapshot Net Worth)
+  7. `Pos_Terkunci` (Dua Arah: Pos Terkunci Non-Operasional)
+  8. `Utang_Piutang` (Dua Arah: Buku Utang & Piutang termasuk cicilan & pelunasan)
+  9. `Split_Bill` (Dua Arah: Rincian Split Bill per Item ala GoPay)
+  10. `Kekayaan_NetWorth` (Dua Arah: Kategori Custom, Aset, Riwayat Gerak, Utang, Snapshot, Target Finansial)
 """
 
 from __future__ import annotations
@@ -35,16 +37,17 @@ from config.settings import (
     ACCOUNT_TYPE_LABELS,
     ALLOWED_ACCOUNT_TYPES,
     DEFAULT_CATEGORIES,
+    LOCKED_POCKET_TYPE_LABELS,
     get_database_backend,
     get_database_path,
 )
 from database.bootstrap import SANDBOX_MODE_CLEAN, SANDBOX_MODE_DEMO, set_sandbox_mode
 from database.connection import SQLiteConnectionManager
 from database.migrations import initialize_database
-from models.domain import BudgetAllocation, BudgetFundingSource
+from models.domain import BudgetAllocation, BudgetFundingSource, WealthAssetMovement
 from services.budget_service import BudgetControlService
 from utils.budget_calendar import classify_calendar_day_status
-from utils.date_utils import INDONESIAN_MONTHS, INDONESIAN_WEEKDAYS
+from utils.date_utils import INDONESIAN_MONTHS, INDONESIAN_WEEKDAYS, get_today_wib
 from utils.formatting import format_month_year, parse_nominal_decimal, to_money_number
 from utils.period_selection import resolve_default_active_period
 
@@ -54,7 +57,10 @@ TAB_TRANSACTIONS = "Transaksi"
 TAB_ACCOUNTS = "Dompet_Akun"
 TAB_SETTINGS = "Pengaturan"
 TAB_BUDGET_ALLOC = "Alokasi_Budget"
-TAB_REIMBURSEMENTS = "Talangan_Split"
+TAB_LOCKED_POCKETS = "Pos_Terkunci"
+TAB_REIMBURSEMENTS = "Utang_Piutang"
+LEGACY_TAB_REIMBURSEMENTS = "Talangan_Split"
+TAB_SPLIT_BILLS = "Split_Bill"
 TAB_WEALTH = "Kekayaan_NetWorth"
 
 ALL_TABS: tuple[str, ...] = (
@@ -64,7 +70,9 @@ ALL_TABS: tuple[str, ...] = (
     TAB_ACCOUNTS,
     TAB_SETTINGS,
     TAB_BUDGET_ALLOC,
+    TAB_LOCKED_POCKETS,
     TAB_REIMBURSEMENTS,
+    TAB_SPLIT_BILLS,
     TAB_WEALTH,
 )
 
@@ -75,7 +83,9 @@ EDITABLE_TABS: frozenset[str] = frozenset(
         TAB_ACCOUNTS,
         TAB_SETTINGS,
         TAB_BUDGET_ALLOC,
+        TAB_LOCKED_POCKETS,
         TAB_REIMBURSEMENTS,
+        TAB_SPLIT_BILLS,
         TAB_WEALTH,
     }
 )
@@ -125,6 +135,7 @@ TRANSACTION_HEADERS: list[str] = [
     "Akun Tujuan",
     "Biaya Admin",
     "Pakai Reward",
+    "Pos Terkunci",
 ]
 
 ACCOUNT_HEADERS: list[str] = [
@@ -149,6 +160,7 @@ SETTINGS_PERIOD_HEADERS: list[str] = [
     "Batas Rollover Harian",
     "Tabungan Dikunci",
     "Mode Sumber",
+    "Mulai Efektif",
 ]
 
 BUDGET_ALLOC_HEADERS: list[str] = [
@@ -160,6 +172,15 @@ BUDGET_ALLOC_HEADERS: list[str] = [
 ]
 
 SECTION_FUNDING_MARKER = "SUMBER_DANA_BUDGET"
+
+LOCKED_POCKET_HEADERS: list[str] = [
+    "Nama Pos",
+    "Tipe",
+    "Target Terkunci",
+    "Rekening Acuan",
+    "Status",
+    "Catatan",
+]
 
 REIMBURSEMENT_HEADERS: list[str] = [
     "Tanggal",
@@ -175,6 +196,32 @@ REIMBURSEMENT_HEADERS: list[str] = [
     "Status",
     "Akun Pelunasan",
     "Tanggal Lunas",
+    "Sudah Dibayar",
+    "Jatuh Tempo",
+    "Kategori Utang",
+    "ID Split Bill",
+    "Riwayat Pembayaran JSON",
+]
+
+SPLIT_BILL_HEADERS: list[str] = [
+    "Tanggal",
+    "Merchant",
+    "Kategori",
+    "Tipe Pembayar",
+    "Nama Pembayar",
+    "Akun Sumber",
+    "Mode Bagi",
+    "Pajak",
+    "Layanan",
+    "Biaya Tambahan",
+    "Diskon",
+    "Total Tagihan",
+    "Porsi Pribadi",
+    "Partisipan JSON",
+    "Items JSON",
+    "Rekening Tujuan",
+    "Catatan",
+    "ID Split Bill",
 ]
 
 WEALTH_ASSET_HEADERS: list[str] = [
@@ -190,6 +237,9 @@ WEALTH_ASSET_HEADERS: list[str] = [
 SECTION_LIABILITIES_MARKER = "DAFTAR_UTANG"
 SECTION_SNAPSHOTS_MARKER = "SNAPSHOT_NET_WORTH"
 SECTION_GOALS_MARKER = "TARGET_FINANSIAL"
+SECTION_CUSTOM_CATEGORIES_MARKER = "KATEGORI_CUSTOM_KEKAYAAN"
+SECTION_ASSET_MOVEMENTS_MARKER = "RIWAYAT_ASET"
+SECTION_GOAL_CONTRIBUTIONS_MARKER = "SETORAN_TARGET"
 
 SECTION_CATEGORIES_MARKER = "DAFTAR_KATEGORI"
 SECTION_META_MARKER = "PENGATURAN_SISTEM"
@@ -273,26 +323,37 @@ REASON_TABS_MAP: dict[str, tuple[str, ...]] = {
     "reopen_period": (TAB_SUMMARY, TAB_CALENDAR, TAB_SETTINGS),
     "save_budget_planner": (TAB_SUMMARY, TAB_CALENDAR, TAB_SETTINGS, TAB_BUDGET_ALLOC),
     "save_defaults": (TAB_SETTINGS,),
+    "ai_config": (TAB_SETTINGS,),
     "save_checkup_assumptions": (TAB_SETTINGS,),
+    "save_wealth_settings": (TAB_SETTINGS, TAB_WEALTH),
     "create_category": (TAB_SETTINGS,),
     "update_category": (TAB_SETTINGS, TAB_TRANSACTIONS),
     "delete_category": (TAB_SETTINGS,),
+    "locked_pocket": (TAB_LOCKED_POCKETS, TAB_SUMMARY),
     "create_reimbursement": (TAB_SUMMARY, TAB_CALENDAR, TAB_TRANSACTIONS, TAB_ACCOUNTS, TAB_REIMBURSEMENTS),
     "update_reimbursement": (TAB_SUMMARY, TAB_CALENDAR, TAB_TRANSACTIONS, TAB_ACCOUNTS, TAB_REIMBURSEMENTS),
+    "reimbursement_payment": (TAB_SUMMARY, TAB_CALENDAR, TAB_TRANSACTIONS, TAB_ACCOUNTS, TAB_REIMBURSEMENTS),
     "settle_reimbursement": (TAB_SUMMARY, TAB_CALENDAR, TAB_TRANSACTIONS, TAB_ACCOUNTS, TAB_REIMBURSEMENTS),
     "unsettle_reimbursement": (TAB_SUMMARY, TAB_CALENDAR, TAB_TRANSACTIONS, TAB_ACCOUNTS, TAB_REIMBURSEMENTS),
     "delete_reimbursement": (TAB_SUMMARY, TAB_CALENDAR, TAB_TRANSACTIONS, TAB_ACCOUNTS, TAB_REIMBURSEMENTS),
+    "split_bill": (TAB_SUMMARY, TAB_CALENDAR, TAB_TRANSACTIONS, TAB_ACCOUNTS, TAB_REIMBURSEMENTS, TAB_SPLIT_BILLS),
     "save_wealth_asset": (TAB_WEALTH,),
+    "asset_movement": (TAB_ACCOUNTS, TAB_WEALTH),
     "delete_wealth_asset": (TAB_WEALTH,),
     "save_wealth_liability": (TAB_WEALTH,),
     "delete_wealth_liability": (TAB_WEALTH,),
+    "save_wealth_custom_category": (TAB_WEALTH,),
+    "delete_wealth_custom_category": (TAB_WEALTH,),
     "save_net_worth_snapshot": (TAB_WEALTH,),
     "delete_net_worth_snapshot": (TAB_WEALTH,),
     "save_financial_goal": (TAB_WEALTH,),
+    "contribute_financial_goal": (TAB_ACCOUNTS, TAB_WEALTH),
     "delete_financial_goal": (TAB_WEALTH,),
     "reset_zero": ALL_TABS,
     "load_demo": ALL_TABS,
     "init_5_tabs": ALL_TABS,
+    "init_8_tabs": ALL_TABS,
+    "init_10_tabs": ALL_TABS,
     "manual_push": ALL_TABS,
 }
 
@@ -654,7 +715,9 @@ def _ensure_five_tabs_exist(spreadsheet: Any) -> dict[str, Any]:
         TAB_ACCOUNTS: ACCOUNT_HEADERS,
         TAB_SETTINGS: SETTINGS_PERIOD_HEADERS,
         TAB_BUDGET_ALLOC: BUDGET_ALLOC_HEADERS,
+        TAB_LOCKED_POCKETS: LOCKED_POCKET_HEADERS,
         TAB_REIMBURSEMENTS: REIMBURSEMENT_HEADERS,
+        TAB_SPLIT_BILLS: SPLIT_BILL_HEADERS,
         TAB_WEALTH: WEALTH_ASSET_HEADERS,
     }
 
@@ -726,7 +789,7 @@ def _build_sheet_payloads(
 ) -> dict[str, list[list[Any]]]:
     """Menyusun isi tab Google Sheets yang diminta saja dari state aplikasi saat ini."""
     requested = set(tabs) if tabs is not None else set(ALL_TABS)
-    ref_date = as_of_date or date.today()
+    ref_date = as_of_date or get_today_wib()
     now_str = _utc_now_iso()
 
     result: dict[str, list[list[Any]]] = {}
@@ -846,6 +909,10 @@ def _build_sheet_payloads(
         reimb_linked_tx_ids = {
             r.linked_transaction_id for r in all_reimbs_for_skip if r.linked_transaction_id is not None
         }
+        all_split_bills_for_skip = service.list_split_bills()
+        split_bill_linked_tx_ids = {
+            sb.linked_transaction_id for sb in all_split_bills_for_skip if sb.linked_transaction_id is not None
+        }
 
         all_expenses = service.transaction_repo.list_by_date_range(
             date(2000, 1, 1),
@@ -866,7 +933,12 @@ def _build_sheet_payloads(
         combined_entries: list[tuple[date, int, int, list[Any]]] = []
 
         for tx in all_expenses:
-            if tx.id is not None and (tx.id in fee_tx_ids or tx.id in reimb_linked_tx_ids):
+            if tx.id is not None and (
+                tx.id in fee_tx_ids
+                or tx.id in reimb_linked_tx_ids
+                or tx.id in split_bill_linked_tx_ids
+                or tx.split_bill_id is not None
+            ):
                 # Biaya admin transfer & porsi split bill tersimpan di tab masing-masing agar tidak dobel saat pull.
                 continue
             combined_entries.append(
@@ -884,6 +956,7 @@ def _build_sheet_payloads(
                         "",
                         0,
                         "Ya" if tx.is_reward else "Tidak",
+                        _clean_text(tx.locked_pocket_name or ""),
                     ],
                 )
             )
@@ -904,6 +977,7 @@ def _build_sheet_payloads(
                         "",
                         0,
                         "Tidak",
+                        "",
                     ],
                 )
             )
@@ -924,6 +998,7 @@ def _build_sheet_payloads(
                         _clean_text(tr.to_account_name or ""),
                         to_money_number(tr.fee_amount),
                         "Tidak",
+                        "",
                     ],
                 )
             )
@@ -944,6 +1019,7 @@ def _build_sheet_payloads(
                         "",
                         0,
                         "Tidak",
+                        "",
                     ],
                 )
             )
@@ -976,6 +1052,8 @@ def _build_sheet_payloads(
         categories = service.list_categories(active_only=False)
         sandbox_mode = service.get_sandbox_mode()
         assumptions = service.get_checkup_assumptions()
+        ai_override = service.get_ai_model_override()
+        wealth_integ = service.get_wealth_integration_settings()
         settings_rows: list[list[Any]] = [SETTINGS_PERIOD_HEADERS]
         for p in periods:
             settings_rows.append(
@@ -993,6 +1071,7 @@ def _build_sheet_payloads(
                     to_money_number(p.max_daily_rollover_cap or 0),
                     to_money_number(p.protected_savings_buffer),
                     p.funding_mode if p.funding_mode in ("manual", "accounts") else "manual",
+                    p.effective_start_date.isoformat() if p.effective_start_date else "",
                 ]
             )
 
@@ -1006,6 +1085,14 @@ def _build_sheet_payloads(
         settings_rows.append([SECTION_META_MARKER])
         settings_rows.append(["Kunci", "Nilai"])
         settings_rows.append(["sandbox_mode", sandbox_mode])
+        if ai_override:
+            settings_rows.append(["gemini_model_override", ai_override])
+        settings_rows.append(
+            ["wealth_include_receivables", "true" if wealth_integ["include_receivables"] else "false"]
+        )
+        settings_rows.append(
+            ["wealth_include_payables", "true" if wealth_integ["include_payables"] else "false"]
+        )
         for a_key, a_val in (
             ("checkup_emergency_fund_override", assumptions["emergency_fund_override"]),
             ("checkup_monthly_income_override", assumptions["monthly_income_override"]),
@@ -1050,12 +1137,45 @@ def _build_sheet_payloads(
         result[TAB_BUDGET_ALLOC] = alloc_rows
 
     # ------------------------------------------------------------------
-    # 7. Tab Talangan_Split (Piutang & Utang Talangan 2 Arah)
+    # 7. Tab Pos_Terkunci (Amplop Alokasi Non-Operasional)
+    # ------------------------------------------------------------------
+    if TAB_LOCKED_POCKETS in requested:
+        pockets = service.list_locked_pockets(active_only=False)
+        pocket_rows: list[list[Any]] = [LOCKED_POCKET_HEADERS]
+        for p in pockets:
+            pocket_rows.append(
+                [
+                    _clean_text(p.name),
+                    LOCKED_POCKET_TYPE_LABELS.get(p.pocket_type, p.pocket_type),
+                    to_money_number(p.allocated_amount),
+                    _clean_text(p.account_name or ""),
+                    "Aktif" if p.is_active else "Nonaktif",
+                    _clean_text(p.notes),
+                ]
+            )
+        result[TAB_LOCKED_POCKETS] = pocket_rows
+
+    # ------------------------------------------------------------------
+    # 8. Tab Utang_Piutang (Buku Utang & Piutang termasuk cicilan)
     # ------------------------------------------------------------------
     if TAB_REIMBURSEMENTS in requested:
         reimbs = service.list_reimbursements()
         reimb_rows: list[list[Any]] = [REIMBURSEMENT_HEADERS]
         for r in reimbs:
+            status_lbl = (
+                "Lunas"
+                if r.status == "settled"
+                else ("Sebagian" if r.status == "partial" else "Belum Lunas")
+            )
+            payments_payload = [
+                {
+                    "date": pay.payment_date.isoformat(),
+                    "amount": to_money_number(pay.amount),
+                    "account": _clean_text(pay.account_name or ""),
+                    "notes": _clean_text(pay.notes),
+                }
+                for pay in r.payments
+            ]
             reimb_rows.append(
                 [
                     r.transaction_date.isoformat(),
@@ -1068,27 +1188,88 @@ def _build_sheet_payloads(
                     to_money_number(r.reimbursable_amount),
                     int(r.split_count),
                     _clean_text(r.account_name or ""),
-                    "Lunas" if r.status == "settled" else "Belum Lunas",
+                    status_lbl,
                     _clean_text(r.settlement_account_name or ""),
                     r.settlement_date.isoformat() if r.settlement_date else "",
+                    to_money_number(r.paid_amount),
+                    r.due_date.isoformat() if r.due_date else "",
+                    _clean_text(r.debt_category),
+                    int(r.split_bill_id) if r.split_bill_id is not None else "",
+                    json.dumps(payments_payload, ensure_ascii=False) if payments_payload else "",
                 ]
             )
         result[TAB_REIMBURSEMENTS] = reimb_rows
 
     # ------------------------------------------------------------------
-    # 8. Tab Kekayaan_NetWorth (Aset, Utang, Snapshot Net Worth, & Target Finansial)
+    # 9. Tab Split_Bill (Rincian Split Bill per Item Ala GoPay)
+    # ------------------------------------------------------------------
+    if TAB_SPLIT_BILLS in requested:
+        split_bills = service.list_split_bills()
+        sb_rows: list[list[Any]] = [SPLIT_BILL_HEADERS + ["ID Split Bill"]]
+        for sb in split_bills:
+            items_payload = [
+                {
+                    "item_name": _clean_text(it.item_name),
+                    "qty": float(it.qty),
+                    "unit_price": to_money_number(it.unit_price),
+                    "subtotal": to_money_number(it.subtotal),
+                    "assignments": list(it.assignments),
+                }
+                for it in sb.items
+            ]
+            sb_rows.append(
+                [
+                    sb.transaction_date.isoformat(),
+                    _clean_text(sb.merchant),
+                    _clean_text(sb.category_name or "Lainnya"),
+                    sb.payer_type,
+                    _clean_text(sb.payer_name),
+                    _clean_text(sb.account_name or ""),
+                    sb.distribution_mode,
+                    to_money_number(sb.tax_amount),
+                    to_money_number(sb.service_amount),
+                    to_money_number(sb.fee_amount),
+                    to_money_number(sb.discount_amount),
+                    to_money_number(sb.grand_total),
+                    to_money_number(sb.personal_share),
+                    json.dumps(list(sb.participants), ensure_ascii=False),
+                    json.dumps(items_payload, ensure_ascii=False),
+                    _clean_text(sb.destination_account_info),
+                    _clean_text(sb.notes),
+                    int(sb.id) if sb.id is not None else "",
+                ]
+            )
+        result[TAB_SPLIT_BILLS] = sb_rows
+
+    # ------------------------------------------------------------------
+    # 10. Tab Kekayaan_NetWorth (Kategori Custom, Aset, Riwayat, Utang, Snapshot, Target)
     # ------------------------------------------------------------------
     if TAB_WEALTH in requested:
         assets = service.list_wealth_assets()
         liabilities = service.list_wealth_liabilities()
         snapshots = service.list_net_worth_snapshots()
         goals = service.list_financial_goals()
+        custom_cats = service.list_wealth_custom_categories()
+        asset_movements = service.list_wealth_asset_movements()
+        goal_contribs = service.list_goal_contributions()
+
+        asset_name_by_id = {int(a.id): a.name for a in assets if a.id is not None}
+        goal_name_by_id = {int(g.id): g.name for g in goals if g.id is not None}
+        account_name_by_id = {int(acc.id): acc.name for acc in service.list_accounts() if acc.id is not None}
+        pocket_name_by_id = {
+            int(pk.id): pk.name for pk in service.list_locked_pockets(active_only=False) if pk.id is not None
+        }
 
         wealth_rows: list[list[Any]] = [WEALTH_ASSET_HEADERS]
         for a in assets:
+            grp_lbl = (
+                "Kas Likuid"
+                if a.asset_group == "liquid"
+                else ("Investasi" if a.asset_group == "investment" else "Aset Tetap")
+            )
             wealth_rows.append(
                 [
-                    "Investasi" if a.asset_group == "investment" else "Aset Tetap",
+                    grp_lbl,
                     _clean_text(a.category),
                     _clean_text(a.name),
                     to_money_number(a.current_value),
@@ -1158,6 +1339,9 @@ def _build_sheet_payloads(
                 "Setoran Bulanan",
                 "Tanggal Target",
                 "Catatan",
+                "Akun Tertaut",
+                "Pos Tertaut",
+                "Aset Tertaut",
             ]
         )
         for goal in goals:
@@ -1170,6 +1354,49 @@ def _build_sheet_payloads(
                     to_money_number(goal.monthly_contribution),
                     goal.target_date.isoformat() if goal.target_date else "",
                     _clean_text(goal.notes),
+                    _clean_text(account_name_by_id.get(goal.linked_account_id, "") if goal.linked_account_id else ""),
+                    _clean_text(pocket_name_by_id.get(goal.linked_pocket_id, "") if goal.linked_pocket_id else ""),
+                    _clean_text(asset_name_by_id.get(goal.linked_asset_id, "") if goal.linked_asset_id else ""),
+                ]
+            )
+        wealth_rows.append([])
+        wealth_rows.append([SECTION_CUSTOM_CATEGORIES_MARKER])
+        wealth_rows.append(["Tipe", "Nama Kategori", "Grup Induk"])
+        for c in custom_cats:
+            type_lbl = "Aset" if c.entity_type == "asset" else ("Utang" if c.entity_type == "liability" else "Target")
+            wealth_rows.append([type_lbl, _clean_text(c.name), _clean_text(c.parent_group)])
+
+        wealth_rows.append([])
+        wealth_rows.append([SECTION_ASSET_MOVEMENTS_MARKER])
+        wealth_rows.append(
+            ["Nama Aset", "Tipe Gerak", "Nominal", "Nilai Sebelum", "Nilai Sesudah", "Selisih", "Dompet", "Tanggal", "Catatan"]
+        )
+        for mv in asset_movements:
+            wealth_rows.append(
+                [
+                    _clean_text(asset_name_by_id.get(mv.asset_id, "")),
+                    mv.movement_type,
+                    to_money_number(mv.amount),
+                    to_money_number(mv.previous_value),
+                    to_money_number(mv.new_value),
+                    to_money_number(mv.delta_value),
+                    _clean_text(mv.account_name or ""),
+                    mv.movement_date.isoformat() if mv.movement_date else ref_date.isoformat(),
+                    _clean_text(mv.notes),
+                ]
+            )
+
+        wealth_rows.append([])
+        wealth_rows.append([SECTION_GOAL_CONTRIBUTIONS_MARKER])
+        wealth_rows.append(["Nama Target", "Nominal", "Dompet", "Tanggal", "Catatan"])
+        for gc in goal_contribs:
+            wealth_rows.append(
+                [
+                    _clean_text(goal_name_by_id.get(gc.goal_id, "")),
+                    to_money_number(gc.amount),
+                    _clean_text(gc.account_name or ""),
+                    gc.contribution_date.isoformat() if gc.contribution_date else ref_date.isoformat(),
+                    _clean_text(gc.notes),
                 ]
             )
         result[TAB_WEALTH] = wealth_rows
@@ -1234,6 +1461,7 @@ def _parse_settings_sheet(rows: list[list[str]]) -> tuple[list[dict[str, Any]], 
                 prot_buf = 0
             fmode_raw = (row[12] if len(row) > 12 else "manual").strip().lower()
             funding_mode = "accounts" if fmode_raw == "accounts" else "manual"
+            eff_start = _parse_date_cell(row[13] if len(row) > 13 else "")
             periods.append(
                 {
                     "year": year,
@@ -1249,6 +1477,7 @@ def _parse_settings_sheet(rows: list[list[str]]) -> tuple[list[dict[str, Any]], 
                     "max_daily_rollover_cap": roll_cap if roll_cap > 0 else None,
                     "protected_savings_buffer": prot_buf,
                     "funding_mode": funding_mode,
+                    "effective_start_date": eff_start,
                 }
             )
         elif section == "categories":
@@ -1307,8 +1536,45 @@ def _parse_budget_alloc_sheet(rows: list[list[str]]) -> tuple[list[dict[str, Any
     return allocs, sources
 
 
+def _parse_locked_pockets_sheet(rows: list[list[str]]) -> list[dict[str, Any]]:
+    """Mengurai tab Pos_Terkunci menjadi daftar amplop alokasi non-operasional."""
+    pockets: list[dict[str, Any]] = []
+    for idx, raw_row in enumerate(rows):
+        row = [c.strip() for c in raw_row]
+        if not any(row):
+            continue
+        if idx == 0 and row[0].lower() in ("nama pos", "name", "nama"):
+            continue
+        name = _clean_text(row[0] if len(row) > 0 else "")
+        if not name:
+            continue
+        type_raw = (row[1] if len(row) > 1 else "").lower()
+        if "kewajiban" in type_raw or "routine" in type_raw:
+            ptype = "routine_obligation"
+        elif "lain" in type_raw or "other" in type_raw:
+            ptype = "other"
+        else:
+            ptype = "savings_buffer"
+        alloc_amt = max(0, _parse_amount_cell(row[2] if len(row) > 2 else "0", default=0))
+        acc_name = _clean_text(row[3] if len(row) > 3 else "")
+        status_raw = (row[4] if len(row) > 4 else "Aktif").lower()
+        is_active = status_raw not in ("nonaktif", "tidak aktif", "inactive", "false", "0")
+        notes = _clean_text(row[5] if len(row) > 5 else "")
+        pockets.append(
+            {
+                "name": name,
+                "pocket_type": ptype,
+                "allocated_amount": alloc_amt,
+                "account_name": acc_name,
+                "is_active": is_active,
+                "notes": notes,
+            }
+        )
+    return pockets
+
+
 def _parse_reimbursements_sheet(rows: list[list[str]]) -> list[dict[str, Any]]:
-    """Mengurai tab Talangan_Split menjadi daftar catatan talangan / split bill."""
+    """Mengurai tab Utang_Piutang (dan fallback Talangan_Split) menjadi daftar catatan utang/piutang."""
     entries: list[dict[str, Any]] = []
     for idx, raw_row in enumerate(rows):
         row = [c.strip() for c in raw_row]
@@ -1330,9 +1596,26 @@ def _parse_reimbursements_sheet(rows: list[list[str]]) -> list[dict[str, Any]]:
         split_count = max(1, _parse_int_cell(row[8] if len(row) > 8 else "1", default=1))
         account_name = _clean_text(row[9] if len(row) > 9 else "")
         status_raw = (row[10] if len(row) > 10 else "Belum Lunas").lower()
-        status = "settled" if status_raw in ("lunas", "settled", "selesai", "true", "1") else "open"
+        if status_raw in ("lunas", "settled", "selesai", "true", "1"):
+            status = "settled"
+        elif status_raw in ("sebagian", "partial"):
+            status = "partial"
+        else:
+            status = "open"
         settle_acc = _clean_text(row[11] if len(row) > 11 else "")
         settle_dt = _parse_date_cell(row[12] if len(row) > 12 else "")
+        paid_amount = max(0, _parse_amount_cell(row[13] if len(row) > 13 else "0", default=0))
+        due_date = _parse_date_cell(row[14] if len(row) > 14 else "")
+        debt_category = _clean_text(row[15] if len(row) > 15 else "")
+        split_bill_id = _parse_int_cell(row[16] if len(row) > 16 else "", default=0) or None
+        payments: list[dict[str, Any]] = []
+        if len(row) > 17 and row[17]:
+            try:
+                raw_payments = json.loads(row[17])
+                if isinstance(raw_payments, list):
+                    payments = [p for p in raw_payments if isinstance(p, dict)]
+            except Exception:
+                payments = []
 
         if total_amount <= 0 or reimb_amt <= 0:
             continue
@@ -1351,19 +1634,87 @@ def _parse_reimbursements_sheet(rows: list[list[str]]) -> list[dict[str, Any]]:
                 "status": status,
                 "settlement_account_name": settle_acc,
                 "settlement_date": settle_dt,
+                "paid_amount": paid_amount,
+                "due_date": due_date,
+                "debt_category": debt_category,
+                "split_bill_id": split_bill_id,
+                "payments": payments,
             }
         )
     return entries
 
 
-def _parse_wealth_sheet(
-    rows: list[list[str]],
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
-    """Mengurai tab Kekayaan_NetWorth menjadi (assets, liabilities, snapshots, goals)."""
+def _parse_split_bills_sheet(rows: list[list[str]]) -> list[dict[str, Any]]:
+    """Mengurai tab Split_Bill menjadi daftar payload pembuatan Split Bill."""
+    entries: list[dict[str, Any]] = []
+    for idx, raw_row in enumerate(rows):
+        row = [c.strip() for c in raw_row]
+        if not any(row):
+            continue
+        if idx == 0 and row[0].lower() in ("tanggal", "date"):
+            continue
+        dt = _parse_date_cell(row[0] if len(row) > 0 else "")
+        if dt is None:
+            continue
+        merchant = _clean_text(row[1] if len(row) > 1 else "") or "Split Bill"
+        category = _clean_text(row[2] if len(row) > 2 else "") or "Lainnya"
+        payer_type = "other" if (len(row) > 3 and row[3].lower() == "other") else "self"
+        payer_name = _clean_text(row[4] if len(row) > 4 else "") or ("Saya" if payer_type == "self" else "Teman")
+        account_name = _clean_text(row[5] if len(row) > 5 else "")
+        dist_mode = "equal" if (len(row) > 6 and row[6].lower() == "equal") else "proportional"
+        tax_amt = max(0, _parse_amount_cell(row[7] if len(row) > 7 else "0", default=0))
+        service_amt = max(0, _parse_amount_cell(row[8] if len(row) > 8 else "0", default=0))
+        fee_amt = max(0, _parse_amount_cell(row[9] if len(row) > 9 else "0", default=0))
+        disc_amt = max(0, _parse_amount_cell(row[10] if len(row) > 10 else "0", default=0))
+        try:
+            participants = json.loads(row[13]) if len(row) > 13 and row[13] else ["Saya"]
+            if not isinstance(participants, list):
+                participants = ["Saya"]
+        except Exception:
+            participants = ["Saya"]
+        try:
+            items = json.loads(row[14]) if len(row) > 14 and row[14] else []
+            if not isinstance(items, list):
+                items = []
+        except Exception:
+            items = []
+        if not items:
+            continue
+        dest_info = _clean_text(row[15] if len(row) > 15 else "")
+        notes = _clean_text(row[16] if len(row) > 16 else "")
+        old_id = _parse_int_cell(row[17] if len(row) > 17 else "", default=0) or None
+        entries.append(
+            {
+                "old_id": old_id,
+                "transaction_date": dt,
+                "merchant": merchant,
+                "category": category,
+                "payer_type": payer_type,
+                "payer_name": payer_name,
+                "account_name": account_name,
+                "distribution_mode": dist_mode,
+                "tax_amount": tax_amt,
+                "service_amount": service_amt,
+                "fee_amount": fee_amt,
+                "discount_amount": disc_amt,
+                "participants": participants,
+                "items": items,
+                "destination_account_info": dest_info,
+                "notes": notes,
+            }
+        )
+    return entries
+
+
+def _parse_wealth_sheet_full(rows: list[list[str]]) -> dict[str, list[dict[str, Any]]]:
+    """Mengurai tab Kekayaan_NetWorth lengkap dengan kategori custom, riwayat aset, dan setoran target."""
     assets: list[dict[str, Any]] = []
     liabilities: list[dict[str, Any]] = []
     snapshots: list[dict[str, Any]] = []
     goals: list[dict[str, Any]] = []
+    custom_categories: list[dict[str, Any]] = []
+    asset_movements: list[dict[str, Any]] = []
+    goal_contributions: list[dict[str, Any]] = []
     section = "assets"
     skip_next = False
 
@@ -1384,23 +1735,40 @@ def _parse_wealth_sheet(
             section = "goals"
             skip_next = True
             continue
+        if first == SECTION_CUSTOM_CATEGORIES_MARKER:
+            section = "custom_categories"
+            skip_next = True
+            continue
+        if first == SECTION_ASSET_MOVEMENTS_MARKER:
+            section = "asset_movements"
+            skip_next = True
+            continue
+        if first == SECTION_GOAL_CONTRIBUTIONS_MARKER:
+            section = "goal_contributions"
+            skip_next = True
+            continue
         if idx == 0 and first.lower() in ("grup aset", "asset_group"):
             continue
         if skip_next:
             skip_next = False
-            if first.lower() in ("grup utang", "bulan", "nama target"):
+            if first.lower() in ("grup utang", "bulan", "nama target", "tipe", "nama aset"):
                 continue
 
         if section == "assets":
             grp_raw = first.lower()
-            group = "fixed" if ("tetap" in grp_raw or grp_raw == "fixed") else "investment"
+            if "likuid" in grp_raw or grp_raw == "liquid":
+                group = "liquid"
+            elif "tetap" in grp_raw or grp_raw == "fixed":
+                group = "fixed"
+            else:
+                group = "investment"
             cat = _clean_text(row[1] if len(row) > 1 else "") or "Lainnya"
             name = _clean_text(row[2] if len(row) > 2 else "")
             if not name:
                 continue
             curr_val = max(0, _parse_amount_cell(row[3] if len(row) > 3 else "0", default=0))
             acq_val = max(0, _parse_amount_cell(row[4] if len(row) > 4 else "0", default=0))
-            upd_dt = _parse_date_cell(row[5] if len(row) > 5 else "") or date.today()
+            upd_dt = _parse_date_cell(row[5] if len(row) > 5 else "") or get_today_wib()
             notes = _clean_text(row[6] if len(row) > 6 else "")
             assets.append(
                 {
@@ -1472,6 +1840,9 @@ def _parse_wealth_sheet(
             monthly_contrib = max(0, _parse_amount_cell(row[4] if len(row) > 4 else "0", default=0))
             target_dt = _parse_date_cell(row[5] if len(row) > 5 else "")
             notes = _clean_text(row[6] if len(row) > 6 else "")
+            linked_account_name = _clean_text(row[7] if len(row) > 7 else "")
+            linked_pocket_name = _clean_text(row[8] if len(row) > 8 else "")
+            linked_asset_name = _clean_text(row[9] if len(row) > 9 else "")
             goals.append(
                 {
                     "name": name,
@@ -1481,11 +1852,88 @@ def _parse_wealth_sheet(
                     "monthly_contribution": monthly_contrib,
                     "target_date": target_dt,
                     "notes": notes,
+                    "linked_account_name": linked_account_name,
+                    "linked_pocket_name": linked_pocket_name,
+                    "linked_asset_name": linked_asset_name,
                 }
             )
+        elif section == "custom_categories":
+            raw_type = first.lower()
+            if "aset" in raw_type or raw_type == "asset":
+                etype = "asset"
+            elif "utang" in raw_type or raw_type == "liability":
+                etype = "liability"
+            else:
+                etype = "goal"
+            cname = _clean_text(row[1] if len(row) > 1 else "")
+            parent = _clean_text(row[2] if len(row) > 2 else "")
+            if cname:
+                custom_categories.append(
+                    {"entity_type": etype, "name": cname, "parent_group": parent}
+                )
+        elif section == "asset_movements":
+            aname = _clean_text(first)
+            mtype = _clean_text(row[1] if len(row) > 1 else "").lower() or "revalue"
+            amt = max(0, _parse_amount_cell(row[2] if len(row) > 2 else "0", default=0))
+            prev_v = max(0, _parse_amount_cell(row[3] if len(row) > 3 else "0", default=0))
+            new_v = max(0, _parse_amount_cell(row[4] if len(row) > 4 else "0", default=0))
+            delta_v = _parse_amount_cell(row[5] if len(row) > 5 else "0", default=0)
+            acc_name = _clean_text(row[6] if len(row) > 6 else "")
+            mv_dt = _parse_date_cell(row[7] if len(row) > 7 else "") or get_today_wib()
+            notes = _clean_text(row[8] if len(row) > 8 else "")
+            if aname:
+                asset_movements.append(
+                    {
+                        "asset_name": aname,
+                        "movement_type": mtype,
+                        "amount": amt,
+                        "previous_value": prev_v,
+                        "new_value": new_v,
+                        "delta_value": delta_v,
+                        "account_name": acc_name,
+                        "movement_date": mv_dt,
+                        "notes": notes,
+                    }
+                )
+        elif section == "goal_contributions":
+            gname = _clean_text(first)
+            amt = max(0, _parse_amount_cell(row[1] if len(row) > 1 else "0", default=0))
+            acc_name = _clean_text(row[2] if len(row) > 2 else "")
+            c_dt = _parse_date_cell(row[3] if len(row) > 3 else "") or get_today_wib()
+            notes = _clean_text(row[4] if len(row) > 4 else "")
+            if gname and amt > 0:
+                goal_contributions.append(
+                    {
+                        "goal_name": gname,
+                        "amount": amt,
+                        "account_name": acc_name,
+                        "contribution_date": c_dt,
+                        "notes": notes,
+                    }
+                )
 
-    return assets, liabilities, snapshots, goals
+    return {
+        "assets": assets,
+        "liabilities": liabilities,
+        "snapshots": snapshots,
+        "goals": goals,
+        "custom_categories": custom_categories,
+        "asset_movements": asset_movements,
+        "goal_contributions": goal_contributions,
+    }
 
+
+def _parse_wealth_sheet(
+    rows: list[list[str]],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    """Mengurai tab Kekayaan_NetWorth menjadi (assets, liabilities, snapshots, goals)."""
+    parsed = _parse_wealth_sheet_full(rows)
+    return (
+        parsed["assets"],
+        parsed["liabilities"],
+        parsed["snapshots"],
+        parsed["goals"],
+    )
 
 
 def _parse_accounts_sheet(rows: list[list[str]]) -> list[dict[str, Any]]:
@@ -1535,6 +1983,7 @@ def _parse_transactions_sheet(rows: list[list[str]]) -> list[dict[str, Any]]:
         target_acc = _clean_text(row[6] if len(row) > 6 else "")
         fee_amount = max(0, _parse_amount_cell(row[7] if len(row) > 7 else "0", default=0))
         is_reward = _parse_bool_cell(row[8] if len(row) > 8 else "Tidak")
+        locked_pocket_name = _clean_text(row[9] if len(row) > 9 else "")
 
         if kind != "reconciliation" and amount <= 0:
             continue
@@ -1550,6 +1999,7 @@ def _parse_transactions_sheet(rows: list[list[str]]) -> list[dict[str, Any]]:
                 "target_account": target_acc,
                 "fee_amount": fee_amount,
                 "is_reward": is_reward,
+                "locked_pocket_name": locked_pocket_name,
             }
         )
 
@@ -1559,8 +2009,8 @@ def _parse_transactions_sheet(rows: list[list[str]]) -> list[dict[str, Any]]:
 
 
 def _is_spreadsheet_uninitialized(spreadsheet: Any) -> bool:
-    """True apabila spreadsheet belum memiliki satu pun dari 3 tab dua arah atau semuanya kosong."""
-    for tab in EDITABLE_TABS:
+    """True apabila spreadsheet belum memiliki satu pun dari tab dua arah atau semuanya kosong."""
+    for tab in tuple(EDITABLE_TABS) + (LEGACY_TAB_REIMBURSEMENTS,):
         rows = _read_worksheet_rows(spreadsheet, tab)
         if any(cell.strip() for row in rows for cell in row):
             return False
@@ -1570,20 +2020,31 @@ def _is_spreadsheet_uninitialized(spreadsheet: Any) -> bool:
 def _clear_sqlite_operational_tables(db_path: Path) -> None:
     cm = SQLiteConnectionManager(db_path)
     with cm.connection() as conn:
+        conn.execute("DELETE FROM financial_goal_contributions;")
+        conn.execute("DELETE FROM wealth_asset_movements;")
+        conn.execute("DELETE FROM wealth_custom_categories;")
         conn.execute("DELETE FROM financial_goals;")
         conn.execute("DELETE FROM net_worth_snapshots;")
         conn.execute("DELETE FROM wealth_liabilities;")
         conn.execute("DELETE FROM wealth_assets;")
+        conn.execute("DELETE FROM reimbursement_payments;")
         conn.execute("DELETE FROM reimbursements;")
+        conn.execute("DELETE FROM split_bill_items;")
+        conn.execute("UPDATE split_bills SET linked_transaction_id = NULL;")
+        conn.execute("UPDATE transactions SET split_bill_id = NULL;")
+        conn.execute("DELETE FROM transactions;")
+        conn.execute("DELETE FROM split_bills;")
         conn.execute("DELETE FROM budget_funding_sources;")
         conn.execute("DELETE FROM budget_allocations;")
         conn.execute("DELETE FROM balance_reconciliations;")
         conn.execute("DELETE FROM account_transfers;")
         conn.execute("DELETE FROM income_entries;")
-        conn.execute("DELETE FROM transactions;")
+        conn.execute("DELETE FROM locked_pockets;")
         conn.execute("DELETE FROM accounts;")
         conn.execute("DELETE FROM budget_periods;")
-        conn.execute("DELETE FROM application_settings WHERE key LIKE 'checkup_%';")
+        conn.execute(
+            "DELETE FROM application_settings WHERE key LIKE 'checkup_%' OR key LIKE 'wealth_%' OR key = 'gemini_model_override';"
+        )
 
 
 
@@ -1688,11 +2149,7 @@ def pull_from_sheets(
     spreadsheet: Any | None = None,
     refresh_derived_tabs: bool = True,
 ) -> dict[str, Any]:
-    """Membaca data terbaru dari tab Pengaturan, Dompet_Akun, dan Transaksi di Google Sheets ke Web.
-
-    Jika Google Sheets masih kosong total (baru pertama kali terhubung), fungsi ini akan
-    membuat 5 tab otomatis dan mengirim data lokal saat ini tanpa menghapus data lokal.
-    """
+    """Membaca data terbaru dari seluruh tab Google Sheets dua arah ke Web."""
     config = get_google_sheets_config()
     if spreadsheet is None and not config.is_configured:
         return {
@@ -1721,20 +2178,20 @@ def pull_from_sheets(
                 else BudgetControlService.from_env()
             )
 
-            # Spreadsheet baru masih kosong total -> buat 8 tab & push data lokal
+            # Spreadsheet baru masih kosong total -> buat 10 tab & push data lokal
             if _is_spreadsheet_uninitialized(wb):
                 _ensure_five_tabs_exist(wb)
                 push_res = push_to_sheets(
                     svc,
                     as_of_date=as_of_date,
                     spreadsheet=wb,
-                    reason="init_8_tabs",
+                    reason="init_10_tabs",
                     tabs=ALL_TABS,
                 )
                 return {
                     **push_res,
                     "initialized_blank_sheet": True,
-                    "message": "Struktur 8 tab Google Sheets berhasil dibuat otomatis dan disinkronkan.",
+                    "message": "Struktur 10 tab Google Sheets berhasil dibuat otomatis dan disinkronkan.",
                 }
 
             _ensure_five_tabs_exist(wb)
@@ -1742,15 +2199,23 @@ def pull_from_sheets(
             raw_accounts = _read_worksheet_rows(wb, TAB_ACCOUNTS)
             raw_txs = _read_worksheet_rows(wb, TAB_TRANSACTIONS)
             raw_allocs = _read_worksheet_rows(wb, TAB_BUDGET_ALLOC)
+            raw_pockets = _read_worksheet_rows(wb, TAB_LOCKED_POCKETS)
             raw_reimbs = _read_worksheet_rows(wb, TAB_REIMBURSEMENTS)
+            if len([r for r in raw_reimbs if any(c.strip() for c in r)]) <= 1:
+                legacy_reimbs = _read_worksheet_rows(wb, LEGACY_TAB_REIMBURSEMENTS)
+                if len([r for r in legacy_reimbs if any(c.strip() for c in r)]) > 1:
+                    raw_reimbs = legacy_reimbs
+            raw_splits = _read_worksheet_rows(wb, TAB_SPLIT_BILLS)
             raw_wealth = _read_worksheet_rows(wb, TAB_WEALTH)
 
             parsed_periods, parsed_categories, meta_map = _parse_settings_sheet(raw_settings)
             parsed_accounts = _parse_accounts_sheet(raw_accounts)
             parsed_txs = _parse_transactions_sheet(raw_txs)
             parsed_allocs, parsed_sources = _parse_budget_alloc_sheet(raw_allocs)
+            parsed_pockets = _parse_locked_pockets_sheet(raw_pockets)
             parsed_reimbs = _parse_reimbursements_sheet(raw_reimbs)
-            parsed_assets, parsed_liabilities, parsed_snapshots, parsed_goals = _parse_wealth_sheet(raw_wealth)
+            parsed_splits = _parse_split_bills_sheet(raw_splits)
+            parsed_wealth = _parse_wealth_sheet_full(raw_wealth)
 
             # Bersihkan tabel operasional SQLite sebelum menerapkan snapshot dari Sheets
             if resolved_db is not None:
@@ -1791,6 +2256,7 @@ def pull_from_sheets(
                     max_daily_rollover_cap=p_info["max_daily_rollover_cap"],
                     protected_savings_buffer=p_info["protected_savings_buffer"],
                     funding_mode=p_info.get("funding_mode", "manual"),
+                    effective_start_date=p_info.get("effective_start_date"),
                 )
                 if p_info["period_closed"]:
                     closed_periods.append((p_info["year"], p_info["month"]))
@@ -1850,9 +2316,50 @@ def pull_from_sheets(
                 account_map[key] = int(created_a.id)
                 return account_map[key]
 
+            # 3b. Sinkronisasi Pos Terkunci (sebelum Transaksi agar pengeluaran Pos Terkunci bisa ditautkan)
+            skipped_rows: list[str] = []
+            pockets_imported = 0
+            pocket_map: dict[str, int] = {}
+            inactive_pocket_payloads: list[tuple[int, dict[str, Any], int | None]] = []
+            if svc.locked_pocket_repo is not None:
+                for p_info in parsed_pockets:
+                    try:
+                        ref_acc_id = _ensure_account_id(p_info["account_name"], required=False)
+                        created_p = svc.create_locked_pocket(
+                            name=p_info["name"],
+                            pocket_type=p_info["pocket_type"],
+                            allocated_amount=p_info["allocated_amount"],
+                            account_id=ref_acc_id,
+                            notes=p_info["notes"],
+                            is_active=True,
+                        )
+                        assert created_p.id is not None
+                        pocket_map[created_p.name.lower()] = int(created_p.id)
+                        pockets_imported += 1
+                        if not p_info["is_active"]:
+                            inactive_pocket_payloads.append((int(created_p.id), p_info, ref_acc_id))
+                    except Exception as row_exc:
+                        skipped_rows.append(f"Pos {p_info['name']}: {row_exc}")
+
+            def _ensure_pocket_id(name: str) -> int | None:
+                clean = _clean_text(name)
+                if not clean or svc.locked_pocket_repo is None:
+                    return None
+                key = clean.lower()
+                if key in pocket_map:
+                    return pocket_map[key]
+                created_p = svc.create_locked_pocket(
+                    name=clean,
+                    pocket_type="savings_buffer",
+                    allocated_amount=0,
+                    is_active=True,
+                )
+                assert created_p.id is not None
+                pocket_map[key] = int(created_p.id)
+                return pocket_map[key]
+
             # 4. Sinkronisasi Transaksi (Pengeluaran, Pemasukan, Transfer, Penyesuaian Saldo)
             tx_imported = 0
-            skipped_rows: list[str] = []
             for entry in parsed_txs:
                 try:
                     kind = entry["kind"]
@@ -1898,6 +2405,7 @@ def pull_from_sheets(
                     else:
                         cat_id = _ensure_category_id(entry["category"])
                         acc_id = _ensure_account_id(entry["primary_account"], required=False)
+                        pocket_id = _ensure_pocket_id(entry.get("locked_pocket_name", ""))
                         svc.record_expense(
                             transaction_date=entry["date"],
                             amount=entry["amount"],
@@ -1906,10 +2414,22 @@ def pull_from_sheets(
                             is_reward=bool(entry["is_reward"]),
                             is_complete=True,
                             account_id=acc_id,
+                            locked_pocket_id=pocket_id,
                         )
                         tx_imported += 1
                 except Exception as row_exc:
                     skipped_rows.append(f"{entry['date'].isoformat()}: {row_exc}")
+
+            for pid, p_info, ref_acc_id in inactive_pocket_payloads:
+                svc.update_locked_pocket(
+                    pid,
+                    name=p_info["name"],
+                    pocket_type=p_info["pocket_type"],
+                    allocated_amount=p_info["allocated_amount"],
+                    account_id=ref_acc_id,
+                    notes=p_info["notes"],
+                    is_active=False,
+                )
 
             # 4b. Sinkronisasi Alokasi Kategori & Sumber Dana Budget Planner
             if svc.planner_repo is not None:
@@ -1947,73 +2467,270 @@ def pull_from_sheets(
                 for (sy, sm), items in sources_by_ym.items():
                     svc.planner_repo.replace_funding_sources(sy, sm, items)
 
-            # 4c. Sinkronisasi Talangan, Reimburse & Split Bill (sebelum periode ditutup)
+            # 4c1. Sinkronisasi Split Bill Ala GoPay (sebelum Utang/Piutang agar ID tertaut)
+            splits_imported = 0
+            split_bill_debts_by_old_id: dict[int, list[Any]] = {}
+            if svc.split_bill_repo is not None:
+                for sb_entry in parsed_splits:
+                    try:
+                        cat_id = _ensure_category_id(sb_entry["category"]) if sb_entry["category"] else None
+                        acc_id = (
+                            _ensure_account_id(sb_entry["account_name"], required=True)
+                            if sb_entry["payer_type"] == "self"
+                            else _ensure_account_id(sb_entry["account_name"], required=False)
+                        )
+                        sb_res = svc.create_split_bill(
+                            transaction_date=sb_entry["transaction_date"],
+                            merchant=sb_entry["merchant"],
+                            items=sb_entry["items"],
+                            participants=sb_entry["participants"],
+                            category_id=cat_id,
+                            payer_type=sb_entry["payer_type"],
+                            payer_name=sb_entry["payer_name"],
+                            account_id=acc_id,
+                            tax_amount=sb_entry["tax_amount"],
+                            service_amount=sb_entry["service_amount"],
+                            fee_amount=sb_entry["fee_amount"],
+                            discount_amount=sb_entry["discount_amount"],
+                            distribution_mode=sb_entry["distribution_mode"],
+                            destination_account_info=sb_entry["destination_account_info"],
+                            notes=sb_entry["notes"],
+                        )
+                        splits_imported += 1
+                        if sb_entry.get("old_id") is not None:
+                            split_bill_debts_by_old_id[int(sb_entry["old_id"])] = list(
+                                sb_res["reimbursements"]
+                            )
+                    except Exception as row_exc:
+                        skipped_rows.append(
+                            f"Split Bill {sb_entry['transaction_date'].isoformat()}: {row_exc}"
+                        )
+
+            # 4c2. Sinkronisasi Buku Utang & Piutang termasuk cicilan
             reimb_imported = 0
             if svc.reimbursement_repo is not None:
                 for r_entry in parsed_reimbs:
                     try:
-                        cat_id = _ensure_category_id(r_entry["category"]) if r_entry["category"] else None
-                        acc_id = (
-                            _ensure_account_id(r_entry["account_name"], required=True)
-                            if r_entry["direction"] == "receivable"
-                            else _ensure_account_id(r_entry["account_name"], required=False)
-                        )
-                        settle_acc_id = (
-                            _ensure_account_id(r_entry["settlement_account_name"], required=True)
-                            if r_entry["status"] == "settled"
-                            else None
-                        )
-                        svc.create_reimbursement(
-                            direction=r_entry["direction"],
-                            transaction_date=r_entry["date"],
-                            counterparty=r_entry["counterparty"],
-                            description=r_entry["description"],
-                            category_id=cat_id,
-                            total_amount=r_entry["total_amount"],
-                            personal_share=r_entry["personal_share"],
-                            reimbursable_amount=r_entry["reimbursable_amount"],
-                            split_count=r_entry["split_count"],
-                            account_id=acc_id,
-                            status=r_entry["status"],
-                            settlement_account_id=settle_acc_id,
-                            settlement_date=r_entry["settlement_date"],
-                        )
-                        reimb_imported += 1
-                    except Exception as row_exc:
-                        skipped_rows.append(f"Talangan {r_entry['date'].isoformat()}: {row_exc}")
+                        old_sb_id = r_entry.get("split_bill_id")
+                        matched_entry = None
+                        if old_sb_id is not None and old_sb_id in split_bill_debts_by_old_id:
+                            candidates = split_bill_debts_by_old_id[old_sb_id]
+                            for idx_c, cand in enumerate(candidates):
+                                if (
+                                    cand.direction == r_entry["direction"]
+                                    and cand.counterparty.strip().lower()
+                                    == r_entry["counterparty"].strip().lower()
+                                ):
+                                    matched_entry = candidates.pop(idx_c)
+                                    break
 
-            # 4d. Sinkronisasi Aset, Utang, Snapshot Net Worth, dan Target Finansial
+                        if matched_entry is None:
+                            cat_id = _ensure_category_id(r_entry["category"]) if r_entry["category"] else None
+                            acc_id = (
+                                _ensure_account_id(r_entry["account_name"], required=True)
+                                if r_entry["direction"] == "receivable"
+                                else _ensure_account_id(r_entry["account_name"], required=False)
+                            )
+                            has_payments = bool(r_entry.get("payments"))
+                            if has_payments:
+                                matched_entry = svc.create_reimbursement(
+                                    direction=r_entry["direction"],
+                                    transaction_date=r_entry["date"],
+                                    counterparty=r_entry["counterparty"],
+                                    description=r_entry["description"],
+                                    category_id=cat_id,
+                                    total_amount=r_entry["total_amount"],
+                                    personal_share=r_entry["personal_share"],
+                                    reimbursable_amount=r_entry["reimbursable_amount"],
+                                    split_count=r_entry["split_count"],
+                                    account_id=acc_id,
+                                    status="open",
+                                    due_date=r_entry.get("due_date"),
+                                    debt_category=r_entry.get("debt_category", ""),
+                                )
+                            else:
+                                settle_acc_id = (
+                                    _ensure_account_id(r_entry["settlement_account_name"], required=True)
+                                    if r_entry["status"] == "settled"
+                                    else None
+                                )
+                                matched_entry = svc.create_reimbursement(
+                                    direction=r_entry["direction"],
+                                    transaction_date=r_entry["date"],
+                                    counterparty=r_entry["counterparty"],
+                                    description=r_entry["description"],
+                                    category_id=cat_id,
+                                    total_amount=r_entry["total_amount"],
+                                    personal_share=r_entry["personal_share"],
+                                    reimbursable_amount=r_entry["reimbursable_amount"],
+                                    split_count=r_entry["split_count"],
+                                    account_id=acc_id,
+                                    status=r_entry["status"],
+                                    settlement_account_id=settle_acc_id,
+                                    settlement_date=r_entry["settlement_date"],
+                                    due_date=r_entry.get("due_date"),
+                                    debt_category=r_entry.get("debt_category", ""),
+                                )
+                            reimb_imported += 1
+
+                        # Terapkan riwayat cicilan / pelunasan yang tersimpan di JSON
+                        if matched_entry is not None and matched_entry.id is not None:
+                            payments_list = r_entry.get("payments") or []
+                            if payments_list:
+                                for pay in payments_list:
+                                    pay_amt = max(0, _parse_amount_cell(pay.get("amount"), default=0))
+                                    if pay_amt <= 0:
+                                        continue
+                                    pay_acc_id = _ensure_account_id(
+                                        str(pay.get("account") or r_entry.get("settlement_account_name") or ""),
+                                        required=True,
+                                    )
+                                    assert pay_acc_id is not None
+                                    pay_dt = _parse_date_cell(pay.get("date")) or r_entry["date"]
+                                    svc.add_reimbursement_payment(
+                                        int(matched_entry.id),
+                                        account_id=pay_acc_id,
+                                        amount=pay_amt,
+                                        payment_date=pay_dt,
+                                        notes=str(pay.get("notes") or ""),
+                                    )
+                            elif r_entry["status"] == "settled" and matched_entry.status != "settled":
+                                settle_acc_id = _ensure_account_id(
+                                    r_entry["settlement_account_name"], required=True
+                                )
+                                assert settle_acc_id is not None
+                                svc.settle_reimbursement(
+                                    int(matched_entry.id),
+                                    settlement_account_id=settle_acc_id,
+                                    settlement_date=r_entry["settlement_date"] or r_entry["date"],
+                                )
+                    except Exception as row_exc:
+                        skipped_rows.append(f"Utang/Piutang {r_entry['date'].isoformat()}: {row_exc}")
+
+            # 4d. Sinkronisasi Kategori Custom, Aset, Riwayat Aset, Utang, Snapshot, dan Target Finansial
             assets_imported = 0
             liabilities_imported = 0
             snapshots_imported = 0
             goals_imported = 0
             if svc.wealth_repo is not None:
-                for a_entry in parsed_assets:
+                for cc_entry in parsed_wealth["custom_categories"]:
                     try:
-                        svc.create_wealth_asset(**a_entry)
+                        svc.create_wealth_custom_category(**cc_entry)
+                    except Exception:
+                        pass
+
+                asset_map: dict[str, int] = {}
+                for a_entry in parsed_wealth["assets"]:
+                    try:
+                        created_a = svc.create_wealth_asset(**a_entry)
+                        if created_a.id is not None:
+                            asset_map[created_a.name.lower()] = int(created_a.id)
                         assets_imported += 1
                     except Exception as row_exc:
                         skipped_rows.append(f"Aset {a_entry['name']}: {row_exc}")
-                for l_entry in parsed_liabilities:
+
+                moved_acc_ids: list[int | None] = []
+                for mv_entry in parsed_wealth["asset_movements"]:
+                    aid = asset_map.get(mv_entry["asset_name"].lower())
+                    if aid is None:
+                        continue
+                    try:
+                        acc_id = _ensure_account_id(mv_entry.get("account_name", ""), required=False)
+                        svc.wealth_repo.record_asset_movement(
+                            WealthAssetMovement(
+                                id=None,
+                                asset_id=aid,
+                                movement_type=mv_entry["movement_type"],
+                                amount=mv_entry["amount"],
+                                previous_value=mv_entry["previous_value"],
+                                new_value=mv_entry["new_value"],
+                                delta_value=mv_entry["delta_value"],
+                                account_id=acc_id,
+                                movement_date=mv_entry["movement_date"],
+                                notes=mv_entry["notes"],
+                            )
+                        )
+                        if acc_id is not None:
+                            moved_acc_ids.append(acc_id)
+                    except Exception:
+                        pass
+                if moved_acc_ids:
+                    svc._recalculate_accounts(*moved_acc_ids)
+
+                for l_entry in parsed_wealth["liabilities"]:
                     try:
                         svc.create_wealth_liability(**l_entry)
                         liabilities_imported += 1
                     except Exception as row_exc:
                         skipped_rows.append(f"Utang {l_entry['name']}: {row_exc}")
-                for s_entry in parsed_snapshots:
+                for s_entry in parsed_wealth["snapshots"]:
                     try:
                         svc.save_net_worth_snapshot(**s_entry)
                         snapshots_imported += 1
                     except Exception as row_exc:
                         skipped_rows.append(f"Snapshot {s_entry['year']}-{s_entry['month']:02d}: {row_exc}")
-                for g_entry in parsed_goals:
+
+                contribs_by_goal: dict[str, list[dict[str, Any]]] = {}
+                for gc in parsed_wealth["goal_contributions"]:
+                    contribs_by_goal.setdefault(gc["goal_name"].lower(), []).append(gc)
+
+                for g_entry in parsed_wealth["goals"]:
                     try:
-                        svc.create_financial_goal(**g_entry)
+                        g_key = g_entry["name"].lower()
+                        g_contribs = contribs_by_goal.get(g_key, [])
+                        contrib_sum_d = sum(
+                            (parse_nominal_decimal(gc["amount"], allow_zero=True) for gc in g_contribs),
+                            Decimal("0.00"),
+                        )
+                        target_curr_d = parse_nominal_decimal(g_entry["current_amount"], allow_zero=True)
+                        base_curr = to_money_number(max(Decimal("0.00"), target_curr_d - contrib_sum_d))
+                        linked_acc_id = _ensure_account_id(g_entry.get("linked_account_name", ""), required=False)
+                        linked_pocket_id = _ensure_pocket_id(g_entry.get("linked_pocket_name", ""))
+                        linked_asset_name = g_entry.get("linked_asset_name", "").lower()
+                        linked_asset_id = asset_map.get(linked_asset_name) if linked_asset_name else None
+
+                        created_g = svc.create_financial_goal(
+                            name=g_entry["name"],
+                            category=g_entry["category"],
+                            target_amount=g_entry["target_amount"],
+                            current_amount=base_curr,
+                            monthly_contribution=g_entry["monthly_contribution"],
+                            target_date=g_entry["target_date"],
+                            notes=g_entry["notes"],
+                            linked_account_id=linked_acc_id,
+                            linked_pocket_id=linked_pocket_id,
+                            linked_asset_id=linked_asset_id,
+                        )
+                        if created_g.id is not None and g_contribs:
+                            for gc in g_contribs:
+                                gc_acc_id = _ensure_account_id(gc.get("account_name", ""), required=False)
+                                svc.contribute_financial_goal(
+                                    int(created_g.id),
+                                    amount=gc["amount"],
+                                    contribution_date=gc["contribution_date"],
+                                    account_id=gc_acc_id,
+                                    notes=gc["notes"],
+                                )
+                            refreshed_g = svc.get_financial_goal(int(created_g.id))
+                            if refreshed_g is not None and to_money_number(refreshed_g.current_amount) != to_money_number(target_curr_d):
+                                svc.update_financial_goal(
+                                    int(created_g.id),
+                                    name=g_entry["name"],
+                                    category=g_entry["category"],
+                                    target_amount=g_entry["target_amount"],
+                                    current_amount=g_entry["current_amount"],
+                                    monthly_contribution=g_entry["monthly_contribution"],
+                                    target_date=g_entry["target_date"],
+                                    notes=g_entry["notes"],
+                                    linked_account_id=linked_acc_id,
+                                    linked_pocket_id=linked_pocket_id,
+                                    linked_asset_id=linked_asset_id,
+                                )
                         goals_imported += 1
                     except Exception as row_exc:
                         skipped_rows.append(f"Target {g_entry['name']}: {row_exc}")
 
-            # 4e. Sinkronisasi Override Asumsi Financial Checkup dari Meta Pengaturan
+            # 4e. Sinkronisasi Meta Pengaturan (Checkup Override, Model AI, & Integrasi Kekayaan)
             def _opt_meta_amount(key: str) -> int | float | None:
                 raw = meta_map.get(key, "").strip()
                 if not raw:
@@ -2027,6 +2744,19 @@ def pull_from_sheets(
                     monthly_income_override=_opt_meta_amount("checkup_monthly_income_override"),
                     monthly_saving_override=_opt_meta_amount("checkup_monthly_saving_override"),
                     monthly_expense_override=_opt_meta_amount("checkup_monthly_expense_override"),
+                )
+
+            if meta_map.get("gemini_model_override", "").strip():
+                svc.set_ai_model_override(meta_map["gemini_model_override"].strip())
+
+            if "wealth_include_receivables" in meta_map or "wealth_include_payables" in meta_map:
+                svc.save_wealth_integration_settings(
+                    include_receivables=_parse_bool_cell(
+                        meta_map.get("wealth_include_receivables", "true")
+                    ),
+                    include_payables=_parse_bool_cell(
+                        meta_map.get("wealth_include_payables", "true")
+                    ),
                 )
 
             # 5. Kembalikan status nonaktif akun & status periode tertutup
@@ -2049,7 +2779,9 @@ def pull_from_sheets(
                     if (
                         not parsed_periods
                         and not parsed_accounts
+                        and pockets_imported == 0
                         and tx_imported == 0
+                        and splits_imported == 0
                         and reimb_imported == 0
                         and assets_imported == 0
                         and liabilities_imported == 0
@@ -2071,7 +2803,9 @@ def pull_from_sheets(
             counts = {
                 "periods": len(parsed_periods),
                 "accounts": len(account_map),
+                "locked_pockets": pockets_imported,
                 "transactions": tx_imported,
+                "split_bills": splits_imported,
                 "reimbursements": reimb_imported,
                 "wealth_assets": assets_imported,
                 "wealth_liabilities": liabilities_imported,
@@ -2306,7 +3040,7 @@ def generate_apps_script_snippet(webhook_url: str = "https://<NAMA-APP-KAMU>.onr
         "// Lalu pasang Trigger (ikon jam): Fungsi 'onEditSync', Sumber 'Dari spreadsheet', Jenis 'Saat mengedit'\n"
         f'const WEBHOOK_URL = "{clean_url}";\n'
         'const SYNC_SECRET = "GANTI_DENGAN_SYNC_SECRET_KAMU";\n'
-        'const WATCHED_TABS = ["Transaksi", "Dompet_Akun", "Pengaturan", "Alokasi_Budget", "Talangan_Split", "Kekayaan_NetWorth"];\n\n'
+        'const WATCHED_TABS = ["Transaksi", "Dompet_Akun", "Pengaturan", "Alokasi_Budget", "Pos_Terkunci", "Utang_Piutang", "Split_Bill", "Kekayaan_NetWorth"];\n\n'
         "function onEditSync(e) {\n"
         "  try {\n"
         "    if (!e || !e.range) return;\n"
@@ -2365,7 +3099,7 @@ def get_sync_status_payload(base_url: str | None = None) -> dict[str, Any]:
             status_label = "Google Sheets Terhubung"
             badge_label = "Google Sheets Terhubung"
         description = (
-            "Penyimpanan utama tersinkron dua arah dengan Google Sheets (8 tab otomatis). "
+            "Penyimpanan utama tersinkron dua arah dengan Google Sheets (10 tab otomatis). "
             "Perubahan dikirim di latar belakang secara batch agar aplikasi selalu responsif."
         )
     elif config.config_error:

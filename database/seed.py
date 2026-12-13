@@ -20,7 +20,7 @@ from repositories.sqlite_repositories import (
     SQLiteCategoryRepository,
     SQLiteTransactionRepository,
 )
-from utils.date_utils import get_days_in_month, shift_year_month
+from utils.date_utils import get_days_in_month, get_today_wib, shift_year_month
 
 
 def _build_healthy_completed_month_txs(
@@ -473,7 +473,7 @@ def load_dummy_data(
     )
 
     resolved_path = initialize_database(db_path, seed_defaults=True)
-    ref = reference_date or date.today()
+    ref = reference_date or get_today_wib()
 
     cm = SQLiteConnectionManager(resolved_path)
     period_repo = SQLiteBudgetPeriodRepository(cm)

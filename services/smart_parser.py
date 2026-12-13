@@ -19,6 +19,7 @@ from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 
 from models.domain import Account, Category, MoneyAmount
+from utils.date_utils import get_today_wib
 from utils.formatting import parse_nominal_decimal, to_money_number
 
 # Urutan evaluasi kategori: keyword spesifik dulu agar tidak salah klasifikasi.
@@ -542,7 +543,7 @@ def parse_quick_input(
     - `"gaji bulanan 8.5jt mandiri"` -> Income Rp8.500.000, Gaji Bulanan, Bank Mandiri
     - `"tf bca ke gopay 200rb admin 2500"` -> Transfer Bank BCA -> GoPay Rp200.000 + fee Rp2.500
     """
-    ref_date = reference_date or date.today()
+    ref_date = reference_date or get_today_wib()
     raw = (text or "").strip()
     if not raw:
         return ParsedQuickInput(

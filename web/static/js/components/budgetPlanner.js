@@ -1,451 +1,558 @@
-/* Komponen Visual Budget Planner (Sumber Saldo Akun + Slider Kategori Live + Preset + Donut SVG) */
+/* Visual Budget Planner (Cutoff Tanggal Mulai + Sumber Akun + Pos Terkunci + Tambah Kategori + Slider Alokasi) */
 
 import { api } from "../api.js";
-import { CAT_COLORS, renderAllocationDonutChart } from "../charts.js";
-import { escapeHtml, formatNominalInputValue, formatRupiah, parseNominal, showToast } from "../utils.js";
-
-function round2(n) {
-  return Math.round((Number(n) || 0) * 100) / 100;
-}
+import {
+  closeDrawer,
+  confirmDialog,
+  escapeHtml,
+  formatNominalInputValue,
+  formatRupiah,
+  openDrawer,
+  parseNominal,
+  showToast,
+} from "../utils.js";
 
 export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = {}) {
   if (!container) return;
   const { state } = app;
-
-  container.innerHTML = `<div class="card"><p class="text-muted">Memuat Visual Budget Planner...</p></div>`;
-
   const data = await api.getBudgetPlanner({
     year: state.year,
     month: state.month,
     as_of_date: state.asOfDate,
   });
 
-  const period = data.period;
-  const hasSavedPeriod = Boolean(data.period_exists);
-  const daysInMonth = Math.max(1, Number(data.days_in_month || 30));
+  const period = data.period || {};
   const isClosed = Boolean(period.period_closed);
+  const mm = String(data.month).padStart(2, "0");
+  const minDate = `${data.year}-${mm}-01`;
+  const maxDate = `${data.year}-${mm}-${String(data.days_in_month).padStart(2, "0")}`;
 
-  // Jangan pre-fill angka dummy 3000000 bila periode belum diatur
-  let fundingMode = data.funding_mode === "accounts" ? "accounts" : "manual";
-  let manualMonthly = hasSavedPeriod ? Number(period.monthly_budget || 0) : 0;
-  let dailyOverride = hasSavedPeriod ? Number(period.default_daily_budget || 0) : 0;
-  let dailyEditedManually = hasSavedPeriod && dailyOverride > 0;
+  let fundingMode = data.funding_mode === "auto_accounts" ? "auto_accounts" : "manual";
+  let manualMonthly = Number(period.monthly_budget || 0);
+  let manualDaily = Number(period.default_daily_budget || 0);
+  let effStartDate = data.effective_start_date || period.effective_start_date || "";
 
-  const sources = (data.funding_sources || []).map((s) => ({
-    ...s,
-    percentage: Number(s.percentage || 0),
-    current_balance: Number(s.current_balance || 0),
-  }));
+  const srcList = (data.funding_sources || []).map((s) => ({ ...s }));
+  const catList = (data.category_allocations || []).map((c) => ({ ...c }));
+  const lockedPockets = data.locked_pockets || [];
+  const totalLockedNominal = Number(data.locked_pocket_total || 0);
+  const rawPresets = data.presets;
+  const presets = Array.isArray(rawPresets)
+    ? rawPresets
+    : Object.entries(rawPresets || {}).map(([key, val]) => ({ key, ...(val || {}) }));
+  const accounts = state.meta?.accounts || [];
+  const pocketTypes = state.meta?.locked_pocket_types || [
+    { value: "savings_buffer", label: "Tabungan / Buffer" },
+    { value: "routine_obligation", label: "Kewajiban Rutin" },
+    { value: "other", label: "Lainnya" },
+  ];
 
-  const categories = (data.category_allocations || []).map((c, idx) => ({
-    ...c,
-    percentage: Number(c.percentage || 0),
-    color: CAT_COLORS[idx % CAT_COLORS.length],
-  }));
-
-  const presets = data.presets || {};
-
-  function getActiveMonthlyBudget() {
-    if (fundingMode === "accounts") {
-      return round2(sources.reduce((sum, s) => sum + round2((Math.max(0, s.current_balance) * s.percentage) / 100), 0));
-    }
-    return round2(Math.max(0, manualMonthly));
+  function calcActiveDays() {
+    if (!effStartDate) return Number(data.days_in_month || 30);
+    const parts = effStartDate.split("-");
+    const dayNum = Number(parts[2] || 1);
+    return Math.max(1, Number(data.days_in_month || 30) - dayNum + 1);
   }
 
-  function getActiveDailyBudget() {
-    const monthly = getActiveMonthlyBudget();
-    if (dailyEditedManually && dailyOverride > 0) {
-      return round2(Math.min(monthly, dailyOverride));
+  function currentMonthlyTotal() {
+    if (fundingMode === "auto_accounts") {
+      return srcList.reduce(
+        (acc, s) => acc + Math.max(0, Number(s.current_balance || 0)) * (Number(s.percentage || 0) / 100),
+        0
+      );
     }
-    return monthly > 0 ? round2(Math.max(1, Math.floor((monthly / daysInMonth) * 100) / 100)) : 0;
+    return manualMonthly;
   }
 
-  function buildHtml() {
-    const totalMonthly = getActiveMonthlyBudget();
-    const activeDaily = getActiveDailyBudget();
-    const totalPct = categories.reduce((sum, c) => sum + c.percentage, 0);
+  function currentDailyBase(monthlyTot, activeDays) {
+    if (fundingMode === "auto_accounts") {
+      return Math.round((monthlyTot / Math.max(1, activeDays)) * 100) / 100;
+    }
+    return manualDaily > 0 ? manualDaily : Math.round((monthlyTot / Math.max(1, activeDays)) * 100) / 100;
+  }
 
-    const accountsSlidersHtml = sources.length
-      ? sources
-          .map((s) => {
-            const drawn = round2((Math.max(0, s.current_balance) * s.percentage) / 100);
-            const safeRem = round2(s.current_balance - drawn);
-            return `
-              <div class="slider-item" data-acc-slider-box="${s.account_id}">
-                <div class="slider-item-head">
-                  <span class="slider-item-title">
-                    <span>${escapeHtml(s.account_name)}</span>
-                    <span class="badge badge-neutral" style="font-size:0.68rem;">${escapeHtml(s.account_type_label)}</span>
-                  </span>
-                  <span class="num" style="font-weight:800;color:var(--brand-accent);" data-acc-pct-label="${s.account_id}">${s.percentage}%</span>
-                </div>
-                <input
-                  type="range"
-                  class="range-slider"
-                  min="0"
-                  max="100"
-                  step="5"
-                  value="${s.percentage}"
-                  data-acc-slider="${s.account_id}"
-                  aria-label="Persentase dari ${escapeHtml(s.account_name)}"
-                  ${isClosed || s.current_balance <= 0 ? "disabled" : ""}
-                />
-                <div class="slider-item-meta">
-                  <span>Tarik ke budget: <strong class="num" data-acc-drawn="${s.account_id}">${formatRupiah(drawn)}</strong></span>
-                  <span>Sisa saldo aman: <strong class="num text-pos" data-acc-safe="${s.account_id}">${formatRupiah(safeRem)}</strong></span>
-                </div>
-              </div>
-            `;
-          })
-          .join("")
-      : `<div class="callout">Belum ada akun dompet aktif dengan saldo. Tambahkan rekening dulu di menu <b>Dompet</b> atau pakai mode <b>Target Manual</b>.</div>`;
-
-    const catSlidersHtml = categories
-      .map((c) => {
-        const allocAmt = round2((totalMonthly * c.percentage) / 100);
-        const dailyAmt = round2(allocAmt / daysInMonth);
-        return `
-          <div class="slider-item" data-cat-slider-box="${c.category_id}">
-            <div class="slider-item-head">
-              <span class="slider-item-title">
-                <span class="slider-swatch" style="background:${c.color}"></span>
-                <span>${escapeHtml(c.category_name)}</span>
-              </span>
-              <span class="num" style="font-weight:800;" data-cat-pct-label="${c.category_id}">${c.percentage}%</span>
-            </div>
-            <input
-              type="range"
-              class="range-slider"
-              min="0"
-              max="100"
-              step="1"
-              value="${c.percentage}"
-              data-cat-slider="${c.category_id}"
-              aria-label="Persentase alokasi ${escapeHtml(c.category_name)}"
-              ${isClosed ? "disabled" : ""}
-            />
-            <div class="slider-item-meta">
-              <span>Bulanan: <strong class="num" data-cat-monthly="${c.category_id}">${formatRupiah(allocAmt)}</strong></span>
-              <span>Harian: <strong class="num" data-cat-daily="${c.category_id}">${formatRupiah(dailyAmt)}/hari</strong></span>
-              ${c.spent_amount > 0 ? `<span class="text-muted">Terpakai: <strong class="num">${formatRupiah(c.spent_amount)}</strong></span>` : ""}
-            </div>
-          </div>
-        `;
-      })
-      .join("");
-
-    return `
-      <div class="planner-grid" id="${idPrefix}-root">
-        <div style="display:flex;flex-direction:column;gap:16px;min-width:0;">
-          <!-- 1. Sumber Budget -->
-          <section class="card">
-            <div class="card-title-row">
-              <div>
-                <h2>1. Sumber Budget ${escapeHtml(data.month_label)}</h2>
-                <p class="text-muted" style="font-size:0.8rem;margin-top:2px;">
-                  Tentukan nominal manual atau tarik persentase dari saldo akun yang ada.
-                </p>
-              </div>
-              <span class="badge ${isClosed ? "badge-neutral" : "badge-teal"}">${daysInMonth} hari</span>
-            </div>
-
-            ${isClosed ? '<div class="callout callout-warn" style="margin-bottom:12px;">Periode ini sudah ditutup. Buka periode di Dashboard (Analitik & Reward) bila ingin mengubah rencana budget.</div>' : ""}
-
-            <div class="source-mode-tabs" role="tablist">
-              <button type="button" class="source-mode-btn ${fundingMode === "manual" ? "is-active" : ""}" data-src-mode="manual" id="${idPrefix}-mode-manual">
-                Target Manual
-              </button>
-              <button type="button" class="source-mode-btn ${fundingMode === "accounts" ? "is-active" : ""}" data-src-mode="accounts" id="${idPrefix}-mode-accounts">
-                Tarik dari Saldo Akun
-              </button>
-            </div>
-
-            <div id="${idPrefix}-manual-panel" ${fundingMode === "manual" ? "" : "hidden"}>
-              <div class="form-grid">
-                <div class="field">
-                  <label for="${idPrefix}-monthly-input">Target Budget Bulanan (Rp)</label>
-                  <input id="${idPrefix}-monthly-input" type="text" class="input num" inputmode="decimal" data-nominal value="${manualMonthly > 0 ? formatNominalInputValue(manualMonthly) : ""}" placeholder="Contoh: 3.000.000" ${isClosed ? "disabled" : ""} />
-                </div>
-                <div class="field">
-                  <label for="${idPrefix}-daily-input">Budget Dasar Harian (Rp)</label>
-                  <input id="${idPrefix}-daily-input" type="text" class="input num" inputmode="decimal" data-nominal value="${activeDaily > 0 ? formatNominalInputValue(activeDaily) : ""}" placeholder="Contoh: 100.000" ${isClosed ? "disabled" : ""} />
-                </div>
-              </div>
-            </div>
-
-            <div id="${idPrefix}-accounts-panel" ${fundingMode === "accounts" ? "" : "hidden"}>
-              <div class="list-stack">${accountsSlidersHtml}</div>
-            </div>
-
-            <div class="callout callout-ok" style="margin-top:12px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
-              <div>
-                <div style="font-size:0.75rem;font-weight:700;opacity:0.85;">Total Budget Terbentuk</div>
-                <div class="num" style="font-size:1.2rem;font-weight:800;" id="${idPrefix}-total-formed">${formatRupiah(totalMonthly)}</div>
-              </div>
-              <div style="text-align:right;">
-                <div style="font-size:0.75rem;font-weight:700;opacity:0.85;">Jatah Harian Otomatis</div>
-                <div class="num" style="font-size:1.05rem;font-weight:800;" id="${idPrefix}-daily-formed">${formatRupiah(activeDaily)}/hari</div>
-              </div>
-            </div>
-          </section>
-
-          <!-- 2. Alokasi Kategori dengan Slider Live -->
-          <section class="card">
-            <div class="card-title-row">
-              <div>
-                <h2>2. Bagi Porsi Kategori (Live Slider)</h2>
-                <p class="text-muted" style="font-size:0.8rem;margin-top:2px;">
-                  Geser persentase atau klik preset cepat untuk langsung membagi jatah bulanan & harian.
-                </p>
-              </div>
-              <span class="badge ${totalPct > 100 ? "badge-red" : totalPct === 100 ? "badge-green" : "badge-teal"}" id="${idPrefix}-alloc-total-badge">
-                Total ${totalPct}%
-              </span>
-            </div>
-
-            <div class="preset-row">
-              <span class="text-muted" style="font-size:0.74rem;font-weight:700;">Preset cepat:</span>
-              <button type="button" class="chip" data-preset="balanced_50_30_20" ${isClosed ? "disabled" : ""}>50/30/20 Seimbang</button>
-              <button type="button" class="chip" data-preset="frugal" ${isClosed ? "disabled" : ""}>Mode Hemat</button>
-              <button type="button" class="chip" data-preset="history" ${isClosed ? "disabled" : ""}>Rekomendasi Riwayat</button>
-              <button type="button" class="chip" data-preset="equal" ${isClosed ? "disabled" : ""}>Bagi Rata</button>
-            </div>
-
-            <div class="list-stack">${catSlidersHtml}</div>
-
-            <!-- Aturan Lanjutan Rollover & Reward -->
-            <details style="margin-top:14px;">
-              <summary style="cursor:pointer;font-weight:700;font-size:0.84rem;color:var(--text-secondary);">
-                Aturan Lanjutan Rollover & Reward (Opsional)
-              </summary>
-              <div class="form-grid-3" style="margin-top:12px;">
-                <div class="field">
-                  <label for="${idPrefix}-sav-pct">Tabungan Sisa (%)</label>
-                  <input id="${idPrefix}-sav-pct" type="number" class="input num" min="0" max="100" value="${period.savings_percentage}" ${isClosed ? "disabled" : ""} />
-                </div>
-                <div class="field">
-                  <label for="${idPrefix}-rew-pct">Porsi Reward (%)</label>
-                  <input id="${idPrefix}-rew-pct" type="number" class="input num" min="0" max="100" value="${period.reward_percentage}" ${isClosed ? "disabled" : ""} />
-                </div>
-                <div class="field">
-                  <label for="${idPrefix}-buf-pct">Cadangan (%)</label>
-                  <input id="${idPrefix}-buf-pct" type="number" class="input num" min="0" max="100" value="${period.next_month_buffer_percentage}" ${isClosed ? "disabled" : ""} />
-                </div>
-                <div class="field">
-                  <label for="${idPrefix}-max-rew">Maks Reward (Rp)</label>
-                  <input id="${idPrefix}-max-rew" type="text" class="input num" inputmode="decimal" data-nominal value="${hasSavedPeriod ? formatNominalInputValue(period.maximum_reward) : ""}" placeholder="Contoh: 100.000" ${isClosed ? "disabled" : ""} />
-                </div>
-                <div class="field">
-                  <label for="${idPrefix}-roll-rel">Pelepasan Rollover (%)</label>
-                  <input id="${idPrefix}-roll-rel" type="number" class="input num" min="0" max="100" value="${period.rollover_release_percentage}" ${isClosed ? "disabled" : ""} />
-                </div>
-                <div class="field">
-                  <label for="${idPrefix}-roll-cap">Batas Rollover Harian (kosong=bebas)</label>
-                  <input id="${idPrefix}-roll-cap" type="text" class="input num" inputmode="decimal" data-nominal value="${hasSavedPeriod && period.max_daily_rollover_cap ? formatNominalInputValue(period.max_daily_rollover_cap, { keepZero: false }) : ""}" placeholder="Contoh: 150.000" ${isClosed ? "disabled" : ""} />
-                </div>
-              </div>
-            </details>
-
-            <div class="form-actions">
-              <button type="button" class="btn btn-primary" id="${idPrefix}-btn-save" ${isClosed ? "disabled" : ""}>
-                Simpan Rencana Budget
-              </button>
-            </div>
-          </section>
+  container.innerHTML = `
+    <div class="card">
+      <div class="card-title-row">
+        <div>
+          <h2>Visual Budget Planner (${escapeHtml(data.month_label)})</h2>
+          <p class="text-muted" style="font-size:0.8rem;margin:2px 0 0;">
+            Atur cutoff tanggal mulai, porsi dana, Pos Terkunci non-operasional, dan alokasi slider kategori.
+          </p>
         </div>
+        <span class="badge ${isClosed ? "badge-neutral" : data.period_exists ? "badge-green" : "badge-yellow"}">
+          ${isClosed ? "Periode Tertutup" : data.period_exists ? "Aktif" : "Belum Diatur"}
+        </span>
+      </div>
 
-        <!-- Kolom Kanan: Preview Donut Live -->
-        <div class="planner-donut-col">
-          <section class="card">
-            <div class="card-title-row">
-              <h3>Visualisasi Alokasi</h3>
-              <span class="text-muted" style="font-size:0.75rem;">Update real-time</span>
-            </div>
-            <div id="${idPrefix}-donut-slot"></div>
-          </section>
+      ${isClosed ? '<div class="callout" style="margin-bottom:12px;">Periode ini sudah ditutup. Buka kembali periode di Analitik & Reward untuk mengubah alokasi.</div>' : ""}
+
+      <!-- 1. Cutoff Tanggal Mulai & Sumber Target -->
+      <div class="form-grid" style="margin-bottom:14px;">
+        <div class="field">
+          <label for="${idPrefix}-eff-start">Mulai Efektif Periode (Cutoff)</label>
+          <input id="${idPrefix}-eff-start" type="date" class="input" min="${minDate}" max="${maxDate}" value="${escapeHtml(effStartDate)}" ${isClosed ? "disabled" : ""} />
+          <div class="form-hint" id="${idPrefix}-active-days-note">
+            ${calcActiveDays()} hari aktif dari ${data.days_in_month} hari (kosong = tanggal 1).
+          </div>
+        </div>
+        <div class="field">
+          <label>Metode Target Bulanan</label>
+          <div class="tabs-bar" role="group" aria-label="Metode sumber dana">
+            <button type="button" class="tab-btn ${fundingMode === "manual" ? "is-active" : ""}" data-bp-mode="manual" ${isClosed ? "disabled" : ""}>Input Nominal</button>
+            <button type="button" class="tab-btn ${fundingMode === "auto_accounts" ? "is-active" : ""}" data-bp-mode="auto_accounts" ${isClosed ? "disabled" : ""}>Tarik dari Dompet</button>
+          </div>
         </div>
       </div>
-    `;
+
+      <div id="${idPrefix}-manual-box" ${fundingMode === "manual" ? "" : "hidden"} class="form-grid" style="margin-bottom:14px;">
+        <div class="field">
+          <label for="${idPrefix}-monthly">Target Budget Operasional Bulanan (Rp)</label>
+          <input id="${idPrefix}-monthly" type="text" class="input num" inputmode="decimal" data-nominal value="${manualMonthly ? formatNominalInputValue(manualMonthly, { keepZero: false }) : ""}" placeholder="Contoh: 3.000.000" ${isClosed ? "disabled" : ""} />
+        </div>
+        <div class="field">
+          <label for="${idPrefix}-daily">Budget Dasar Harian (Rp, otomatis bila kosong)</label>
+          <input id="${idPrefix}-daily" type="text" class="input num" inputmode="decimal" data-nominal value="${manualDaily ? formatNominalInputValue(manualDaily, { keepZero: false }) : ""}" placeholder="Contoh: 100.000" ${isClosed ? "disabled" : ""} />
+        </div>
+      </div>
+
+      <div id="${idPrefix}-auto-box" ${fundingMode === "auto_accounts" ? "" : "hidden"} style="margin-bottom:14px;">
+        ${
+          srcList.length
+            ? `<div class="list-stack" id="${idPrefix}-sources-list">
+                ${srcList
+                  .map(
+                    (s, idx) => `
+                  <div class="list-row" style="padding:10px 12px;">
+                    <div class="list-row-main" style="min-width:160px;">
+                      <div class="list-row-title">${escapeHtml(s.account_name || s.name || "")} <span class="badge badge-neutral">${escapeHtml(s.account_type_label || "")}</span></div>
+                      <div class="list-row-sub">Saldo asli: <strong class="num">${escapeHtml(s.current_balance_formatted)}</strong></div>
+                    </div>
+                    <div style="display:flex;align-items:center;gap:10px;flex:1;min-width:200px;">
+                      <input type="range" class="slider-input" min="0" max="100" step="1" value="${Number(s.percentage || 0)}" data-bp-src-idx="${idx}" style="flex:1;" ${isClosed ? "disabled" : ""} />
+                      <span class="num" style="min-width:44px;text-align:right;font-weight:700;" data-bp-src-pct="${idx}">${Number(s.percentage || 0)}%</span>
+                      <span class="num" style="min-width:110px;text-align:right;font-weight:700;" data-bp-src-amt="${idx}">${escapeHtml(s.drawn_amount_formatted)}</span>
+                    </div>
+                  </div>
+                `
+                  )
+                  .join("")}
+              </div>`
+            : `<div class="callout">Tambahkan akun rekening/dompet aktif di menu Dompet untuk mode Tarik dari Dompet.</div>`
+        }
+      </div>
+
+      <!-- Strip Ringkasan Operasional vs Pos Terkunci -->
+      <div class="compact-stat-strip" id="${idPrefix}-summary-strip" style="margin-bottom:16px;"></div>
+
+      <!-- 2. Pos Terkunci Non-Operasional (Kos, Subscription, Gift, Buffer) -->
+      <div style="padding-top:14px;border-top:1px solid var(--border-subtle);margin-bottom:16px;">
+        <div class="card-title-row" style="margin-bottom:10px;">
+          <div>
+            <h3>Pos Terkunci Non-Operasional (${lockedPockets.length})</h3>
+            <p class="text-muted" style="font-size:0.76rem;margin:2px 0 0;">Kos, tagihan rutin, gift, tabungan atau buffer yang tidak mengganggu jatah belanja harian.</p>
+          </div>
+          <button type="button" class="btn btn-subtle btn-xs" id="${idPrefix}-add-pocket">+ Tambah Pos Terkunci</button>
+        </div>
+        ${
+          lockedPockets.length
+            ? `<div class="pocket-grid">
+                ${lockedPockets
+                  .map(
+                    (p) => `
+                  <div class="pocket-card" style="padding:10px 12px;">
+                    <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:6px;">
+                      <div>
+                        <div style="font-weight:800;font-size:0.86rem;">${escapeHtml(p.name)}</div>
+                        <div class="text-muted" style="font-size:0.72rem;">${escapeHtml(p.pocket_type_label)}${p.account_name ? ` | ${escapeHtml(p.account_name)}` : ""}</div>
+                      </div>
+                      <strong class="num" style="font-size:0.88rem;">${escapeHtml(p.remaining_amount_formatted)}</strong>
+                    </div>
+                    <div class="row-actions">
+                      <button type="button" class="btn btn-subtle btn-xs" data-bp-edit-pocket="${p.id}">Edit</button>
+                      <button type="button" class="btn btn-danger-soft btn-xs" data-bp-del-pocket="${p.id}">Hapus</button>
+                    </div>
+                  </div>
+                `
+                  )
+                  .join("")}
+              </div>`
+            : `<p class="text-muted" style="font-size:0.8rem;">Belum ada Pos Terkunci. Ketuk + Tambah Pos Terkunci bila ingin mengunci dana kos, gift, atau buffer.</p>`
+        }
+      </div>
+
+      <!-- 3. Alokasi Slider Kategori + Tambah Kategori Langsung -->
+      <div style="padding-top:14px;border-top:1px solid var(--border-subtle);">
+        <div class="card-title-row" style="margin-bottom:8px;">
+          <div>
+            <h3>Alokasi Kategori <span id="${idPrefix}-cat-total-badge" class="badge badge-neutral">Total 0%</span></h3>
+            <p class="text-muted" style="font-size:0.76rem;margin:2px 0 0;">Bagi porsi budget bulanan ke tiap pos kategori. Kategori baru bisa ditambah langsung di sini.</p>
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            ${presets
+              .map(
+                (pr) =>
+                  `<button type="button" class="btn btn-ghost btn-xs" data-bp-preset="${escapeHtml(pr.key)}" ${isClosed ? "disabled" : ""}>${escapeHtml(pr.label)}</button>`
+              )
+              .join("")}
+            <button type="button" class="btn btn-subtle btn-xs" id="${idPrefix}-toggle-new-cat" ${isClosed ? "disabled" : ""}>+ Tambah Kategori</button>
+          </div>
+        </div>
+
+        <form id="${idPrefix}-inline-cat-form" style="display:flex;gap:8px;align-items:center;margin-bottom:10px;" hidden>
+          <input id="${idPrefix}-inline-cat-name" type="text" class="input" placeholder="Nama kategori baru (misal: Kopi, Skin Care)" required />
+          <button type="submit" class="btn btn-primary btn-sm">Simpan Kategori</button>
+          <button type="button" class="btn btn-subtle btn-sm" id="${idPrefix}-inline-cat-cancel">Batal</button>
+        </form>
+
+        <div class="list-stack" id="${idPrefix}-cat-sliders"></div>
+      </div>
+
+      <div class="form-actions" style="margin-top:16px;">
+        <button type="button" class="btn btn-primary" id="${idPrefix}-save-btn" ${isClosed ? "disabled" : ""}>Simpan Rencana Budget</button>
+      </div>
+    </div>
+  `;
+
+  const effInput = container.querySelector(`#${idPrefix}-eff-start`);
+  const activeDaysNote = container.querySelector(`#${idPrefix}-active-days-note`);
+  const manualBox = container.querySelector(`#${idPrefix}-manual-box`);
+  const autoBox = container.querySelector(`#${idPrefix}-auto-box`);
+  const monthlyInput = container.querySelector(`#${idPrefix}-monthly`);
+  const dailyInput = container.querySelector(`#${idPrefix}-daily`);
+  const summaryStrip = container.querySelector(`#${idPrefix}-summary-strip`);
+  const catBadge = container.querySelector(`#${idPrefix}-cat-total-badge`);
+  const catSlidersEl = container.querySelector(`#${idPrefix}-cat-sliders`);
+
+  function updateSummaryAndCatRows() {
+    const activeDays = calcActiveDays();
+    if (activeDaysNote) {
+      activeDaysNote.textContent = `${activeDays} hari aktif dari ${data.days_in_month} hari (kosong = tanggal 1).`;
+    }
+    const monthlyTot = Math.round(currentMonthlyTotal() * 100) / 100;
+    const dailyBase = currentDailyBase(monthlyTot, activeDays);
+    const totalWallet = Number(app.state.meta?.accounts?.reduce((a, x) => a + Number(x.current_balance || 0), 0) || 0);
+    const estFree = Math.round((totalWallet - monthlyTot - totalLockedNominal) * 100) / 100;
+
+    if (summaryStrip) {
+      summaryStrip.innerHTML = `
+        <div class="compact-stat-box">
+          <div class="compact-stat-label">Target Budget Operasional</div>
+          <div class="compact-stat-value">${escapeHtml(formatRupiah(monthlyTot))}</div>
+          <div class="compact-stat-sub">Dasar: ${escapeHtml(formatRupiah(dailyBase))}/hari (${activeDays} hari)</div>
+        </div>
+        <div class="compact-stat-box">
+          <div class="compact-stat-label">Total Pos Terkunci</div>
+          <div class="compact-stat-value">${escapeHtml(formatRupiah(totalLockedNominal))}</div>
+          <div class="compact-stat-sub">Non-operasional & terpisah</div>
+        </div>
+        <div class="compact-stat-box">
+          <div class="compact-stat-label">Sisa Dana Bebas</div>
+          <div class="compact-stat-value ${estFree < 0 ? "text-neg" : "text-pos"}">${escapeHtml(formatRupiah(estFree))}</div>
+          <div class="compact-stat-sub">Saldo dompet dikurangi target & pos terkunci</div>
+        </div>
+      `;
+    }
+
+    const totalPct = catList.reduce((acc, c) => acc + Number(c.percentage || 0), 0);
+    if (catBadge) {
+      catBadge.textContent = `Total ${totalPct}%`;
+      catBadge.className = `badge ${totalPct === 100 ? "badge-green" : totalPct > 100 ? "badge-red" : "badge-yellow"}`;
+    }
+
+    catSlidersEl.querySelectorAll("[data-bp-cat-idx]").forEach((slider) => {
+      const idx = Number(slider.dataset.bpCatIdx);
+      const pct = Number(catList[idx].percentage || 0);
+      const alloc = Math.round(((monthlyTot * pct) / 100) * 100) / 100;
+      const dailyCat = Math.round((alloc / Math.max(1, activeDays)) * 100) / 100;
+      const pctEl = catSlidersEl.querySelector(`[data-bp-cat-pct="${idx}"]`);
+      const amtEl = catSlidersEl.querySelector(`[data-bp-cat-amt="${idx}"]`);
+      const subEl = catSlidersEl.querySelector(`[data-bp-cat-daily="${idx}"]`);
+      if (pctEl) pctEl.textContent = `${pct}%`;
+      if (amtEl) amtEl.textContent = formatRupiah(alloc);
+      if (subEl) subEl.textContent = `${formatRupiah(dailyCat)}/hari | Terpakai ${formatRupiah(catList[idx].spent_amount || 0)}`;
+    });
   }
 
-  function syncLiveVisuals() {
-    const totalMonthly = getActiveMonthlyBudget();
-    const activeDaily = getActiveDailyBudget();
-    const totalPct = categories.reduce((sum, c) => sum + c.percentage, 0);
+  function renderCategoryRows() {
+    catSlidersEl.innerHTML = catList
+      .map(
+        (c, idx) => `
+      <div class="list-row" style="padding:9px 11px;">
+        <div class="list-row-main" style="min-width:140px;">
+          <div class="list-row-title">${escapeHtml(c.category_name)}</div>
+          <div class="list-row-sub num" data-bp-cat-daily="${idx}">-</div>
+        </div>
+        <div style="display:flex;align-items:center;gap:10px;flex:1;min-width:190px;">
+          <input type="range" class="slider-input" min="0" max="100" step="1" value="${Number(c.percentage || 0)}" data-bp-cat-idx="${idx}" style="flex:1;" ${isClosed ? "disabled" : ""} />
+          <span class="num" style="min-width:42px;text-align:right;font-weight:700;" data-bp-cat-pct="${idx}">${Number(c.percentage || 0)}%</span>
+          <span class="num" style="min-width:110px;text-align:right;font-weight:700;" data-bp-cat-amt="${idx}">Rp0</span>
+        </div>
+      </div>
+    `
+      )
+      .join("");
 
-    const totalFormedEl = container.querySelector(`#${idPrefix}-total-formed`);
-    const dailyFormedEl = container.querySelector(`#${idPrefix}-daily-formed`);
-    if (totalFormedEl) totalFormedEl.textContent = formatRupiah(totalMonthly);
-    if (dailyFormedEl) dailyFormedEl.textContent = `${formatRupiah(activeDaily)}/hari`;
-
-    if (!dailyEditedManually) {
-      const dailyInp = container.querySelector(`#${idPrefix}-daily-input`);
-      if (dailyInp) dailyInp.value = activeDaily > 0 ? formatNominalInputValue(activeDaily) : "";
-    }
-
-    // Update label sumber akun
-    sources.forEach((s) => {
-      const drawn = round2((Math.max(0, s.current_balance) * s.percentage) / 100);
-      const safeRem = round2(s.current_balance - drawn);
-      const pctEl = container.querySelector(`[data-acc-pct-label="${s.account_id}"]`);
-      const drEl = container.querySelector(`[data-acc-drawn="${s.account_id}"]`);
-      const sfEl = container.querySelector(`[data-acc-safe="${s.account_id}"]`);
-      if (pctEl) pctEl.textContent = `${s.percentage}%`;
-      if (drEl) drEl.textContent = formatRupiah(drawn);
-      if (sfEl) sfEl.textContent = formatRupiah(safeRem);
+    catSlidersEl.querySelectorAll("[data-bp-cat-idx]").forEach((slider) => {
+      slider.addEventListener("input", () => {
+        const idx = Number(slider.dataset.bpCatIdx);
+        catList[idx].percentage = Number(slider.value || 0);
+        updateSummaryAndCatRows();
+      });
     });
 
-    // Update label kategori
-    categories.forEach((c) => {
-      const allocAmt = round2((totalMonthly * c.percentage) / 100);
-      const dailyAmt = round2(allocAmt / daysInMonth);
-      const pctEl = container.querySelector(`[data-cat-pct-label="${c.category_id}"]`);
-      const mEl = container.querySelector(`[data-cat-monthly="${c.category_id}"]`);
-      const dEl = container.querySelector(`[data-cat-daily="${c.category_id}"]`);
-      if (pctEl) pctEl.textContent = `${c.percentage}%`;
-      if (mEl) mEl.textContent = formatRupiah(allocAmt);
-      if (dEl) dEl.textContent = `${formatRupiah(dailyAmt)}/hari`;
-    });
-
-    // Update badge total %
-    const badgeEl = container.querySelector(`#${idPrefix}-alloc-total-badge`);
-    if (badgeEl) {
-      badgeEl.textContent = totalPct > 100 ? `Total ${totalPct}% (Melebihi 100%)` : `Total ${totalPct}%`;
-      badgeEl.className = `badge ${totalPct > 100 ? "badge-red" : totalPct === 100 ? "badge-green" : "badge-teal"}`;
-    }
-
-    const saveBtn = container.querySelector(`#${idPrefix}-btn-save`);
-    if (saveBtn && !isClosed) {
-      saveBtn.disabled = totalPct > 100 || totalMonthly <= 0;
-    }
-
-    renderAllocationDonutChart(container.querySelector(`#${idPrefix}-donut-slot`), categories, totalMonthly);
+    updateSummaryAndCatRows();
   }
 
-  container.innerHTML = buildHtml();
-  syncLiveVisuals();
+  renderCategoryRows();
 
-  // Switch Mode Manual vs Tarik Saldo Akun
-  container.querySelectorAll("[data-src-mode]").forEach((btn) => {
+  container.querySelectorAll("[data-bp-mode]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      fundingMode = btn.dataset.srcMode === "accounts" ? "accounts" : "manual";
-      container.querySelectorAll("[data-src-mode]").forEach((b) => {
-        b.classList.toggle("is-active", b.dataset.srcMode === fundingMode);
-      });
-      const manPanel = container.querySelector(`#${idPrefix}-manual-panel`);
-      const accPanel = container.querySelector(`#${idPrefix}-accounts-panel`);
-      if (manPanel) manPanel.hidden = fundingMode !== "manual";
-      if (accPanel) accPanel.hidden = fundingMode !== "accounts";
-      dailyEditedManually = false;
-      syncLiveVisuals();
+      fundingMode = btn.dataset.bpMode;
+      container.querySelectorAll("[data-bp-mode]").forEach((b) => b.classList.toggle("is-active", b.dataset.bpMode === fundingMode));
+      manualBox.hidden = fundingMode !== "manual";
+      autoBox.hidden = fundingMode !== "auto_accounts";
+      updateSummaryAndCatRows();
     });
   });
 
-  // Input manual bulanan & harian
-  container.querySelector(`#${idPrefix}-monthly-input`)?.addEventListener("input", (ev) => {
-    manualMonthly = parseNominal(ev.target.value) || 0;
-    dailyEditedManually = false;
-    syncLiveVisuals();
+  effInput?.addEventListener("change", () => {
+    effStartDate = effInput.value || "";
+    updateSummaryAndCatRows();
   });
 
-  container.querySelector(`#${idPrefix}-daily-input`)?.addEventListener("input", (ev) => {
-    dailyOverride = parseNominal(ev.target.value) || 0;
-    dailyEditedManually = dailyOverride > 0;
-    syncLiveVisuals();
+  monthlyInput?.addEventListener("input", () => {
+    manualMonthly = parseNominal(monthlyInput.value) || 0;
+    const autoDaily = Math.round((manualMonthly / Math.max(1, calcActiveDays())) * 100) / 100;
+    if (dailyInput && !dailyInput.dataset.touched) {
+      dailyInput.value = autoDaily > 0 ? formatNominalInputValue(autoDaily, { keepZero: false }) : "";
+      manualDaily = autoDaily;
+    }
+    updateSummaryAndCatRows();
   });
 
-  // Slider sumber akun
-  container.querySelectorAll("[data-acc-slider]").forEach((slider) => {
+  dailyInput?.addEventListener("input", () => {
+    dailyInput.dataset.touched = "1";
+    manualDaily = parseNominal(dailyInput.value) || 0;
+    updateSummaryAndCatRows();
+  });
+
+  container.querySelectorAll("[data-bp-src-idx]").forEach((slider) => {
     slider.addEventListener("input", () => {
-      const accId = Number(slider.dataset.accSlider);
-      const item = sources.find((s) => s.account_id === accId);
-      if (item) {
-        item.percentage = Number(slider.value || 0);
-        dailyEditedManually = false;
-        syncLiveVisuals();
-      }
+      const idx = Number(slider.dataset.bpSrcIdx);
+      const pct = Number(slider.value || 0);
+      srcList[idx].percentage = pct;
+      const amt = Math.round((Math.max(0, Number(srcList[idx].current_balance || 0)) * pct) / 100);
+      const pctEl = container.querySelector(`[data-bp-src-pct="${idx}"]`);
+      const amtEl = container.querySelector(`[data-bp-src-amt="${idx}"]`);
+      if (pctEl) pctEl.textContent = `${pct}%`;
+      if (amtEl) amtEl.textContent = formatRupiah(amt);
+      updateSummaryAndCatRows();
     });
   });
 
-  // Slider kategori
-  container.querySelectorAll("[data-cat-slider]").forEach((slider) => {
-    slider.addEventListener("input", () => {
-      const catId = Number(slider.dataset.catSlider);
-      const item = categories.find((c) => c.category_id === catId);
-      if (item) {
-        item.percentage = Number(slider.value || 0);
-        syncLiveVisuals();
-      }
-    });
-  });
-
-  // Preset rekomendasi cepat
-  container.querySelectorAll("[data-preset]").forEach((btn) => {
+  container.querySelectorAll("[data-bp-preset]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      const key = btn.dataset.preset;
-      const presetEntry = presets[key] || {};
-      const presetMap = presetEntry.percentages || presetEntry;
-      categories.forEach((c) => {
-        const nextPct = Number(presetMap[String(c.category_id)] ?? presetMap[c.category_id] ?? 0);
-        c.percentage = nextPct;
-        const slider = container.querySelector(`[data-cat-slider="${c.category_id}"]`);
-        if (slider) slider.value = String(nextPct);
+      const preset = presets.find((p) => p.key === btn.dataset.bpPreset);
+      if (!preset) return;
+      const pctMap = preset.percentages || preset.weights || {};
+      catList.forEach((c) => {
+        const byId = String(c.category_id);
+        const lower = String(c.category_name || "").toLowerCase();
+        if (Object.prototype.hasOwnProperty.call(pctMap, byId)) {
+          c.percentage = Number(pctMap[byId] || 0);
+        } else if (Object.prototype.hasOwnProperty.call(pctMap, lower)) {
+          c.percentage = Number(pctMap[lower] || 0);
+        }
       });
-      syncLiveVisuals();
-      showToast(`Preset "${btn.textContent.trim()}" diterapkan. Klik Simpan kalau sudah pas.`, {
-        type: "success",
-        duration: 2400,
-      });
+      renderCategoryRows();
+      showToast(`Preset "${preset.label}" diterapkan.`, { type: "info" });
     });
   });
 
-  // Simpan ke backend
-  container.querySelector(`#${idPrefix}-btn-save`)?.addEventListener("click", async (ev) => {
-    const btn = ev.currentTarget;
-    const totalMonthly = getActiveMonthlyBudget();
-    const totalPct = categories.reduce((sum, c) => sum + c.percentage, 0);
-    if (totalMonthly <= 0) {
-      showToast("Target budget bulanan harus lebih dari Rp0.", { type: "error" });
-      return;
-    }
-    if (totalPct > 100) {
-      showToast("Total alokasi kategori melebihi 100%. Kurangi sebagian slider dulu ya.", { type: "error" });
-      return;
-    }
-
-    const maxRewRaw = String(container.querySelector(`#${idPrefix}-max-rew`)?.value || "").trim();
-    const rollCapRaw = String(container.querySelector(`#${idPrefix}-roll-cap`)?.value || "").trim();
-
-    btn.disabled = true;
-    const orig = btn.textContent;
-    btn.textContent = "Menyimpan...";
+  // + Tambah Kategori Langsung
+  const inlineCatForm = container.querySelector(`#${idPrefix}-inline-cat-form`);
+  const inlineCatInput = container.querySelector(`#${idPrefix}-inline-cat-name`);
+  container.querySelector(`#${idPrefix}-toggle-new-cat`)?.addEventListener("click", () => {
+    inlineCatForm.hidden = !inlineCatForm.hidden;
+    if (!inlineCatForm.hidden) inlineCatInput?.focus();
+  });
+  container.querySelector(`#${idPrefix}-inline-cat-cancel`)?.addEventListener("click", () => {
+    inlineCatForm.hidden = true;
+  });
+  inlineCatForm?.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const name = (inlineCatInput?.value || "").trim();
+    if (!name) return;
+    const submitBtn = inlineCatForm.querySelector('button[type="submit"]');
+    submitBtn.disabled = true;
     try {
-      const body = {
+      const res = await api.createCategory({ name });
+      const createdCat = res.category;
+      if (createdCat && !catList.some((c) => c.category_id === createdCat.id)) {
+        catList.push({
+          category_id: createdCat.id,
+          category_name: createdCat.name,
+          percentage: 0,
+          allocated_amount: 0,
+          daily_amount: 0,
+          spent_amount: 0,
+          remaining_amount: 0,
+        });
+      }
+      inlineCatInput.value = "";
+      inlineCatForm.hidden = true;
+      renderCategoryRows();
+      await app.refreshMeta();
+      showToast(res.message || `Kategori '${name}' ditambahkan ke slider.`, { type: "success" });
+    } catch (err) {
+      showToast(err.message, { type: "error" });
+    } finally {
+      submitBtn.disabled = false;
+    }
+  });
+
+  // CRUD Pos Terkunci dari Planner
+  const openPocketModal = (pocket = null) => {
+    const isEdit = Boolean(pocket);
+    openDrawer({
+      title: isEdit ? `Edit Pos Terkunci: ${pocket.name}` : "Tambah Pos Terkunci",
+      subtitle: "Pos non-operasional (Kos, Subscription, Gift, Tabungan/Buffer).",
+      html: `
+        <form id="bp-pocket-form">
+          <div class="form-grid">
+            <div class="field field-full">
+              <label for="bpp-name">Nama Pos</label>
+              <input id="bpp-name" name="name" type="text" class="input" value="${escapeHtml(pocket?.name || "")}" placeholder="Misal: Kos, Dana Darurat, Kado" required />
+            </div>
+            <div class="field">
+              <label for="bpp-type">Tipe Pos</label>
+              <select id="bpp-type" name="pocket_type" class="select">
+                ${pocketTypes
+                  .map(
+                    (t) =>
+                      `<option value="${escapeHtml(t.value)}" ${t.value === (pocket?.pocket_type || "savings_buffer") ? "selected" : ""}>${escapeHtml(t.label)}</option>`
+                  )
+                  .join("")}
+              </select>
+            </div>
+            <div class="field">
+              <label for="bpp-amt">Nominal (Rp)</label>
+              <input id="bpp-amt" name="allocated_amount" type="text" class="input num" inputmode="decimal" data-nominal value="${pocket ? formatNominalInputValue(pocket.allocated_amount) : ""}" placeholder="1.000.000" required />
+            </div>
+            <div class="field field-full">
+              <label for="bpp-acc">Rekening Acuan (Opsional)</label>
+              <select id="bpp-acc" name="account_id" class="select">
+                <option value="">(Tidak ditautkan)</option>
+                ${accounts.map((a) => `<option value="${a.id}" ${a.id === pocket?.account_id ? "selected" : ""}>${escapeHtml(a.name)}</option>`).join("")}
+              </select>
+            </div>
+            <div class="field field-full">
+              <label for="bpp-notes">Catatan</label>
+              <input id="bpp-notes" name="notes" type="text" class="input" value="${escapeHtml(pocket?.notes || "")}" />
+            </div>
+          </div>
+          <div class="form-actions">
+            <button type="button" class="btn btn-subtle" data-action="cancel">Batal</button>
+            <button type="submit" class="btn btn-primary">${isEdit ? "Simpan Perubahan" : "Tambah Pos"}</button>
+          </div>
+        </form>
+      `,
+      onMount(bodyEl) {
+        bodyEl.querySelector('[data-action="cancel"]')?.addEventListener("click", closeDrawer);
+        bodyEl.querySelector("#bp-pocket-form")?.addEventListener("submit", async (ev) => {
+          ev.preventDefault();
+          const fd = new FormData(ev.currentTarget);
+          const amt = parseNominal(fd.get("allocated_amount"));
+          if (amt === null || amt < 0) {
+            showToast("Nominal tidak valid.", { type: "error" });
+            return;
+          }
+          const btn = ev.currentTarget.querySelector('button[type="submit"]');
+          btn.disabled = true;
+          try {
+            const payload = {
+              name: String(fd.get("name") || "").trim(),
+              pocket_type: String(fd.get("pocket_type") || "savings_buffer"),
+              allocated_amount: amt,
+              account_id: fd.get("account_id") ? Number(fd.get("account_id")) : null,
+              notes: String(fd.get("notes") || "").trim(),
+              is_active: true,
+            };
+            const res = isEdit
+              ? await api.updateLockedPocket(pocket.id, payload)
+              : await api.createLockedPocket(payload);
+            showToast(res.message, { type: "success" });
+            closeDrawer();
+            await app.refreshAll();
+          } catch (err) {
+            showToast(err.message, { type: "error" });
+          } finally {
+            btn.disabled = false;
+          }
+        });
+      },
+    });
+  };
+
+  container.querySelector(`#${idPrefix}-add-pocket`)?.addEventListener("click", () => openPocketModal(null));
+  container.querySelectorAll("[data-bp-edit-pocket]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const p = lockedPockets.find((x) => x.id === Number(btn.dataset.bpEditPocket));
+      if (p) openPocketModal(p);
+    });
+  });
+  container.querySelectorAll("[data-bp-del-pocket]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const ok = await confirmDialog({
+        title: "Hapus Pos Terkunci ini?",
+        message: "Saldo bank tidak berubah; hanya pos terkunci non-operasional yang dihapus.",
+        okLabel: "Hapus",
+        danger: true,
+      });
+      if (!ok) return;
+      try {
+        const res = await api.deleteLockedPocket(Number(btn.dataset.bpDelPocket));
+        showToast(res.message, { type: "success" });
+        await app.refreshAll();
+      } catch (err) {
+        showToast(err.message, { type: "error" });
+      }
+    });
+  });
+
+  // Simpan Rencana Budget
+  container.querySelector(`#${idPrefix}-save-btn`)?.addEventListener("click", async (ev) => {
+    const btn = ev.currentTarget;
+    const monthlyVal = Math.round(currentMonthlyTotal() * 100) / 100;
+    const dailyVal = currentDailyBase(monthlyVal, calcActiveDays());
+    if (monthlyVal <= 0) {
+      showToast("Target budget bulanan wajib lebih dari Rp0.", { type: "error" });
+      return;
+    }
+    btn.disabled = true;
+    try {
+      const res = await api.saveBudgetPlanner(data.year, data.month, {
         funding_mode: fundingMode,
-        monthly_budget: totalMonthly,
-        default_daily_budget: getActiveDailyBudget(),
-        funding_sources: sources.map((s) => ({ account_id: s.account_id, percentage: s.percentage })),
-        category_allocations: categories.map((c) => ({ category_id: c.category_id, percentage: c.percentage })),
-        savings_percentage: Number(container.querySelector(`#${idPrefix}-sav-pct`)?.value ?? period.savings_percentage),
-        reward_percentage: Number(container.querySelector(`#${idPrefix}-rew-pct`)?.value ?? period.reward_percentage),
-        next_month_buffer_percentage: Number(
-          container.querySelector(`#${idPrefix}-buf-pct`)?.value ?? period.next_month_buffer_percentage
-        ),
-        maximum_reward: maxRewRaw ? (parseNominal(maxRewRaw) ?? 0) : Number(period.maximum_reward || 100000),
-        rollover_release_percentage: Number(
-          container.querySelector(`#${idPrefix}-roll-rel`)?.value ?? period.rollover_release_percentage
-        ),
-        max_daily_rollover_cap: rollCapRaw ? (parseNominal(rollCapRaw) ?? 0) : 0,
-        update_rollover_cap: true,
-      };
-      const res = await api.saveBudgetPlanner(data.year, data.month, body);
-      showToast(res.message || "Rencana budget tersimpan.", { type: "success" });
+        monthly_budget: fundingMode === "manual" ? monthlyVal : undefined,
+        default_daily_budget: fundingMode === "manual" ? dailyVal : undefined,
+        funding_sources:
+          fundingMode === "auto_accounts"
+            ? srcList.map((s) => ({ account_id: s.account_id, percentage: Number(s.percentage || 0) }))
+            : undefined,
+        category_allocations: catList.map((c) => ({
+          category_id: c.category_id,
+          percentage: Number(c.percentage || 0),
+        })),
+        effective_start_date: effStartDate || null,
+        update_effective_start_date: true,
+      });
+      showToast(res.message, { type: "success" });
       await app.refreshAll();
     } catch (err) {
-      showToast(err.message || "Gagal menyimpan rencana budget.", { type: "error" });
+      showToast(err.message, { type: "error" });
     } finally {
       btn.disabled = false;
-      btn.textContent = orig;
     }
   });
 }

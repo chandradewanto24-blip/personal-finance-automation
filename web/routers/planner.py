@@ -9,12 +9,14 @@ from fastapi import APIRouter, Depends, Query
 
 from config.settings import ACCOUNT_TYPE_LABELS
 from services.budget_service import BudgetControlService, _KEEP_EXISTING
+from utils.date_utils import get_today_wib
 from utils.formatting import format_month_year, format_rupiah, format_signed_rupiah, sum_money, to_money_number
 from web.deps import (
     get_service,
     parse_rupiah_input,
     resolve_period_and_date,
     sanitize_payload,
+    serialize_locked_pocket,
     serialize_period,
     serialize_projection,
     trigger_sheets_sync_after_write,
@@ -77,6 +79,9 @@ def _serialize_planner_payload(
 
     projection = service.get_projection_insights(year, month, as_of_date=ref_date)
     total_from_accounts = sum_money(s["drawn_amount"] for s in funding_sources)
+    locked_total = to_money_number(state.get("locked_pocket_total", 0))
+    free_after = to_money_number(state.get("free_after_operational_and_locked", 0))
+    eff_start = state.get("effective_start_date")
 
     return sanitize_payload(
         {
@@ -84,12 +89,19 @@ def _serialize_planner_payload(
             "month": month,
             "month_label": format_month_year(year, month),
             "days_in_month": int(state["days_in_month"]),
+            "active_days_in_month": int(state.get("active_days_in_month", state["days_in_month"])),
+            "effective_start_date": eff_start.isoformat() if eff_start else None,
             "period_exists": period_exists,
             "funding_mode": state["funding_mode"],
             "period": serialize_period(period, exists=period_exists),
             "funding_sources": funding_sources,
             "total_from_accounts": total_from_accounts,
             "total_from_accounts_formatted": format_rupiah(total_from_accounts),
+            "locked_pockets": [serialize_locked_pocket(p) for p in state.get("locked_pockets", [])],
+            "locked_pocket_total": locked_total,
+            "locked_pocket_total_formatted": format_rupiah(locked_total),
+            "free_after_operational_and_locked": free_after,
+            "free_after_operational_and_locked_formatted": format_signed_rupiah(free_after),
             "category_allocations": category_allocations,
             "total_allocated_pct": int(state["total_allocated_pct"]),
             "presets": state["presets"],
@@ -150,6 +162,15 @@ def save_budget_planner(
     else:
         rollover_cap_arg = _KEEP_EXISTING
 
+    if body.update_effective_start_date or body.effective_start_date is not None:
+        eff_start_arg: Any = (
+            body.effective_start_date.strip()
+            if body.effective_start_date is not None and str(body.effective_start_date).strip()
+            else None
+        )
+    else:
+        eff_start_arg = _KEEP_EXISTING
+
     sources_payload = (
         [{"account_id": s.account_id, "percentage": s.percentage} for s in body.funding_sources]
         if body.funding_sources is not None
@@ -176,9 +197,10 @@ def save_budget_planner(
         rollover_release_percentage=body.rollover_release_percentage,
         max_daily_rollover_cap=rollover_cap_arg,
         protected_savings_buffer=prot_buf_val,
+        effective_start_date=eff_start_arg,
     )
     trigger_sheets_sync_after_write(service, reason="save_budget_planner")
-    payload = _serialize_planner_payload(service, state, date.today())
+    payload = _serialize_planner_payload(service, state, get_today_wib())
     payload["message"] = (
         f"Rencana budget {format_month_year(year, month)} berhasil disimpan "
         f"({payload['period']['monthly_budget_formatted']}/bulan)."

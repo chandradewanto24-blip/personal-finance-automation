@@ -1,5 +1,13 @@
 /* Utilitas UI: Escape HTML, Format Rupiah, Tema, Toast + Undo, Drawer & Dialog Konfirmasi */
 
+export function getLocalTodayIso() {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, "0");
+  const d = String(now.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
 export function escapeHtml(str) {
   if (str === null || str === undefined) return "";
   return String(str)
@@ -439,7 +447,11 @@ export function showToast(message, { type = "success", actionLabel = null, onAct
 
   const toast = document.createElement("div");
   toast.className = `toast is-${type}`;
-  toast.innerHTML = `<span>${escapeHtml(message)}</span>`;
+  toast.setAttribute("role", type === "error" ? "alert" : "status");
+  toast.innerHTML = `<span class="toast-msg">${escapeHtml(message)}</span>`;
+
+  const actionsWrap = document.createElement("div");
+  actionsWrap.className = "toast-actions";
 
   if (actionLabel && typeof onAction === "function") {
     const btn = document.createElement("button");
@@ -451,8 +463,17 @@ export function showToast(message, { type = "success", actionLabel = null, onAct
       toast.remove();
       await onAction();
     });
-    toast.appendChild(btn);
+    actionsWrap.appendChild(btn);
   }
+
+  const closeBtn = document.createElement("button");
+  closeBtn.type = "button";
+  closeBtn.className = "toast-close";
+  closeBtn.setAttribute("aria-label", "Tutup notifikasi");
+  closeBtn.textContent = "×";
+  closeBtn.addEventListener("click", () => toast.remove());
+  actionsWrap.appendChild(closeBtn);
+  toast.appendChild(actionsWrap);
 
   container.appendChild(toast);
   setTimeout(() => {
@@ -484,6 +505,7 @@ export function openDrawer({ title, subtitle = "", html = "", onMount = null, on
   bodyEl.innerHTML = html;
   drawerOnClose = onClose;
 
+  document.body.classList.add("modal-open");
   backdrop.hidden = false;
   panel.hidden = false;
   requestAnimationFrame(() => {
@@ -503,6 +525,7 @@ export function closeDrawer() {
 
   backdrop.classList.remove("is-open");
   panel.classList.remove("is-open");
+  document.body.classList.remove("modal-open");
 
   if (drawerCloseTimer) {
     clearTimeout(drawerCloseTimer);

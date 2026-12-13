@@ -73,7 +73,7 @@ def test_optional_pin_lock_flow_unlock_lock_and_exempt_routes(
 def test_google_sheets_8_tab_full_roundtrip_planner_talangan_wealth(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Seluruh data baru (Alokasi_Budget, Talangan_Split, Kekayaan_NetWorth, Override Checkup) roundtrip utuh."""
+    """Seluruh data baru (Alokasi_Budget, Pos_Terkunci, Utang_Piutang, Split_Bill, Kekayaan_NetWorth, Override Checkup) roundtrip utuh."""
     monkeypatch.setenv("GOOGLE_SHEET_ID", "1TestEightTabsRoundtrip_2026")
     monkeypatch.setenv("GOOGLE_SERVICE_ACCOUNT_JSON", DUMMY_SA_JSON)
 
@@ -85,7 +85,7 @@ def test_google_sheets_8_tab_full_roundtrip_planner_talangan_wealth(
 
     with TestClient(create_app()) as c1:
         assert set(fake_wb.worksheets_map.keys()) == set(gsync.ALL_TABS)
-        assert len(gsync.ALL_TABS) == 8
+        assert len(gsync.ALL_TABS) == 10
 
         # 1. Buat akun & simpan Budget Planner (mode accounts + alokasi kategori)
         bca = c1.post(

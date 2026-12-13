@@ -18,6 +18,7 @@ from web.deps import (
 )
 from web.schemas import (
     ReimbursementCreateRequest,
+    ReimbursementPaymentRequest,
     ReimbursementSettleRequest,
     ReimbursementUpdateRequest,
 )
@@ -27,14 +28,23 @@ router = APIRouter(prefix="/api/reimbursements", tags=["reimbursements"])
 
 def _build_reimbursement_summary(service: BudgetControlService) -> dict:
     all_items = service.list_reimbursements()
-    open_items = [r for r in all_items if r.status == "open"]
+    open_items = [r for r in all_items if r.status in ("open", "partial")]
     settled_items = [r for r in all_items if r.status == "settled"]
-    rec_open = sum_money(r.reimbursable_amount for r in open_items if r.direction == "receivable")
-    pay_open = sum_money(r.reimbursable_amount for r in open_items if r.direction == "payable")
+
+    def _rem(entry) -> float | int:
+        rem_d = max(
+            to_money_decimal(0),
+            to_money_decimal(entry.reimbursable_amount) - to_money_decimal(getattr(entry, "paid_amount", 0)),
+        )
+        return to_money_number(rem_d)
+
+    rec_open = sum_money(_rem(r) for r in open_items if r.direction == "receivable")
+    pay_open = sum_money(_rem(r) for r in open_items if r.direction == "payable")
     net_open = to_money_number(to_money_decimal(rec_open) - to_money_decimal(pay_open))
     return {
         "total_count": len(all_items),
         "open_count": len(open_items),
+        "partial_count": sum(1 for r in all_items if r.status == "partial"),
         "settled_count": len(settled_items),
         "receivable_open_count": sum(1 for r in open_items if r.direction == "receivable"),
         "payable_open_count": sum(1 for r in open_items if r.direction == "payable"),
@@ -53,7 +63,7 @@ def list_reimbursements(
     direction: str | None = Query(default=None),
     service: BudgetControlService = Depends(get_service),
 ) -> dict:
-    clean_status = status if status in ("open", "settled") else None
+    clean_status = status if status in ("open", "partial", "settled") else None
     clean_direction = direction if direction in ("receivable", "payable") else None
     items = service.list_reimbursements(status=clean_status, direction=clean_direction)
     accounts = service.list_accounts(active_only=True)
@@ -79,6 +89,11 @@ def create_reimbursement(
         if body.reimbursable_amount is not None and str(body.reimbursable_amount).strip() != ""
         else None
     )
+    due_dt = (
+        parse_iso_date(body.due_date, field_name="Tanggal jatuh tempo")
+        if body.due_date and str(body.due_date).strip()
+        else None
+    )
     created = service.create_reimbursement(
         direction=body.direction,
         transaction_date=tx_date,
@@ -90,11 +105,14 @@ def create_reimbursement(
         reimbursable_amount=reimb_amt,
         split_count=body.split_count,
         account_id=body.account_id,
+        due_date=due_dt,
+        debt_category=body.debt_category,
+        split_bill_id=body.split_bill_id,
     )
     trigger_sheets_sync_after_write(service, reason="create_reimbursement")
     if created.direction == "receivable":
         msg = (
-            f"Talangan ke {created.counterparty} ({format_rupiah(created.reimbursable_amount)}) tersimpan. "
+            f"Piutang ke {created.counterparty} ({format_rupiah(created.reimbursable_amount)}) tersimpan. "
             + (
                 f"Porsi pribadi {format_rupiah(created.personal_share)} masuk budget harian."
                 if created.personal_share > 0
@@ -103,7 +121,7 @@ def create_reimbursement(
         )
     else:
         msg = (
-            f"Catatan ditalangin {created.counterparty} ({format_rupiah(created.reimbursable_amount)}) tersimpan."
+            f"Catatan utang ke {created.counterparty} ({format_rupiah(created.reimbursable_amount)}) tersimpan."
         )
     return sanitize_payload(
         {
@@ -129,6 +147,11 @@ def update_reimbursement(
         if body.reimbursable_amount is not None and str(body.reimbursable_amount).strip() != ""
         else None
     )
+    due_dt = (
+        parse_iso_date(body.due_date, field_name="Tanggal jatuh tempo")
+        if body.due_date and str(body.due_date).strip()
+        else None
+    )
     updated = service.update_reimbursement(
         reimb_id,
         direction=body.direction,
@@ -141,6 +164,9 @@ def update_reimbursement(
         reimbursable_amount=reimb_amt,
         split_count=body.split_count,
         account_id=body.account_id,
+        due_date=due_dt,
+        debt_category=body.debt_category,
+        split_bill_id=body.split_bill_id,
     )
     trigger_sheets_sync_after_write(service, reason="update_reimbursement")
     return sanitize_payload(
@@ -148,7 +174,48 @@ def update_reimbursement(
             "item": serialize_reimbursement(updated),
             "summary": _build_reimbursement_summary(service),
             "ledger_summary": serialize_ledger_summary(service.get_ledger_summary()),
-            "message": "Catatan talangan berhasil diperbarui.",
+            "message": "Catatan utang/piutang berhasil diperbarui.",
+        }
+    )
+
+
+@router.post("/{reimb_id}/payments")
+def add_reimbursement_payment(
+    reimb_id: int,
+    body: ReimbursementPaymentRequest,
+    service: BudgetControlService = Depends(get_service),
+) -> dict:
+    pay_amt = parse_rupiah_input(body.amount, "Nominal pembayaran", allow_zero=False)
+    pay_dt = (
+        parse_iso_date(body.payment_date, field_name="Tanggal pembayaran")
+        if body.payment_date and str(body.payment_date).strip()
+        else None
+    )
+    updated = service.add_reimbursement_payment(
+        reimb_id,
+        account_id=body.account_id,
+        amount=pay_amt,
+        payment_date=pay_dt,
+        notes=body.notes,
+    )
+    trigger_sheets_sync_after_write(service, reason="reimbursement_payment")
+    is_done = updated.status == "settled"
+    if updated.direction == "receivable":
+        msg = (
+            f"Pelunasan {format_rupiah(pay_amt)} dari {updated.counterparty} dicatat ke dompet tujuan tanpa merusak gaji/budget."
+            if is_done
+            else f"Cicilan {format_rupiah(pay_amt)} dari {updated.counterparty} dicatat. Sisa belum dibayar diperbarui."
+        )
+    else:
+        msg = (
+            f"Pembayaran utang {format_rupiah(pay_amt)} ke {updated.counterparty} berhasil dicatat dan saldo dompet diperbarui."
+        )
+    return sanitize_payload(
+        {
+            "item": serialize_reimbursement(updated),
+            "summary": _build_reimbursement_summary(service),
+            "ledger_summary": serialize_ledger_summary(service.get_ledger_summary()),
+            "message": msg,
         }
     )
 
@@ -172,12 +239,12 @@ def settle_reimbursement(
     trigger_sheets_sync_after_write(service, reason="settle_reimbursement")
     if settled.direction == "receivable":
         msg = (
-            f"Lunas! {format_rupiah(settled.reimbursable_amount)} dari {settled.counterparty} "
+            f"Lunas! Sisa piutang dari {settled.counterparty} "
             f"langsung masuk ke {settled.settlement_account_name or 'akun pilihan'} tanpa dihitung sebagai gaji."
         )
     else:
         msg = (
-            f"Lunas! Pembayaran {format_rupiah(settled.reimbursable_amount)} ke {settled.counterparty} "
+            f"Lunas! Pembayaran sisa utang ke {settled.counterparty} "
             f"dipotong dari {settled.settlement_account_name or 'akun pilihan'}."
         )
     return sanitize_payload(
@@ -202,7 +269,7 @@ def unsettle_reimbursement(
             "item": serialize_reimbursement(reopened),
             "summary": _build_reimbursement_summary(service),
             "ledger_summary": serialize_ledger_summary(service.get_ledger_summary()),
-            "message": "Status talangan dikembalikan ke Belum Lunas dan saldo akun disesuaikan.",
+            "message": "Status utang/piutang dikembalikan ke Belum Lunas dan saldo akun disesuaikan.",
         }
     )
 
@@ -221,6 +288,6 @@ def delete_reimbursement(
             "deleted": True,
             "summary": _build_reimbursement_summary(service),
             "ledger_summary": serialize_ledger_summary(service.get_ledger_summary()),
-            "message": "Catatan talangan berhasil dihapus dan saldo akun dipulihkan.",
+            "message": "Catatan utang/piutang berhasil dihapus dan saldo akun dipulihkan.",
         }
     )

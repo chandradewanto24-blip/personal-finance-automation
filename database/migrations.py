@@ -882,11 +882,282 @@ def _apply_migration_005_decimal_and_financial_goals(conn) -> None:
     )
 
 
+def _apply_migration_006_precision_fintech_upgrade(conn) -> None:
+    """Migrasi 006: cutoff tanggal mulai efektif, Pos Terkunci, Split Bill, Utang/Piutang cicilan, dan ekstensi Kekayaan."""
+    def _col_names(table: str) -> set[str]:
+        return {str(r["name"]) for r in conn.execute(f"PRAGMA table_info({table});").fetchall()}
+
+    bp_cols = _col_names("budget_periods")
+    if "effective_start_date" not in bp_cols:
+        conn.execute("ALTER TABLE budget_periods ADD COLUMN effective_start_date TEXT NULL;")
+
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS locked_pockets (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL UNIQUE,
+            pocket_type TEXT NOT NULL DEFAULT 'savings_buffer'
+                CHECK (pocket_type IN ('savings_buffer', 'routine_obligation', 'other')),
+            allocated_amount REAL NOT NULL DEFAULT 0 CHECK (allocated_amount >= 0),
+            account_id INTEGER NULL REFERENCES accounts(id) ON DELETE SET NULL,
+            notes TEXT NOT NULL DEFAULT '',
+            is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS split_bills (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            transaction_date TEXT NOT NULL CHECK (length(transaction_date) = 10),
+            merchant TEXT NOT NULL DEFAULT '',
+            category_id INTEGER NULL REFERENCES categories(id) ON DELETE SET NULL,
+            payer_type TEXT NOT NULL DEFAULT 'self' CHECK (payer_type IN ('self', 'other')),
+            payer_name TEXT NOT NULL DEFAULT 'Saya',
+            account_id INTEGER NULL REFERENCES accounts(id) ON DELETE SET NULL,
+            subtotal REAL NOT NULL DEFAULT 0 CHECK (subtotal >= 0),
+            tax_amount REAL NOT NULL DEFAULT 0 CHECK (tax_amount >= 0),
+            service_amount REAL NOT NULL DEFAULT 0 CHECK (service_amount >= 0),
+            fee_amount REAL NOT NULL DEFAULT 0 CHECK (fee_amount >= 0),
+            discount_amount REAL NOT NULL DEFAULT 0 CHECK (discount_amount >= 0),
+            grand_total REAL NOT NULL DEFAULT 0 CHECK (grand_total >= 0),
+            personal_share REAL NOT NULL DEFAULT 0 CHECK (personal_share >= 0),
+            distribution_mode TEXT NOT NULL DEFAULT 'proportional' CHECK (distribution_mode IN ('proportional', 'equal')),
+            participants_json TEXT NOT NULL DEFAULT '[]',
+            shares_json TEXT NOT NULL DEFAULT '[]',
+            linked_transaction_id INTEGER NULL REFERENCES transactions(id) ON DELETE SET NULL,
+            destination_account_info TEXT NOT NULL DEFAULT '',
+            notes TEXT NOT NULL DEFAULT '',
+            deleted_at TEXT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS split_bill_items (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            split_bill_id INTEGER NOT NULL REFERENCES split_bills(id) ON DELETE CASCADE,
+            item_name TEXT NOT NULL,
+            qty REAL NOT NULL DEFAULT 1 CHECK (qty > 0),
+            unit_price REAL NOT NULL DEFAULT 0 CHECK (unit_price >= 0),
+            subtotal REAL NOT NULL DEFAULT 0 CHECK (subtotal >= 0),
+            assignments_json TEXT NOT NULL DEFAULT '[]'
+        );
+
+        CREATE TABLE IF NOT EXISTS wealth_custom_categories (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            entity_type TEXT NOT NULL CHECK (entity_type IN ('asset', 'liability', 'goal')),
+            name TEXT NOT NULL,
+            parent_group TEXT NOT NULL,
+            is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+            created_at TEXT NOT NULL,
+            UNIQUE (entity_type, name)
+        );
+        """
+    )
+
+    tx_cols = _col_names("transactions")
+    if "locked_pocket_id" not in tx_cols:
+        conn.execute(
+            "ALTER TABLE transactions ADD COLUMN locked_pocket_id INTEGER NULL REFERENCES locked_pockets(id) ON DELETE SET NULL;"
+        )
+    if "split_bill_id" not in tx_cols:
+        conn.execute("ALTER TABLE transactions ADD COLUMN split_bill_id INTEGER NULL;")
+
+    fg_cols = _col_names("financial_goals")
+    if "linked_account_id" not in fg_cols:
+        conn.execute(
+            "ALTER TABLE financial_goals ADD COLUMN linked_account_id INTEGER NULL REFERENCES accounts(id) ON DELETE SET NULL;"
+        )
+    if "linked_pocket_id" not in fg_cols:
+        conn.execute(
+            "ALTER TABLE financial_goals ADD COLUMN linked_pocket_id INTEGER NULL REFERENCES locked_pockets(id) ON DELETE SET NULL;"
+        )
+    if "linked_asset_id" not in fg_cols:
+        conn.execute(
+            "ALTER TABLE financial_goals ADD COLUMN linked_asset_id INTEGER NULL REFERENCES wealth_assets(id) ON DELETE SET NULL;"
+        )
+
+    reimb_cols = _col_names("reimbursements")
+    if "paid_amount" not in reimb_cols:
+        conn.commit()
+        conn.execute("PRAGMA foreign_keys = OFF;")
+        try:
+            conn.execute("BEGIN TRANSACTION;")
+            _rebuild_sqlite_table(
+                conn,
+                "reimbursements",
+                """
+                CREATE TABLE {table} (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    direction TEXT NOT NULL CHECK (direction IN ('receivable', 'payable')),
+                    transaction_date TEXT NOT NULL CHECK (length(transaction_date) = 10),
+                    counterparty TEXT NOT NULL,
+                    description TEXT NOT NULL DEFAULT '',
+                    category_id INTEGER NULL REFERENCES categories(id) ON DELETE SET NULL,
+                    total_amount REAL NOT NULL CHECK (total_amount > 0),
+                    personal_share REAL NOT NULL DEFAULT 0 CHECK (personal_share >= 0),
+                    reimbursable_amount REAL NOT NULL CHECK (reimbursable_amount > 0),
+                    split_count INTEGER NOT NULL DEFAULT 1 CHECK (split_count >= 1),
+                    account_id INTEGER NULL REFERENCES accounts(id) ON DELETE SET NULL,
+                    linked_transaction_id INTEGER NULL REFERENCES transactions(id) ON DELETE SET NULL,
+                    status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'partial', 'settled')),
+                    settlement_account_id INTEGER NULL REFERENCES accounts(id) ON DELETE SET NULL,
+                    settlement_date TEXT NULL,
+                    settled_at TEXT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    deleted_at TEXT NULL,
+                    paid_amount REAL NOT NULL DEFAULT 0 CHECK (paid_amount >= 0),
+                    due_date TEXT NULL,
+                    debt_category TEXT NOT NULL DEFAULT '',
+                    split_bill_id INTEGER NULL
+                );
+                """,
+                (
+                    "id",
+                    "direction",
+                    "transaction_date",
+                    "counterparty",
+                    "description",
+                    "category_id",
+                    "total_amount",
+                    "personal_share",
+                    "reimbursable_amount",
+                    "split_count",
+                    "account_id",
+                    "linked_transaction_id",
+                    "status",
+                    "settlement_account_id",
+                    "settlement_date",
+                    "settled_at",
+                    "created_at",
+                    "updated_at",
+                    "deleted_at",
+                ),
+            )
+            conn.execute(
+                """
+                UPDATE reimbursements
+                SET paid_amount = reimbursable_amount
+                WHERE status = 'settled' AND paid_amount = 0;
+                """
+            )
+            _rebuild_sqlite_table(
+                conn,
+                "wealth_assets",
+                """
+                CREATE TABLE {table} (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    asset_group TEXT NOT NULL CHECK (asset_group IN ('liquid', 'investment', 'fixed')),
+                    category TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    current_value REAL NOT NULL DEFAULT 0 CHECK (current_value >= 0),
+                    acquisition_value REAL NOT NULL DEFAULT 0 CHECK (acquisition_value >= 0),
+                    updated_date TEXT NOT NULL CHECK (length(updated_date) = 10),
+                    notes TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                """,
+                (
+                    "id",
+                    "asset_group",
+                    "category",
+                    "name",
+                    "current_value",
+                    "acquisition_value",
+                    "updated_date",
+                    "notes",
+                    "created_at",
+                    "updated_at",
+                ),
+            )
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.execute("PRAGMA foreign_keys = ON;")
+
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS reimbursement_payments (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            reimbursement_id INTEGER NOT NULL REFERENCES reimbursements(id) ON DELETE CASCADE,
+            account_id INTEGER NULL REFERENCES accounts(id) ON DELETE SET NULL,
+            payment_date TEXT NOT NULL CHECK (length(payment_date) = 10),
+            amount REAL NOT NULL CHECK (amount > 0),
+            notes TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS wealth_asset_movements (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            asset_id INTEGER NOT NULL REFERENCES wealth_assets(id) ON DELETE CASCADE,
+            movement_type TEXT NOT NULL CHECK (movement_type IN ('topup', 'withdraw', 'revalue')),
+            amount REAL NOT NULL DEFAULT 0 CHECK (amount >= 0),
+            previous_value REAL NOT NULL DEFAULT 0 CHECK (previous_value >= 0),
+            new_value REAL NOT NULL DEFAULT 0 CHECK (new_value >= 0),
+            delta_value REAL NOT NULL DEFAULT 0,
+            account_id INTEGER NULL REFERENCES accounts(id) ON DELETE SET NULL,
+            movement_date TEXT NOT NULL CHECK (length(movement_date) = 10),
+            notes TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS financial_goal_contributions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            goal_id INTEGER NOT NULL REFERENCES financial_goals(id) ON DELETE CASCADE,
+            amount REAL NOT NULL CHECK (amount > 0),
+            account_id INTEGER NULL REFERENCES accounts(id) ON DELETE SET NULL,
+            contribution_date TEXT NOT NULL CHECK (length(contribution_date) = 10),
+            notes TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_transactions_locked_pocket
+            ON transactions (locked_pocket_id);
+        CREATE INDEX IF NOT EXISTS idx_transactions_split_bill
+            ON transactions (split_bill_id);
+        CREATE INDEX IF NOT EXISTS idx_reimbursements_status
+            ON reimbursements (deleted_at, status, direction);
+        CREATE INDEX IF NOT EXISTS idx_reimbursements_accounts
+            ON reimbursements (account_id, settlement_account_id);
+        CREATE INDEX IF NOT EXISTS idx_reimb_payments_reimb
+            ON reimbursement_payments (reimbursement_id);
+        CREATE INDEX IF NOT EXISTS idx_split_bills_date
+            ON split_bills (deleted_at, transaction_date);
+        CREATE INDEX IF NOT EXISTS idx_split_bill_items_sb
+            ON split_bill_items (split_bill_id);
+        CREATE INDEX IF NOT EXISTS idx_wealth_asset_movements_asset
+            ON wealth_asset_movements (asset_id, movement_date);
+        CREATE INDEX IF NOT EXISTS idx_goal_contrib_goal
+            ON financial_goal_contributions (goal_id, contribution_date);
+        """
+    )
+
+    # Backfill 1 baris pembayaran bagi catatan lama berstatus 'settled' agar perhitungan saldo akun konsisten
+    conn.execute(
+        """
+        INSERT INTO reimbursement_payments (reimbursement_id, account_id, payment_date, amount, notes, created_at)
+        SELECT r.id, r.settlement_account_id, COALESCE(r.settlement_date, r.transaction_date),
+               r.reimbursable_amount, 'Pelunasan sebelum migrasi', COALESCE(r.settled_at, r.updated_at)
+        FROM reimbursements r
+        WHERE r.status = 'settled'
+          AND r.settlement_account_id IS NOT NULL
+          AND r.deleted_at IS NULL
+          AND NOT EXISTS (
+              SELECT 1 FROM reimbursement_payments rp WHERE rp.reimbursement_id = r.id
+          );
+        """
+    )
+
+
 PYTHON_MIGRATIONS: tuple[tuple[str, str, object], ...] = (
     ("002", "add_period_closing_fields", _apply_migration_002_period_closing),
     ("003", "add_phase2_ledger_and_automation", _apply_migration_003_phase2_ledger),
     ("004", "add_planner_talangan_and_wealth_tables", _apply_migration_004_planner_talangan_wealth),
     ("005", "upgrade_decimal_precision_and_financial_goals", _apply_migration_005_decimal_and_financial_goals),
+    ("006", "precision_fintech_upgrade", _apply_migration_006_precision_fintech_upgrade),
 )
 
 

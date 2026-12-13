@@ -71,7 +71,8 @@ export function renderDailyTrendChart(container, dailyRows, periodExists) {
       const y = yScale(d.actual_today);
       const h = Math.max(0, pad.top + plotH - y);
       let fill = "var(--chart-bar-primary)";
-      if (d.status_code === "over") fill = "var(--tone-red-bar)";
+      if (d.status_code === "cutoff") fill = "var(--border-strong)";
+      else if (d.status_code === "over") fill = "var(--tone-red-bar)";
       else if (d.status_code === "tight") fill = "var(--tone-yellow-bar)";
       else if (!d.is_elapsed) fill = "var(--chart-bar-secondary)";
 
@@ -85,27 +86,34 @@ export function renderDailyTrendChart(container, dailyRows, periodExists) {
           ? `<text x="${cx}" y="${H - 10}" text-anchor="middle" fill="var(--chart-axis)" font-size="10.5">${d.day}</text>`
           : "";
 
+      const barOpacity = d.status_code === "cutoff" ? "0.35" : d.is_elapsed ? "0.9" : "0.28";
+
       return `
-        <rect x="${x}" y="${y}" width="${barW}" height="${h}" rx="3" fill="${fill}" opacity="${d.is_elapsed ? "0.9" : "0.28"}" />
+        <rect x="${x}" y="${y}" width="${barW}" height="${h}" rx="3" fill="${fill}" opacity="${barOpacity}" />
         ${rewardDot}
         ${xLabel}
       `;
     })
     .join("");
 
-  // Garis jatah harian (hanya bila periode diatur)
+  // Garis jatah harian (hanya bila periode diatur, lewati tanggal sebelum cutoff)
   let limitLine = "";
   if (periodExists) {
     const pts = dailyRows
-      .map((d, i) => {
-        const cx = pad.left + i * stepX + stepX / 2;
+      .filter((d) => d.status_code !== "cutoff")
+      .map((d) => {
+        const origIdx = dailyRows.indexOf(d);
+        const cx = pad.left + origIdx * stepX + stepX / 2;
         const limitVal = d.is_elapsed ? d.effective_available_today : d.daily_base_budget;
         return `${cx},${yScale(limitVal)}`;
       })
       .join(" ");
-    limitLine = `<polyline points="${pts}" fill="none" stroke="var(--chart-line)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" />`;
+    if (pts) {
+      limitLine = `<polyline points="${pts}" fill="none" stroke="var(--chart-line)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" />`;
+    }
   }
 
+  const hasCutoff = dailyRows.some((d) => d.status_code === "cutoff");
   container.innerHTML = `
     <div class="chart-wrap">
       <svg class="chart-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="Grafik Tren Belanja Harian">
@@ -118,15 +126,16 @@ export function renderDailyTrendChart(container, dailyRows, periodExists) {
       <div class="chart-tooltip" hidden></div>
     </div>
     <div class="chart-legend">
-      <span class="legend-item"><i class="legend-swatch" style="background:var(--chart-bar-primary)"></i>Belanja aman</span>
-      <span class="legend-item"><i class="legend-swatch" style="background:var(--tone-yellow-bar)"></i>Mepet batas</span>
+      <span class="legend-item"><i class="legend-swatch" style="background:var(--chart-bar-primary)"></i>Aman</span>
+      <span class="legend-item"><i class="legend-swatch" style="background:var(--tone-yellow-bar)"></i>Hampir batas</span>
       <span class="legend-item"><i class="legend-swatch" style="background:var(--tone-red-bar)"></i>Lewat jatah</span>
+      ${hasCutoff ? '<span class="legend-item"><i class="legend-swatch" style="background:var(--border-strong);opacity:0.5"></i>Di-cutoff</span>' : ""}
       ${periodExists ? '<span class="legend-item"><i class="legend-swatch" style="background:var(--chart-line)"></i>Jatah hari itu</span>' : ""}
-      <span class="legend-item"><i class="legend-swatch" style="background:var(--tone-amber-bar);border-radius:50%"></i>Ada Reward</span>
+      <span class="legend-item"><i class="legend-swatch" style="background:var(--tone-amber-bar);border-radius:50%"></i>Reward</span>
     </div>
   `;
 
-  // Interaksi Crosshair Hover ala TradingView
+  // Interaksi Crosshair Hover & Sentuh
   const wrap = container.querySelector(".chart-wrap");
   const svg = container.querySelector("svg");
   const crosshair = container.querySelector(".tv-crosshair");
@@ -148,17 +157,22 @@ export function renderDailyTrendChart(container, dailyRows, periodExists) {
     const clampedPct = Math.max(18, Math.min(82, pctLeft));
     tip.style.left = `${clampedPct}%`;
     tip.style.top = `${Math.max(46, (yScale(d.actual_today) / H) * rect.height)}px`;
+    const isCutoff = d.status_code === "cutoff";
     tip.innerHTML = `
       <div style="font-weight:800;margin-bottom:2px;">${escapeHtml(d.date_label)}</div>
-      <div>Terpakai: <b>${formatRupiah(d.actual_today)}</b></div>
-      ${periodExists ? `<div>Jatah: <b>${formatRupiah(d.is_elapsed ? d.effective_available_today : d.daily_base_budget)}</b></div>` : ""}
-      ${periodExists && d.is_elapsed ? `<div>Sisa besok: <b>${formatSignedRupiah(d.closing_rollover)}</b></div>` : ""}
-      ${d.reward_spending_today > 0 ? `<div>Reward: <b>${formatRupiah(d.reward_spending_today)}</b></div>` : ""}
+      ${isCutoff ? `<div>Status: <b>Sebelum Mulai / Di-cutoff</b></div>` : ""}
+      <div>Terpakai: <b class="num">${formatRupiah(d.actual_today)}</b></div>
+      ${periodExists && !isCutoff ? `<div>Jatah: <b class="num">${formatRupiah(d.is_elapsed ? d.effective_available_today : d.daily_base_budget)}</b></div>` : ""}
+      ${periodExists && d.is_elapsed && !isCutoff ? `<div>Sisa besok: <b class="num">${formatSignedRupiah(d.closing_rollover)}</b></div>` : ""}
+      ${d.reward_spending_today > 0 ? `<div>Reward: <b class="num">${formatRupiah(d.reward_spending_today)}</b></div>` : ""}
     `;
     tip.hidden = false;
   };
 
   hit.addEventListener("mousemove", (ev) => updatePointer(ev.clientX));
+  hit.addEventListener("touchstart", (ev) => {
+    if (ev.touches[0]) updatePointer(ev.touches[0].clientX);
+  }, { passive: true });
   hit.addEventListener("touchmove", (ev) => {
     if (ev.touches[0]) updatePointer(ev.touches[0].clientX);
   }, { passive: true });
@@ -239,23 +253,28 @@ export function renderWeeklyBarChart(container, weeklyRows, periodExists) {
 
   const wrap = container.querySelector(".chart-wrap");
   const tip = container.querySelector(".chart-tooltip");
+  const showWeekTip = (g, clientX) => {
+    const idx = Number(g.dataset.idx);
+    const w = weeklyRows[idx];
+    if (!w) return;
+    const rect = wrap.getBoundingClientRect();
+    const xPct = Math.max(20, Math.min(80, ((clientX - rect.left) / rect.width) * 100));
+    tip.style.left = `${xPct}%`;
+    tip.style.top = "36%";
+    tip.innerHTML = `
+      <div style="font-weight:800;">${escapeHtml(w.label)} (${escapeHtml(w.date_range)})</div>
+      ${periodExists ? `<div>Rencana: <b class="num">${escapeHtml(w.planned_base_formatted)}</b></div>` : ""}
+      <div>Terpakai: <b class="num">${escapeHtml(w.actual_expenses_formatted)}</b></div>
+      ${periodExists ? `<div>Konsistensi: <b class="num">${escapeHtml(w.adherence_formatted)}</b></div>` : ""}
+    `;
+    tip.hidden = false;
+  };
   wrap.querySelectorAll(".wk-group").forEach((g) => {
     g.style.cursor = "pointer";
-    g.addEventListener("mouseenter", (ev) => {
-      const idx = Number(g.dataset.idx);
-      const w = weeklyRows[idx];
-      const rect = wrap.getBoundingClientRect();
-      const xPct = Math.max(20, Math.min(80, ((ev.clientX - rect.left) / rect.width) * 100));
-      tip.style.left = `${xPct}%`;
-      tip.style.top = "36%";
-      tip.innerHTML = `
-        <div style="font-weight:800;">${escapeHtml(w.label)} (${escapeHtml(w.date_range)})</div>
-        ${periodExists ? `<div>Rencana: <b>${escapeHtml(w.planned_base_formatted)}</b></div>` : ""}
-        <div>Terpakai: <b>${escapeHtml(w.actual_expenses_formatted)}</b></div>
-        ${periodExists ? `<div>Konsistensi: <b>${escapeHtml(w.adherence_formatted)}</b></div>` : ""}
-      `;
-      tip.hidden = false;
-    });
+    g.addEventListener("mouseenter", (ev) => showWeekTip(g, ev.clientX));
+    g.addEventListener("touchstart", (ev) => {
+      if (ev.touches[0]) showWeekTip(g, ev.touches[0].clientX);
+    }, { passive: true });
   });
   wrap.addEventListener("mouseleave", () => {
     tip.hidden = true;

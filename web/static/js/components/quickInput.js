@@ -14,17 +14,17 @@ import { openQuickAddModal } from "./quickAddModal.js";
 export function renderQuickInputWidget(container, { state, onSaved, inputId = "quick-input-box" }) {
   if (!container) return;
   const meta = state.meta;
-  const samples = meta?.quick_samples || [];
   const categories = meta?.categories || [];
   const accounts = meta?.accounts || [];
+  const pockets = meta?.locked_pockets || [];
   const incomeSources = meta?.income_sources || ["Gaji Bulanan", "Lainnya"];
 
   container.innerHTML = `
     <div class="quick-bar">
-      <div class="card-title-row" style="margin-bottom:10px;">
+      <div class="card-title-row" style="margin-bottom:8px;">
         <div>
           <h3>Catat Cepat 1 Baris</h3>
-          <p class="text-muted" style="font-size:0.78rem;margin-top:2px;">Ketik santai seperti di chat atau scan struk/screenshot m-Banking langsung.</p>
+          <p class="text-muted" style="font-size:0.78rem;margin-top:2px;">Ketik nominal dan keterangan, atau pakai Scan Struk / Split Bill.</p>
         </div>
         <span class="badge badge-teal">Shortcut /</span>
       </div>
@@ -37,20 +37,14 @@ export function renderQuickInputWidget(container, { state, onSaved, inputId = "q
           autocomplete="off"
         />
         <div class="quick-input-actions">
-          <button type="button" class="btn btn-subtle" data-action="scan-receipt" title="Scan foto struk atau screenshot m-Banking">
+          <button type="button" class="btn btn-subtle btn-sm" data-action="scan-receipt" title="Scan foto struk atau screenshot m-Banking">
             Scan Struk
           </button>
-          <button type="button" class="btn btn-primary" data-action="parse">Pratinjau</button>
+          <button type="button" class="btn btn-subtle btn-sm" data-action="open-split-bill" title="Bagi tagihan struk per item ala GoPay">
+            Split Bill
+          </button>
+          <button type="button" class="btn btn-primary btn-sm" data-action="parse">Pratinjau</button>
         </div>
-      </div>
-      <div class="chip-row">
-        <span class="text-muted" style="font-size:0.74rem;font-weight:600;">Coba cepat:</span>
-        ${samples
-          .map(
-            (s) =>
-              `<button type="button" class="chip" data-sample="${escapeHtml(s.text)}">${escapeHtml(s.label)}</button>`
-          )
-          .join("")}
       </div>
       <div class="quick-preview-box" data-role="preview" hidden></div>
     </div>
@@ -59,6 +53,7 @@ export function renderQuickInputWidget(container, { state, onSaved, inputId = "q
   const inputEl = container.querySelector(`#${inputId}`);
   const parseBtn = container.querySelector('[data-action="parse"]');
   const scanBtn = container.querySelector('[data-action="scan-receipt"]');
+  const splitBtn = container.querySelector('[data-action="open-split-bill"]');
   const previewEl = container.querySelector('[data-role="preview"]');
 
   scanBtn?.addEventListener("click", () => {
@@ -67,7 +62,17 @@ export function renderQuickInputWidget(container, { state, onSaved, inputId = "q
         state,
         refreshAll: typeof onSaved === "function" ? onSaved : async () => {},
       },
-      { triggerFilePicker: false }
+      { initialTab: "expense", triggerFilePicker: false }
+    );
+  });
+
+  splitBtn?.addEventListener("click", () => {
+    openQuickAddModal(
+      {
+        state,
+        refreshAll: typeof onSaved === "function" ? onSaved : async () => {},
+      },
+      { initialTab: "split_bill", triggerFilePicker: false }
     );
   });
 
@@ -86,7 +91,7 @@ export function renderQuickInputWidget(container, { state, onSaved, inputId = "q
         : parsed.kind === "transfer"
           ? '<span class="badge badge-teal">Transfer Antar Akun</span>'
           : parsed.is_reward
-            ? '<span class="badge badge-amber">★ Pengeluaran Reward</span>'
+            ? '<span class="badge badge-amber">Pengeluaran Reward</span>'
             : '<span class="badge badge-neutral">Pengeluaran Harian</span>';
 
     const warningsHtml =
@@ -120,6 +125,24 @@ export function renderQuickInputWidget(container, { state, onSaved, inputId = "q
               .join("")}
           </select>
         </div>
+        ${
+          pockets.length
+            ? `
+          <div class="field field-full">
+            <label>Ambil dari Pos Terkunci (Opsional)</label>
+            <select class="select" name="locked_pocket_id">
+              <option value="">Tidak (pakai budget harian)</option>
+              ${pockets
+                .map(
+                  (p) =>
+                    `<option value="${p.id}">${escapeHtml(p.name)} (Sisa ${escapeHtml(p.remaining_amount_formatted)})</option>`
+                )
+                .join("")}
+            </select>
+          </div>
+        `
+            : ""
+        }
         <div class="field field-full">
           <label class="checkbox-row">
             <input type="checkbox" name="is_reward" ${parsed.is_reward ? "checked" : ""} />
@@ -300,20 +323,20 @@ export function renderQuickInputWidget(container, { state, onSaved, inputId = "q
           showToast(res.message || "Talangan tersimpan.", { type: "success" });
         } else {
           const feeVal = parseNominal(fd.get("fee_amount")) ?? 0;
-          const body = {
+          const res = await api.commitQuickInput({
             kind: lastParsed.kind,
             entry_date: String(fd.get("entry_date") || ""),
             amount: parsedAmount,
             description: String(fd.get("description") || ""),
             category_id: fd.get("category_id") ? Number(fd.get("category_id")) : null,
             account_id: fd.get("account_id") ? Number(fd.get("account_id")) : null,
+            locked_pocket_id: fd.get("locked_pocket_id") ? Number(fd.get("locked_pocket_id")) : null,
             is_reward: fd.get("is_reward") === "on",
             income_source: fd.get("income_source") ? String(fd.get("income_source")) : null,
             from_account_id: fd.get("from_account_id") ? Number(fd.get("from_account_id")) : null,
             to_account_id: fd.get("to_account_id") ? Number(fd.get("to_account_id")) : null,
             fee_amount: feeVal,
-          };
-          const res = await api.commitQuickInput(body);
+          });
           showToast(res.message || "Berhasil disimpan.", { type: "success" });
         }
         inputEl.value = "";
@@ -347,18 +370,11 @@ export function renderQuickInputWidget(container, { state, onSaved, inputId = "q
   const debouncedParse = debounce(runParse, 280);
   inputEl.addEventListener("input", debouncedParse);
   inputEl.addEventListener("keydown", (ev) => {
+    if (ev.isComposing) return;
     if (ev.key === "Enter") {
       ev.preventDefault();
       runParse();
     }
   });
   parseBtn.addEventListener("click", runParse);
-
-  container.querySelectorAll(".chip[data-sample]").forEach((chip) => {
-    chip.addEventListener("click", () => {
-      inputEl.value = chip.dataset.sample || "";
-      inputEl.focus();
-      runParse();
-    });
-  });
 }
