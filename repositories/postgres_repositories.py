@@ -31,6 +31,7 @@ from models.domain import (
     LockedPocket,
     MoneyAmount,
     NetWorthSnapshot,
+    PersonProfile,
     ReimbursementEntry,
     ReimbursementPayment,
     SplitBill,
@@ -48,6 +49,7 @@ from repositories.interfaces import (
     CategoryRepository,
     IncomeRepository,
     LockedPocketRepository,
+    PersonProfileRepository,
     ReconciliationRepository,
     ReimbursementRepository,
     SettingsRepository,
@@ -55,6 +57,11 @@ from repositories.interfaces import (
     TransactionRepository,
     TransferRepository,
     WealthRepository,
+)
+from services.person_ledger import (
+    clean_person_label,
+    normalize_person_key,
+    rewrite_split_bill_person_names,
 )
 from utils.date_utils import get_today_wib
 from utils.formatting import to_money_decimal, to_money_number
@@ -1593,7 +1600,33 @@ class PostgresReimbursementRepository(ReimbursementRepository):
     def update(self, entry: ReimbursementEntry) -> ReimbursementEntry:
         if entry.id is None:
             raise ValueError("ID talangan wajib tersedia.")
+        now = _utc_now()
+        new_reimb_d = to_money_decimal(entry.reimbursable_amount)
         with self._cm.cursor() as cur:
+            cur.execute(
+                "SELECT paid_amount, status, settled_at FROM public.reimbursements WHERE id = %s AND deleted_at IS NULL FOR UPDATE;",
+                (entry.id,),
+            )
+            existing = cur.fetchone()
+            if existing is None:
+                raise LookupError(f"Catatan talangan ID {entry.id} tidak ditemukan.")
+
+            paid_d = to_money_decimal(existing.get("paid_amount", 0) or 0)
+            if paid_d > Decimal("0.00"):
+                if new_reimb_d < paid_d - Decimal("0.005"):
+                    raise ValueError(
+                        "Nominal tagihan tidak boleh lebih kecil daripada total yang sudah dibayar."
+                    )
+                if paid_d >= new_reimb_d - Decimal("0.005"):
+                    next_status = "settled"
+                    next_settled_at = existing.get("settled_at") or now
+                else:
+                    next_status = "partial"
+                    next_settled_at = None
+            else:
+                next_status = str(existing["status"])
+                next_settled_at = existing.get("settled_at")
+
             cur.execute(
                 """
                 UPDATE public.reimbursements
@@ -1611,6 +1644,8 @@ class PostgresReimbursementRepository(ReimbursementRepository):
                     due_date = %s,
                     debt_category = %s,
                     split_bill_id = %s,
+                    status = %s,
+                    settled_at = %s,
                     updated_at = %s
                 WHERE id = %s AND deleted_at IS NULL
                 RETURNING id;
@@ -1623,19 +1658,19 @@ class PostgresReimbursementRepository(ReimbursementRepository):
                     entry.category_id,
                     to_money_number(entry.total_amount),
                     to_money_number(entry.personal_share),
-                    to_money_number(entry.reimbursable_amount),
+                    to_money_number(new_reimb_d),
                     int(entry.split_count),
                     entry.account_id,
                     entry.linked_transaction_id,
                     entry.due_date,
                     entry.debt_category,
                     entry.split_bill_id,
-                    _utc_now(),
+                    next_status,
+                    next_settled_at,
+                    now,
                     entry.id,
                 ),
             )
-            if cur.fetchone() is None:
-                raise LookupError(f"Catatan talangan ID {entry.id} tidak ditemukan.")
             cur.execute(f"{self._BASE_SELECT} WHERE r.id = %s;", (entry.id,))
             row = cur.fetchone()
             payments_map = self._fetch_payments_map(cur, [entry.id])
@@ -1646,7 +1681,7 @@ class PostgresReimbursementRepository(ReimbursementRepository):
         self,
         reimb_id: int,
         *,
-        account_id: int,
+        account_id: int | None,
         payment_date: date,
         amount: MoneyAmount,
         notes: str = "",
@@ -1699,7 +1734,7 @@ class PostgresReimbursementRepository(ReimbursementRepository):
                 UPDATE public.reimbursements
                 SET paid_amount = %s,
                     status = %s,
-                    settlement_account_id = %s,
+                    settlement_account_id = COALESCE(%s, settlement_account_id),
                     settlement_date = %s,
                     settled_at = %s,
                     updated_at = %s
@@ -1740,11 +1775,13 @@ class PostgresReimbursementRepository(ReimbursementRepository):
         self,
         reimb_id: int,
         *,
-        settlement_account_id: int,
+        settlement_account_id: int | None,
         settlement_date: date,
         settled_at: datetime,
+        notes: str = "Pelunasan",
     ) -> ReimbursementEntry:
         now = _utc_now()
+        clean_notes = notes.strip() or "Pelunasan"
         with self._cm.cursor() as cur:
             cur.execute(
                 "SELECT * FROM public.reimbursements WHERE id = %s AND deleted_at IS NULL FOR UPDATE;",
@@ -1758,7 +1795,10 @@ class PostgresReimbursementRepository(ReimbursementRepository):
             paid_d = to_money_decimal(existing.get("paid_amount", 0) or 0)
             remaining_d = reimb_d - paid_d
             if remaining_d > Decimal("0.00"):
-                pay_note = "Pelunasan penuh" if paid_d == Decimal("0.00") else "Pelunasan sisa"
+                if clean_notes == "Pelunasan":
+                    pay_note = "Pelunasan penuh" if paid_d == Decimal("0.00") else "Pelunasan sisa"
+                else:
+                    pay_note = clean_notes
                 cur.execute(
                     """
                     INSERT INTO public.reimbursement_payments (
@@ -1781,7 +1821,7 @@ class PostgresReimbursementRepository(ReimbursementRepository):
                 UPDATE public.reimbursements
                 SET status = 'settled',
                     paid_amount = %s,
-                    settlement_account_id = %s,
+                    settlement_account_id = COALESCE(%s, settlement_account_id),
                     settlement_date = %s,
                     settled_at = %s,
                     updated_at = %s
@@ -1837,6 +1877,27 @@ class PostgresReimbursementRepository(ReimbursementRepository):
                 (now, now, reimb_id),
             )
             return bool(cur.rowcount > 0)
+
+    def rename_counterparties(self, source_keys: list[str], target_name: str) -> int:
+        key_set = {normalize_person_key(k) for k in source_keys if normalize_person_key(k)}
+        clean_target = clean_person_label(target_name)
+        if not key_set or not clean_target:
+            return 0
+        key_set.add(normalize_person_key(clean_target))
+        now = _utc_now()
+        updated = 0
+        with self._cm.cursor() as cur:
+            cur.execute("SELECT id, counterparty FROM public.reimbursements WHERE deleted_at IS NULL;")
+            rows = cur.fetchall()
+            for row in rows:
+                current = str(row.get("counterparty") or "")
+                if normalize_person_key(current) in key_set and clean_person_label(current) != clean_target:
+                    cur.execute(
+                        "UPDATE public.reimbursements SET counterparty = %s, updated_at = %s WHERE id = %s;",
+                        (clean_target, now, int(row["id"])),
+                    )
+                    updated += 1
+        return updated
 
 
 class PostgresSplitBillRepository(SplitBillRepository):
@@ -2037,6 +2098,8 @@ class PostgresSplitBillRepository(SplitBillRepository):
     def list_known_participants(self) -> list[str]:
         names_by_lower: dict[str, str] = {}
         with self._cm.cursor() as cur:
+            cur.execute("SELECT canonical_name FROM public.person_profiles;")
+            profile_rows = cur.fetchall()
             cur.execute("SELECT participants_json FROM public.split_bills WHERE deleted_at IS NULL;")
             sb_rows = cur.fetchall()
             cur.execute(
@@ -2044,18 +2107,237 @@ class PostgresSplitBillRepository(SplitBillRepository):
             )
             reimb_rows = cur.fetchall()
 
+        for row in profile_rows:
+            clean = clean_person_label(str(row.get("canonical_name", "") or ""))
+            key = normalize_person_key(clean)
+            if clean and key != "saya":
+                names_by_lower[key] = clean
+
         for row in sb_rows:
             for raw_name in _parse_json_list(row.get("participants_json")):
-                clean = str(raw_name).strip()
-                if clean and clean.lower() != "saya":
-                    names_by_lower.setdefault(clean.lower(), clean)
+                clean = clean_person_label(str(raw_name))
+                key = normalize_person_key(clean)
+                if clean and key != "saya":
+                    names_by_lower.setdefault(key, clean)
 
         for row in reimb_rows:
-            clean = str(row.get("counterparty", "") or "").strip()
-            if clean and clean.lower() != "saya":
-                names_by_lower.setdefault(clean.lower(), clean)
+            clean = clean_person_label(str(row.get("counterparty", "") or ""))
+            key = normalize_person_key(clean)
+            if clean and key != "saya":
+                names_by_lower.setdefault(key, clean)
 
         return sorted(names_by_lower.values(), key=lambda s: s.lower())
+
+    def rename_participants(self, source_keys: list[str], target_name: str) -> int:
+        clean_target = clean_person_label(target_name)
+        if not clean_target or not source_keys:
+            return 0
+        now = _utc_now()
+        updated = 0
+        with self._cm.cursor() as cur:
+            cur.execute(
+                """
+                SELECT id, payer_type, payer_name, participants_json, shares_json
+                FROM public.split_bills
+                WHERE deleted_at IS NULL;
+                """
+            )
+            sb_rows = cur.fetchall()
+            if not sb_rows:
+                return 0
+            sb_ids = [int(r["id"]) for r in sb_rows]
+            items_map = self._fetch_items_map(cur, sb_ids)
+            for sb_row in sb_rows:
+                sb_id = int(sb_row["id"])
+                sb_items = items_map.get(sb_id, [])
+                changed, new_payer, new_parts, new_shares, new_assigns = rewrite_split_bill_person_names(
+                    payer_type=str(sb_row["payer_type"]),
+                    payer_name=str(sb_row["payer_name"]),
+                    participants=_parse_json_list(sb_row.get("participants_json")),
+                    shares=_parse_json_list(sb_row.get("shares_json")),
+                    item_assignments=[list(it.assignments) for it in sb_items],
+                    source_keys=source_keys,
+                    target_name=clean_target,
+                )
+                if not changed:
+                    continue
+                cur.execute(
+                    """
+                    UPDATE public.split_bills
+                    SET payer_name = %s,
+                        participants_json = %s,
+                        shares_json = %s,
+                        updated_at = %s
+                    WHERE id = %s;
+                    """,
+                    (
+                        new_payer,
+                        json.dumps(new_parts, ensure_ascii=False),
+                        json.dumps(new_shares, ensure_ascii=False),
+                        now,
+                        sb_id,
+                    ),
+                )
+                for it, assign_list in zip(sb_items, new_assigns):
+                    if it.id is not None:
+                        cur.execute(
+                            "UPDATE public.split_bill_items SET assignments_json = %s WHERE id = %s;",
+                            (json.dumps(assign_list, ensure_ascii=False), int(it.id)),
+                        )
+                updated += 1
+        return updated
+
+
+class PostgresPersonProfileRepository(PersonProfileRepository):
+    """Implementasi PostgreSQL untuk `public.person_profiles`."""
+
+    def __init__(self, cm: PostgresConnectionManager) -> None:
+        self._cm = cm
+
+    @staticmethod
+    def _row_to_model(row: dict[str, Any]) -> PersonProfile:
+        aliases = [
+            clean_person_label(str(a))
+            for a in _parse_json_list(row.get("aliases_json"))
+            if clean_person_label(str(a))
+        ]
+        return PersonProfile(
+            id=int(row["id"]),
+            canonical_name=str(row["canonical_name"]),
+            normalized_key=str(row["normalized_key"]),
+            aliases=aliases,
+            notes=str(row.get("notes", "") or ""),
+            created_at=_as_dt(row.get("created_at")),
+            updated_at=_as_dt(row.get("updated_at")),
+        )
+
+    def create(self, profile: PersonProfile) -> PersonProfile:
+        canonical = clean_person_label(profile.canonical_name)
+        norm_key = normalize_person_key(profile.normalized_key or canonical)
+        if not canonical or not norm_key:
+            raise ValueError("Nama utama profil orang wajib diisi.")
+        aliases_clean: list[str] = []
+        seen_alias: set[str] = {norm_key}
+        for alias in profile.aliases:
+            label = clean_person_label(alias)
+            akey = normalize_person_key(label)
+            if label and akey and akey not in seen_alias:
+                seen_alias.add(akey)
+                aliases_clean.append(label)
+        now = _utc_now()
+        with self._cm.cursor() as cur:
+            cur.execute(
+                "SELECT id FROM public.person_profiles WHERE normalized_key = %s;",
+                (norm_key,),
+            )
+            if cur.fetchone() is not None:
+                raise ValueError(f"Profil orang dengan nama '{canonical}' sudah ada.")
+            cur.execute(
+                """
+                INSERT INTO public.person_profiles (
+                    canonical_name, normalized_key, aliases_json, notes, created_at, updated_at
+                )
+                VALUES (%s, %s, %s, %s, %s, %s)
+                RETURNING *;
+                """,
+                (
+                    canonical,
+                    norm_key,
+                    json.dumps(aliases_clean, ensure_ascii=False),
+                    str(profile.notes or ""),
+                    now,
+                    now,
+                ),
+            )
+            row = cur.fetchone()
+        assert row is not None
+        return self._row_to_model(row)
+
+    def get_by_id(self, profile_id: int) -> PersonProfile | None:
+        with self._cm.cursor() as cur:
+            cur.execute("SELECT * FROM public.person_profiles WHERE id = %s;", (profile_id,))
+            row = cur.fetchone()
+        return self._row_to_model(row) if row is not None else None
+
+    def get_by_key(self, normalized_key: str) -> PersonProfile | None:
+        key = normalize_person_key(normalized_key)
+        if not key:
+            return None
+        with self._cm.cursor() as cur:
+            cur.execute("SELECT * FROM public.person_profiles WHERE normalized_key = %s;", (key,))
+            row = cur.fetchone()
+            if row is not None:
+                return self._row_to_model(row)
+            cur.execute("SELECT * FROM public.person_profiles;")
+            rows = cur.fetchall()
+        for candidate_row in rows:
+            model = self._row_to_model(candidate_row)
+            if any(normalize_person_key(a) == key for a in model.aliases):
+                return model
+        return None
+
+    def list_all(self) -> list[PersonProfile]:
+        with self._cm.cursor() as cur:
+            cur.execute("SELECT * FROM public.person_profiles ORDER BY id ASC;")
+            rows = cur.fetchall()
+        models = [self._row_to_model(r) for r in rows]
+        models.sort(key=lambda p: p.canonical_name.lower())
+        return models
+
+    def update(self, profile: PersonProfile) -> PersonProfile:
+        if profile.id is None:
+            raise ValueError("ID profil orang wajib tersedia.")
+        canonical = clean_person_label(profile.canonical_name)
+        norm_key = normalize_person_key(profile.normalized_key or canonical)
+        if not canonical or not norm_key:
+            raise ValueError("Nama utama profil orang wajib diisi.")
+        aliases_clean: list[str] = []
+        seen_alias: set[str] = {norm_key}
+        for alias in profile.aliases:
+            label = clean_person_label(alias)
+            akey = normalize_person_key(label)
+            if label and akey and akey not in seen_alias:
+                seen_alias.add(akey)
+                aliases_clean.append(label)
+        now = _utc_now()
+        with self._cm.cursor() as cur:
+            cur.execute("SELECT id FROM public.person_profiles WHERE id = %s FOR UPDATE;", (profile.id,))
+            if cur.fetchone() is None:
+                raise LookupError(f"Profil orang ID {profile.id} tidak ditemukan.")
+            cur.execute(
+                "SELECT id FROM public.person_profiles WHERE normalized_key = %s AND id <> %s;",
+                (norm_key, profile.id),
+            )
+            if cur.fetchone() is not None:
+                raise ValueError(f"Profil orang dengan nama '{canonical}' sudah ada.")
+            cur.execute(
+                """
+                UPDATE public.person_profiles
+                SET canonical_name = %s,
+                    normalized_key = %s,
+                    aliases_json = %s,
+                    notes = %s,
+                    updated_at = %s
+                WHERE id = %s
+                RETURNING *;
+                """,
+                (
+                    canonical,
+                    norm_key,
+                    json.dumps(aliases_clean, ensure_ascii=False),
+                    str(profile.notes or ""),
+                    now,
+                    profile.id,
+                ),
+            )
+            row = cur.fetchone()
+        assert row is not None
+        return self._row_to_model(row)
+
+    def delete(self, profile_id: int) -> bool:
+        with self._cm.cursor() as cur:
+            cur.execute("DELETE FROM public.person_profiles WHERE id = %s;", (profile_id,))
+            return bool(cur.rowcount > 0)
 
 
 class PostgresWealthRepository(WealthRepository):

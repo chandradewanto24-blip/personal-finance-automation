@@ -96,7 +96,15 @@ def calculate_split_bill(
 def list_split_bill_participants(
     service: BudgetControlService = Depends(get_service),
 ) -> dict[str, Any]:
-    return sanitize_payload({"participants": service.list_split_bill_participants()})
+    return sanitize_payload(
+        {
+            "participants": service.list_split_bill_participants(),
+            "known_people": [
+                {"display_name": p["display_name"], "aliases": p["aliases"]}
+                for p in service.list_known_people()
+            ],
+        }
+    )
 
 
 @router.get("")

@@ -203,6 +203,24 @@ export const api = {
   deleteReimbursement(id) {
     return request("DELETE", `/api/reimbursements/${id}`);
   },
+  settlePerson(body) {
+    return request("POST", "/api/reimbursements/settle-person", body);
+  },
+  mergePerson(body) {
+    return request("POST", "/api/reimbursements/merge-person", body);
+  },
+  listPersonProfiles() {
+    return request("GET", "/api/reimbursements/profiles");
+  },
+  createPersonProfile(body) {
+    return request("POST", "/api/reimbursements/profiles", body);
+  },
+  updatePersonProfile(id, body) {
+    return request("PUT", `/api/reimbursements/profiles/${id}`, body);
+  },
+  deletePersonProfile(id) {
+    return request("DELETE", `/api/reimbursements/profiles/${id}`);
+  },
 
   /* Dompet & Rekening */
   getWallets(params) {

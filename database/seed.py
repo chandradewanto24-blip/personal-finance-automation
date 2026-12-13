@@ -512,6 +512,7 @@ def load_dummy_data(
             conn.execute("DELETE FROM net_worth_snapshots;")
             conn.execute("DELETE FROM wealth_liabilities;")
             conn.execute("DELETE FROM wealth_assets;")
+            conn.execute("DELETE FROM person_profiles;")
             conn.execute("DELETE FROM reimbursements;")
             conn.execute("DELETE FROM budget_funding_sources;")
             conn.execute("DELETE FROM budget_allocations;")

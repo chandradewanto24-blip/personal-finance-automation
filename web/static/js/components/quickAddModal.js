@@ -2,6 +2,10 @@
 
 import { api } from "../api.js";
 import {
+  buildKnownPeopleDatalistOptions,
+  resolveAliasHint,
+} from "./debtLedger.js";
+import {
   closeDrawer,
   escapeHtml,
   formatNominalInputValue,
@@ -290,9 +294,20 @@ export function openQuickAddModal(app, { initialTab = "expense", initialDate = n
             <div class="sb-participants-bar" id="sb-participants-bar"></div>
             <div id="sb-known-suggestions" class="sb-participants-bar" style="margin-top:6px;"></div>
             <div style="display:flex;gap:8px;margin-top:8px;">
-              <input id="sb-new-person-input" type="text" class="input" placeholder="Nama teman baru (misal: Budi)" />
+              <label for="sb-new-person-input" class="visually-hidden">Tambah nama teman ke Split Bill</label>
+              <input
+                id="sb-new-person-input"
+                type="text"
+                class="input"
+                list="sb-known-people-datalist"
+                autocomplete="off"
+                placeholder="Nama teman atau alias (misal: Budi)"
+                aria-describedby="sb-alias-hint"
+              />
+              <datalist id="sb-known-people-datalist"></datalist>
               <button type="button" class="btn btn-subtle btn-sm" id="sb-add-person-btn">+ Tambah</button>
             </div>
+            <div id="sb-alias-hint" class="person-alias-hint" aria-live="polite"></div>
           </div>
 
           <!-- Daftar Item Struk -->
@@ -727,7 +742,8 @@ export function openQuickAddModal(app, { initialTab = "expense", initialDate = n
       /* ================== LOGIKA SPLIT BILL ALA GOPAY ================== */
       const sbState = {
         participants: ["Saya"],
-        knownSuggestions: [],
+        knownSuggestions: (meta.known_people || []).map((p) => p.display_name).filter(Boolean),
+        knownPeople: Array.isArray(meta.known_people) ? [...meta.known_people] : [],
         items: [{ item_name: "", qty: 1, unit_price: 0, assignments: ["Saya"] }],
         calcResult: null,
       };
@@ -749,6 +765,8 @@ export function openQuickAddModal(app, { initialTab = "expense", initialDate = n
       const sbPartBar = bodyEl.querySelector("#sb-participants-bar");
       const sbSugBar = bodyEl.querySelector("#sb-known-suggestions");
       const sbNewPersonIn = bodyEl.querySelector("#sb-new-person-input");
+      const sbKnownDatalist = bodyEl.querySelector("#sb-known-people-datalist");
+      const sbAliasHintEl = bodyEl.querySelector("#sb-alias-hint");
       const sbItemsList = bodyEl.querySelector("#sb-items-list");
       const sbTaxIn = bodyEl.querySelector("#sb-tax");
       const sbServiceIn = bodyEl.querySelector("#sb-service");
@@ -923,20 +941,40 @@ export function openQuickAddModal(app, { initialTab = "expense", initialDate = n
           : `<option value="Teman">Teman</option>`;
       }
 
+      function updateSbDatalistAndHint() {
+        if (sbKnownDatalist) {
+          sbKnownDatalist.innerHTML = buildKnownPeopleDatalistOptions(sbState.knownPeople);
+        }
+        if (sbAliasHintEl && sbNewPersonIn) {
+          const hint = resolveAliasHint(sbNewPersonIn.value, sbState.knownPeople);
+          if (hint.matched && hint.viaAlias) {
+            sbAliasHintEl.textContent = `Alias dari ${hint.canonicalName} (otomatis menyatu saat disimpan).`;
+          } else if (hint.matched) {
+            sbAliasHintEl.textContent = `Cocok dengan profil ${hint.canonicalName}.`;
+          } else {
+            sbAliasHintEl.textContent = "";
+          }
+        }
+      }
+
       function addParticipantName(rawName) {
         const clean = String(rawName || "").trim();
         if (!clean) return;
-        if (!sbState.participants.some((p) => p.toLowerCase() === clean.toLowerCase())) {
-          sbState.participants.push(clean);
+        const resolved = resolveAliasHint(clean, sbState.knownPeople);
+        const targetName = resolved.matched ? resolved.canonicalName : clean;
+        if (!sbState.participants.some((p) => p.toLowerCase() === targetName.toLowerCase())) {
+          sbState.participants.push(targetName);
           renderParticipantsBar();
           renderSplitItems();
           refreshSplitSummary();
         }
       }
 
+      sbNewPersonIn?.addEventListener("input", updateSbDatalistAndHint);
       bodyEl.querySelector("#sb-add-person-btn")?.addEventListener("click", () => {
         addParticipantName(sbNewPersonIn.value);
         sbNewPersonIn.value = "";
+        updateSbDatalistAndHint();
       });
       sbNewPersonIn?.addEventListener("keydown", (ev) => {
         if (ev.isComposing) return;
@@ -944,6 +982,7 @@ export function openQuickAddModal(app, { initialTab = "expense", initialDate = n
           ev.preventDefault();
           addParticipantName(sbNewPersonIn.value);
           sbNewPersonIn.value = "";
+          updateSbDatalistAndHint();
         }
       });
 
@@ -1250,10 +1289,15 @@ export function openQuickAddModal(app, { initialTab = "expense", initialDate = n
 
       renderParticipantsBar();
       renderSplitItems();
+      updateSbDatalistAndHint();
       api.listSplitBillParticipants()
         .then((res) => {
-          sbState.knownSuggestions = res?.participants || [];
+          sbState.knownSuggestions = res?.participants || sbState.knownSuggestions;
+          if (Array.isArray(res?.known_people)) {
+            sbState.knownPeople = res.known_people;
+          }
           renderParticipantsBar();
+          updateSbDatalistAndHint();
         })
         .catch(() => {});
 

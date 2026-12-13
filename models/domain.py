@@ -508,6 +508,19 @@ class ReimbursementEntry:
 
 
 @dataclass
+class PersonProfile:
+    """Profil kontak orang dengan nama utama, daftar alias custom, dan catatan rekening opsional."""
+
+    id: int | None
+    canonical_name: str
+    normalized_key: str = ""
+    aliases: list[str] = field(default_factory=list)
+    notes: str = ""
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+
+
+@dataclass
 class SplitBillItem:
     """Satu baris item pada struk Split Bill."""
 

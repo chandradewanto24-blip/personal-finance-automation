@@ -24,6 +24,7 @@ from models.domain import (
     LockedPocket,
     MoneyAmount,
     NetWorthSnapshot,
+    PersonProfile,
     ReimbursementEntry,
     ReimbursementPayment,
     SplitBill,
@@ -373,13 +374,13 @@ class ReimbursementRepository(ABC):
         self,
         reimb_id: int,
         *,
-        account_id: int,
+        account_id: int | None,
         payment_date: date,
         amount: MoneyAmount,
         notes: str = "",
         settled_at: datetime,
     ) -> ReimbursementEntry:
-        """Mencatat pembayaran sebagian atau penuh dan memperbarui status ('partial' / 'settled')."""
+        """Mencatat pembayaran sebagian, penuh, atau kompensasi impas dan memperbarui status ('partial' / 'settled')."""
 
     @abstractmethod
     def list_payments(self, reimb_id: int) -> list[ReimbursementPayment]:
@@ -390,9 +391,10 @@ class ReimbursementRepository(ABC):
         self,
         reimb_id: int,
         *,
-        settlement_account_id: int,
+        settlement_account_id: int | None,
         settlement_date: date,
         settled_at: datetime,
+        notes: str = "Pelunasan",
     ) -> ReimbursementEntry:
         """Menandai utang/piutang Lunas 100% beserta pembayaran sisa otomatis."""
 
@@ -403,6 +405,10 @@ class ReimbursementRepository(ABC):
     @abstractmethod
     def soft_delete(self, reimb_id: int) -> bool:
         """Menghapus catatan secara lembut (`deleted_at`)."""
+
+    @abstractmethod
+    def rename_counterparties(self, source_keys: list[str], target_name: str) -> int:
+        """Mengganti nama counterparty secara konsisten saat penggabungan atau edit profil orang."""
 
 
 class SplitBillRepository(ABC):
@@ -427,6 +433,38 @@ class SplitBillRepository(ABC):
     @abstractmethod
     def list_known_participants(self) -> list[str]:
         """Mengambil saran nama partisipan dari riwayat Split Bill dan Utang/Piutang."""
+
+    @abstractmethod
+    def rename_participants(self, source_keys: list[str], target_name: str) -> int:
+        """Memperbarui nama partisipan pada riwayat Split Bill saat nama digabung atau diubah."""
+
+
+class PersonProfileRepository(ABC):
+    """Kontrak penyimpanan profil kontak orang beserta daftar alias custom."""
+
+    @abstractmethod
+    def create(self, profile: PersonProfile) -> PersonProfile:
+        """Menyimpan profil orang baru."""
+
+    @abstractmethod
+    def get_by_id(self, profile_id: int) -> PersonProfile | None:
+        """Mengambil satu profil orang berdasarkan ID."""
+
+    @abstractmethod
+    def get_by_key(self, normalized_key: str) -> PersonProfile | None:
+        """Mencari profil orang berdasarkan kunci normalisasi atau alias."""
+
+    @abstractmethod
+    def list_all(self) -> list[PersonProfile]:
+        """Mengambil seluruh profil orang."""
+
+    @abstractmethod
+    def update(self, profile: PersonProfile) -> PersonProfile:
+        """Memperbarui profil orang dan aliasnya."""
+
+    @abstractmethod
+    def delete(self, profile_id: int) -> bool:
+        """Menghapus profil orang."""
 
 
 class WealthRepository(ABC):

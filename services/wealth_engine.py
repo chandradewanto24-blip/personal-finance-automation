@@ -9,6 +9,7 @@ Prinsip arsitektur:
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import date
 from decimal import ROUND_CEILING, Decimal
 from typing import Any
@@ -18,10 +19,12 @@ from models.domain import (
     FinancialGoal,
     FinancialRatioResult,
     NetWorthSnapshot,
+    PersonProfile,
     ReimbursementEntry,
     WealthAsset,
     WealthLiability,
 )
+from services.person_ledger import build_person_ledger
 from utils.date_utils import shift_year_month
 from utils.formatting import (
     MoneyAmount,
@@ -44,29 +47,13 @@ def compute_net_worth_breakdown(
     liabilities: list[WealthLiability],
     include_receivables: bool = True,
     include_payables: bool = True,
+    person_profiles: Sequence[PersonProfile] | None = None,
 ) -> dict[str, MoneyAmount]:
     """Menghitung rincian Kekayaan Bersih (Net Worth) secara deterministik dengan presisi 2 desimal."""
-    def _remaining_debt(entry: ReimbursementEntry) -> Decimal:
-        total_d = to_money_decimal(entry.reimbursable_amount)
-        paid_d = to_money_decimal(getattr(entry, "paid_amount", 0))
-        return max(Decimal("0.00"), total_d - paid_d)
-
-    active_receivables_d = sum(
-        (
-            _remaining_debt(r)
-            for r in reimbursements
-            if r.deleted_at is None and r.status in ("open", "partial") and r.direction == "receivable"
-        ),
-        Decimal("0.00"),
-    )
-    active_payables_d = sum(
-        (
-            _remaining_debt(r)
-            for r in reimbursements
-            if r.deleted_at is None and r.status in ("open", "partial") and r.direction == "payable"
-        ),
-        Decimal("0.00"),
-    )
+    person_ledger = build_person_ledger(reimbursements, person_profiles)
+    ledger_summary = person_ledger["summary"]
+    active_receivables_d = to_money_decimal(ledger_summary["receivable_open_total"])
+    active_payables_d = to_money_decimal(ledger_summary["payable_open_total"])
 
     wallet_cash_d = to_money_decimal(wallet_cash_balance)
     liquid_assets_d = sum(

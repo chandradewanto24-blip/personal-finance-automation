@@ -250,6 +250,29 @@ class ReimbursementPaymentRequest(BaseModel):
     notes: str = ""
 
 
+class PersonSettleRequest(BaseModel):
+    person_key: str
+    mode: str = "net_settle"  # net_settle | installment
+    account_id: int | None = None
+    amount: int | float | str | None = None
+    direction: str | None = None
+    payment_date: str | None = None
+    notes: str = ""
+    target_reimb_id: int | None = None
+
+
+class PersonMergeRequest(BaseModel):
+    source_names: list[str]
+    target_name: str
+    notes: str = ""
+
+
+class PersonProfileSaveRequest(BaseModel):
+    canonical_name: str
+    aliases: list[str] | str | None = None
+    notes: str = ""
+
+
 class SplitBillItemAssignmentInput(BaseModel):
     participant: str
     qty: float = 1.0

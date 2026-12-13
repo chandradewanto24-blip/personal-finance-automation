@@ -1152,12 +1152,35 @@ def _apply_migration_006_precision_fintech_upgrade(conn) -> None:
     )
 
 
+def _apply_migration_007_person_profiles_and_netting(conn: sqlite3.Connection) -> None:
+    """Membuat tabel person_profiles untuk profil kontak, alias custom, dan indeks nama pihak."""
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS person_profiles (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            canonical_name TEXT NOT NULL,
+            normalized_key TEXT NOT NULL UNIQUE,
+            aliases_json TEXT NOT NULL DEFAULT '[]',
+            notes TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_person_profiles_key
+            ON person_profiles (normalized_key);
+        CREATE INDEX IF NOT EXISTS idx_reimbursements_counterparty
+            ON reimbursements (deleted_at, counterparty);
+        """
+    )
+
+
 PYTHON_MIGRATIONS: tuple[tuple[str, str, object], ...] = (
     ("002", "add_period_closing_fields", _apply_migration_002_period_closing),
     ("003", "add_phase2_ledger_and_automation", _apply_migration_003_phase2_ledger),
     ("004", "add_planner_talangan_and_wealth_tables", _apply_migration_004_planner_talangan_wealth),
     ("005", "upgrade_decimal_precision_and_financial_goals", _apply_migration_005_decimal_and_financial_goals),
     ("006", "precision_fintech_upgrade", _apply_migration_006_precision_fintech_upgrade),
+    ("007", "person_profiles_and_netting", _apply_migration_007_person_profiles_and_netting),
 )
 
 

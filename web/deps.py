@@ -613,11 +613,13 @@ def serialize_projection(proj: ProjectionInsights, *, period_exists: bool = True
 
 def serialize_reimbursement_payment(p: ReimbursementPayment) -> dict[str, Any]:
     amt = to_money_number(p.amount)
+    is_offset = p.account_id is None
     return {
         "id": p.id,
         "reimbursement_id": p.reimbursement_id,
         "account_id": p.account_id,
-        "account_name": sanitize_copy(p.account_name or ""),
+        "account_name": "Impas/Kompensasi" if is_offset else sanitize_copy(p.account_name or ""),
+        "is_offset": is_offset,
         "payment_date": p.payment_date.isoformat(),
         "date_label": format_indonesian_date(p.payment_date),
         "amount": amt,
@@ -670,12 +672,47 @@ def serialize_reimbursement(item: ReimbursementEntry) -> dict[str, Any]:
         "status": item.status,
         "status_label": status_lbl,
         "settlement_account_id": item.settlement_account_id,
-        "settlement_account_name": sanitize_copy(item.settlement_account_name or ""),
+        "settlement_account_name": (
+            "Impas/Kompensasi"
+            if item.status == "settled" and item.settlement_account_id is None
+            else sanitize_copy(item.settlement_account_name or "")
+        ),
         "settlement_date": item.settlement_date.isoformat() if item.settlement_date else None,
         "settlement_date_label": format_indonesian_date(item.settlement_date) if item.settlement_date else "",
         "settled_at": _iso_dt(item.settled_at),
         "payments": [serialize_reimbursement_payment(p) for p in payments],
     }
+
+
+def serialize_person_profile(profile: Any) -> dict[str, Any]:
+    return {
+        "id": profile.id,
+        "canonical_name": sanitize_copy(profile.canonical_name),
+        "person_key": profile.normalized_key,
+        "aliases": [sanitize_copy(a) for a in profile.aliases],
+        "notes": sanitize_copy(profile.notes or ""),
+    }
+
+
+def serialize_person_ledger_group(group: dict[str, Any]) -> dict[str, Any]:
+    """Serialisasi grup saldo bersih per orang untuk JSON (item diurutkan kronologis)."""
+    items = sorted(
+        group["items"],
+        key=lambda r: (r.transaction_date, r.id or 0),
+    )
+    latest = group.get("latest_activity_date")
+    out: dict[str, Any] = {
+        k: v
+        for k, v in group.items()
+        if k not in ("items", "latest_activity_date", "display_name", "aliases", "raw_variants", "notes")
+    }
+    out["display_name"] = sanitize_copy(group["display_name"])
+    out["aliases"] = [sanitize_copy(a) for a in group.get("aliases", [])]
+    out["raw_variants"] = [sanitize_copy(a) for a in group.get("raw_variants", [])]
+    out["notes"] = sanitize_copy(group.get("notes") or "")
+    out["latest_activity_date"] = latest.isoformat() if hasattr(latest, "isoformat") else latest
+    out["items"] = [serialize_reimbursement(r) for r in items]
+    return out
 
 
 def serialize_split_bill(sb: SplitBill) -> dict[str, Any]:
@@ -1017,9 +1054,8 @@ def build_meta_payload(service: BudgetControlService, *, as_of_date: date | None
     accounts_active = service.list_accounts(active_only=True)
     locked_pockets_active = service.list_locked_pockets(active_only=True)
     all_reimbursements = service.list_reimbursements()
-    open_reimbursements = [
-        r for r in all_reimbursements if r.deleted_at is None and r.status in ("open", "partial")
-    ]
+    person_ledger = service.get_person_ledger(reimbursements=all_reimbursements)
+    person_summary = person_ledger["summary"]
     wealth_custom_cats = service.list_wealth_custom_categories()
     storage = get_storage_info(service)
 
@@ -1047,7 +1083,17 @@ def build_meta_payload(service: BudgetControlService, *, as_of_date: date | None
             ],
             "income_sources": list(DEFAULT_INCOME_SOURCES),
             "quick_samples": [],
-            "open_reimbursements_count": len(open_reimbursements),
+            "open_reimbursements_count": int(person_summary["net_active_person_count"]),
+            "active_people_count": int(person_summary["active_person_count"]),
+            "even_people_count": int(person_summary["even_person_count"]),
+            "known_people": [
+                {
+                    "person_key": p["person_key"],
+                    "display_name": sanitize_copy(p["display_name"]),
+                    "aliases": [sanitize_copy(a) for a in p["aliases"]],
+                }
+                for p in service.list_known_people()
+            ],
             "pin_enabled": bool(get_app_pin()),
             "receipt_scanner": get_receipt_scanner_info(service),
             "asset_categories": {

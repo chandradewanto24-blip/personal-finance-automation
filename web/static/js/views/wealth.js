@@ -403,7 +403,7 @@ function renderNetWorthTab(body, data, app) {
           </div>
         </div>
         <div class="compact-stat-box">
-          <div class="compact-stat-label">Piutang Aktif (${recSum.count} item)</div>
+          <div class="compact-stat-label">Piutang Aktif (${recSum.count} orang)</div>
           <div class="compact-stat-value text-pos">${escapeHtml(recSum.total_formatted)}</div>
           <label class="checkbox-row" style="margin-top:6px;font-size:0.76rem;">
             <input type="checkbox" id="toggle-wealth-rec" ${integration.include_receivables ? "checked" : ""} />
@@ -411,7 +411,7 @@ function renderNetWorthTab(body, data, app) {
           </label>
         </div>
         <div class="compact-stat-box">
-          <div class="compact-stat-label">Utang Aktif (${paySum.count} item)</div>
+          <div class="compact-stat-label">Utang Aktif (${paySum.count} orang)</div>
           <div class="compact-stat-value text-neg">${escapeHtml(paySum.total_formatted)}</div>
           <label class="checkbox-row" style="margin-top:6px;font-size:0.76rem;">
             <input type="checkbox" id="toggle-wealth-pay" ${integration.include_payables ? "checked" : ""} />
@@ -467,7 +467,7 @@ function renderNetWorthTab(body, data, app) {
         ${
           integration.include_payables && nw.payable_talangan > 0
             ? `<div class="callout callout-warn" style="margin-bottom:10px;">
-                Termasuk utang aktif dari Buku Utang/Piutang: <strong class="num">${escapeHtml(nw.payable_talangan_formatted)}</strong> (${data.open_payables.length} item).
+                Termasuk utang aktif dari Buku Utang/Piutang: <strong class="num">${escapeHtml(nw.payable_talangan_formatted)}</strong> (${paySum.count} orang bersih).
               </div>`
             : ""
         }

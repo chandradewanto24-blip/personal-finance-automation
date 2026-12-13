@@ -49,6 +49,9 @@ const state = {
   talanganFilter: "open",
   debtDirection: "all", // "all" | "receivable" | "payable"
   debtStatus: "open", // "open" | "partial" | "settled" | "all"
+  debtViewMode: "person", // "person" | "item"
+  debtSearch: "",
+  debtExpandedKeys: [],
   txFilters: { search: "", category_id: "", kind: "all", include_deleted: false },
   walletSubTab: "accounts",
   selectedCalDate: null,
@@ -421,6 +424,7 @@ const app = {
     if (options.walletFilter) state.walletFilter = options.walletFilter;
     if (options.debtDirection) state.debtDirection = options.debtDirection;
     if (options.debtStatus) state.debtStatus = options.debtStatus;
+    if (options.debtViewMode) state.debtViewMode = options.debtViewMode;
     closeDrawer();
     await renderCurrentView();
     window.scrollTo({ top: 0, behavior: "instant" });

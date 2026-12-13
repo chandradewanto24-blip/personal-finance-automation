@@ -576,7 +576,11 @@ def build_excel_workbook_bytes(
             r.due_date.isoformat() if r.due_date else "-",
             st_lbl,
             sanitize_copy(r.account_name or "-"),
-            sanitize_copy(r.settlement_account_name or "-"),
+            (
+                "Impas/Kompensasi"
+                if r.status == "settled" and r.settlement_account_id is None
+                else sanitize_copy(r.settlement_account_name or "-")
+            ),
         ]
         for col_i, val in enumerate(d_vals, start=1):
             cell = ws_debts.cell(row=dr, column=col_i, value=val)
@@ -584,6 +588,65 @@ def build_excel_workbook_bytes(
                 _apply_money_format(cell, val)
         _style_data_row(ws_debts, dr, len(debt_headers), zebra=(dr % 2 == 1))
         dr += 1
+
+    person_ledger = service.get_person_ledger(reimbursements=reimbs)
+    dr += 1
+    ws_debts.cell(row=dr, column=1, value="Ringkasan Saldo Bersih per Orang").font = _SECTION_FONT
+    dr += 1
+    net_headers = [
+        "Nama Orang",
+        "Total Piutang Aktif",
+        "Total Utang Aktif",
+        "Saldo Bersih",
+        "Status",
+        "Item Aktif",
+        "Alias",
+    ]
+    for col_i, h in enumerate(net_headers, start=1):
+        ws_debts.cell(row=dr, column=col_i, value=h)
+    _style_header_row(ws_debts, dr, len(net_headers))
+    dr += 1
+    for grp in person_ledger["people"]:
+        n_vals = [
+            sanitize_copy(grp["display_name"]),
+            grp["total_piutang_aktif"],
+            grp["total_utang_aktif"],
+            grp["saldo_bersih"],
+            sanitize_copy(grp["status_label"]),
+            grp["active_item_count"],
+            sanitize_copy(", ".join(grp.get("aliases", [])) or "-"),
+        ]
+        for col_i, val in enumerate(n_vals, start=1):
+            cell = ws_debts.cell(row=dr, column=col_i, value=val)
+            if col_i in (2, 3):
+                _apply_money_format(cell, val)
+            elif col_i == 4:
+                _apply_money_format(cell, val, signed=True)
+        _style_data_row(ws_debts, dr, len(net_headers), zebra=(dr % 2 == 1))
+        dr += 1
+
+    export_profiles = service.list_person_profiles()
+    if export_profiles:
+        dr += 1
+        ws_debts.cell(row=dr, column=1, value="Daftar Profil Orang & Alias").font = _SECTION_FONT
+        dr += 1
+        prof_headers = ["Nama Utama", "Alias", "Catatan"]
+        for col_i, h in enumerate(prof_headers, start=1):
+            ws_debts.cell(row=dr, column=col_i, value=h)
+        _style_header_row(ws_debts, dr, len(prof_headers))
+        dr += 1
+        for prof in export_profiles:
+            for col_i, val in enumerate(
+                [
+                    sanitize_copy(prof.canonical_name),
+                    sanitize_copy(", ".join(prof.aliases) or "-"),
+                    sanitize_copy(prof.notes or "-"),
+                ],
+                start=1,
+            ):
+                ws_debts.cell(row=dr, column=col_i, value=val)
+            _style_data_row(ws_debts, dr, len(prof_headers), zebra=(dr % 2 == 1))
+            dr += 1
 
     # ------------------------------------------------------------------
     # Sheet 9: Split Bill

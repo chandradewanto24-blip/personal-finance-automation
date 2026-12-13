@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from decimal import Decimal
 from datetime import date, datetime
+import re
 from typing import Any
 
 from config.settings import (
@@ -580,10 +581,15 @@ def validate_reimbursement_payment_input(
     payment_date: Any = None,
     amount: Any,
     notes: Any = "",
+    allow_null_account: bool = False,
 ) -> dict[str, Any]:
     """Memvalidasi input cicilan atau pelunasan utang dan piutang."""
-    if isinstance(account_id, bool) or not isinstance(account_id, int) or account_id <= 0:
+    if account_id is None and allow_null_account:
+        clean_account_id: int | None = None
+    elif isinstance(account_id, bool) or not isinstance(account_id, int) or account_id <= 0:
         raise ValidationError("Pilih dompet/rekening yang valid untuk mencatat pembayaran.")
+    else:
+        clean_account_id = account_id
     clean_date = (
         validate_date_value(payment_date, "Tanggal pembayaran")
         if payment_date is not None and str(payment_date).strip()
@@ -592,7 +598,7 @@ def validate_reimbursement_payment_input(
     clean_amount = validate_rupiah_amount(amount, "Nominal pembayaran", allow_zero=False)
     clean_notes = validate_description(notes)
     return {
-        "account_id": account_id,
+        "account_id": clean_account_id,
         "payment_date": clean_date,
         "amount": clean_amount,
         "notes": clean_notes,
@@ -855,4 +861,52 @@ def validate_financial_goal_input(
         "linked_pocket_id": clean_pocket,
         "linked_asset_id": clean_asset,
     }
+
+
+def validate_person_profile_input(
+    *,
+    canonical_name: Any,
+    aliases: Any = (),
+    notes: Any = "",
+) -> dict[str, Any]:
+    """Memvalidasi input profil kontak orang beserta daftar alias panggilannya."""
+    if not isinstance(canonical_name, str) or not canonical_name.strip():
+        raise ValidationError("Nama utama orang wajib diisi.")
+    clean_name = re.sub(r"\s+", " ", canonical_name.strip())
+    if len(clean_name) > 80:
+        raise ValidationError("Nama utama maksimal 80 karakter.")
+
+    if aliases is None:
+        raw_aliases: list[Any] = []
+    elif isinstance(aliases, str):
+        raw_aliases = [part for part in aliases.split(",")]
+    elif isinstance(aliases, (list, tuple, set)):
+        raw_aliases = list(aliases)
+    else:
+        raise ValidationError("Daftar alias harus berupa daftar teks atau teks dipisah koma.")
+
+    clean_aliases: list[str] = []
+    seen_keys: set[str] = {clean_name.casefold()}
+    for raw_alias in raw_aliases:
+        alias_text = re.sub(r"\s+", " ", str(raw_alias or "").strip())
+        if not alias_text:
+            continue
+        if len(alias_text) > 80:
+            raise ValidationError("Setiap nama alias maksimal 80 karakter.")
+        alias_key = alias_text.casefold()
+        if alias_key in seen_keys:
+            continue
+        seen_keys.add(alias_key)
+        clean_aliases.append(alias_text)
+
+    if len(clean_aliases) > 50:
+        raise ValidationError("Maksimal 50 alias per profil orang.")
+
+    clean_notes = validate_description(notes)
+    return {
+        "canonical_name": clean_name,
+        "aliases": clean_aliases,
+        "notes": clean_notes,
+    }
+
 

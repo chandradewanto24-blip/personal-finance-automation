@@ -10,6 +10,7 @@ import {
   confirmDialog,
   escapeHtml,
   formatRupiah,
+  formatSignedRupiah,
   showToast,
 } from "../utils.js";
 
@@ -307,9 +308,9 @@ function renderDashboardSummaryTab(body, data, rootContainer, app) {
           <span class="wallet-kpi-sub">Hadiah terpisah harian</span>
         </button>
         <button type="button" class="wallet-kpi-card" id="btn-dash-debts-card">
-          <span class="wallet-kpi-label">Piutang & Utang Aktif</span>
-          <span class="wallet-kpi-val text-pos">${escapeHtml(ledger.active_receivables_total_formatted || "Rp0")}</span>
-          <span class="wallet-kpi-sub">Utang aktif: ${escapeHtml(ledger.active_payables_total_formatted || "Rp0")}</span>
+          <span class="wallet-kpi-label">Utang & Piutang (Bersih)</span>
+          <span class="wallet-kpi-val ${Number(ledger.active_receivables_total || 0) - Number(ledger.active_payables_total || 0) < 0 ? "text-neg" : "text-pos"}">${escapeHtml(formatSignedRupiah(Number(ledger.active_receivables_total || 0) - Number(ledger.active_payables_total || 0)))}</span>
+          <span class="wallet-kpi-sub">Piutang ${escapeHtml(ledger.active_receivables_total_formatted || "Rp0")} | Utang ${escapeHtml(ledger.active_payables_total_formatted || "Rp0")}</span>
         </button>
       </div>
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, Query
 
 from services.budget_service import BudgetControlService
-from utils.formatting import format_rupiah, format_signed_rupiah, sum_money, to_money_decimal, to_money_number
+from utils.formatting import format_rupiah
 from web.deps import (
     get_service,
     parse_iso_date,
@@ -13,10 +13,15 @@ from web.deps import (
     sanitize_payload,
     serialize_account,
     serialize_ledger_summary,
+    serialize_person_ledger_group,
+    serialize_person_profile,
     serialize_reimbursement,
     trigger_sheets_sync_after_write,
 )
 from web.schemas import (
+    PersonMergeRequest,
+    PersonProfileSaveRequest,
+    PersonSettleRequest,
     ReimbursementCreateRequest,
     ReimbursementPaymentRequest,
     ReimbursementSettleRequest,
@@ -27,51 +32,211 @@ router = APIRouter(prefix="/api/reimbursements", tags=["reimbursements"])
 
 
 def _build_reimbursement_summary(service: BudgetControlService) -> dict:
-    all_items = service.list_reimbursements()
-    open_items = [r for r in all_items if r.status in ("open", "partial")]
-    settled_items = [r for r in all_items if r.status == "settled"]
+    """Ringkasan KPI berbasis saldo bersih per orang (auto-netting)."""
+    return dict(service.get_person_ledger()["summary"])
 
-    def _rem(entry) -> float | int:
-        rem_d = max(
-            to_money_decimal(0),
-            to_money_decimal(entry.reimbursable_amount) - to_money_decimal(getattr(entry, "paid_amount", 0)),
-        )
-        return to_money_number(rem_d)
 
-    rec_open = sum_money(_rem(r) for r in open_items if r.direction == "receivable")
-    pay_open = sum_money(_rem(r) for r in open_items if r.direction == "payable")
-    net_open = to_money_number(to_money_decimal(rec_open) - to_money_decimal(pay_open))
-    return {
-        "total_count": len(all_items),
-        "open_count": len(open_items),
-        "partial_count": sum(1 for r in all_items if r.status == "partial"),
-        "settled_count": len(settled_items),
-        "receivable_open_count": sum(1 for r in open_items if r.direction == "receivable"),
-        "payable_open_count": sum(1 for r in open_items if r.direction == "payable"),
-        "receivable_open_total": rec_open,
-        "receivable_open_formatted": format_rupiah(rec_open),
-        "payable_open_total": pay_open,
-        "payable_open_formatted": format_rupiah(pay_open),
-        "net_open_total": net_open,
-        "net_open_formatted": format_signed_rupiah(net_open),
-    }
+def _filter_people(
+    people: list[dict],
+    *,
+    status: str | None,
+    direction: str | None,
+    search: str | None,
+) -> list[dict]:
+    needle = (search or "").strip().lower()
+    out: list[dict] = []
+    for grp in people:
+        if status == "settled" and grp["active_item_count"] > 0:
+            continue
+        if status in ("open", "partial") and grp["active_item_count"] == 0:
+            continue
+        if direction == "receivable" and grp["net_direction"] != "receivable":
+            continue
+        if direction == "payable" and grp["net_direction"] != "payable":
+            continue
+        if needle:
+            hay = " ".join([grp["display_name"], *grp.get("aliases", []), *grp.get("raw_variants", [])]).lower()
+            if needle not in hay:
+                continue
+        out.append(grp)
+    return out
 
 
 @router.get("")
 def list_reimbursements(
     status: str | None = Query(default=None),
     direction: str | None = Query(default=None),
+    search: str | None = Query(default=None),
     service: BudgetControlService = Depends(get_service),
 ) -> dict:
     clean_status = status if status in ("open", "partial", "settled") else None
     clean_direction = direction if direction in ("receivable", "payable") else None
     items = service.list_reimbursements(status=clean_status, direction=clean_direction)
     accounts = service.list_accounts(active_only=True)
+    profiles = service.list_person_profiles()
+    ledger = service.get_person_ledger(profiles=profiles)
+    people = _filter_people(
+        ledger["people"], status=clean_status, direction=clean_direction, search=search
+    )
     return sanitize_payload(
         {
             "items": [serialize_reimbursement(item) for item in items],
-            "summary": _build_reimbursement_summary(service),
+            "people": [serialize_person_ledger_group(g) for g in people],
+            "profiles": [serialize_person_profile(p) for p in profiles],
+            "known_people": [
+                {
+                    "person_key": p["person_key"],
+                    "display_name": p["display_name"],
+                    "aliases": p["aliases"],
+                }
+                for p in service.list_known_people()
+            ],
+            "summary": ledger["summary"],
             "accounts": [serialize_account(a) for a in accounts],
+        }
+    )
+
+
+@router.post("/settle-person")
+def settle_person(
+    body: PersonSettleRequest,
+    service: BudgetControlService = Depends(get_service),
+) -> dict:
+    pay_dt = (
+        parse_iso_date(body.payment_date, field_name="Tanggal pembayaran")
+        if body.payment_date and str(body.payment_date).strip()
+        else None
+    )
+    amt = (
+        parse_rupiah_input(body.amount, "Nominal cicilan", allow_zero=False)
+        if body.amount is not None and str(body.amount).strip() != ""
+        else None
+    )
+    result = service.settle_person(
+        person_key=body.person_key,
+        mode=body.mode,
+        account_id=body.account_id,
+        amount=amt,
+        direction=body.direction,
+        payment_date=pay_dt,
+        notes=body.notes,
+        target_reimb_id=body.target_reimb_id,
+    )
+    trigger_sheets_sync_after_write(service, reason="settle_person")
+    name = result["display_name"]
+    cash = result["cash_amount"]
+    offset = result["offset_amount"]
+    if result["mode"] == "installment":
+        if result["net_direction"] == "receivable":
+            msg = f"Cicilan {format_rupiah(cash)} dari {name} dicatat dan dialokasikan ke item terlama."
+        else:
+            msg = f"Pembayaran cicilan {format_rupiah(cash)} ke {name} dicatat dan dialokasikan ke item terlama."
+    elif cash > 0 and offset > 0:
+        verb = "diterima dari" if result["net_direction"] == "receivable" else "dibayar ke"
+        msg = (
+            f"Lunas bersih. {format_rupiah(offset)} saling dikompensasi, "
+            f"sisa {format_rupiah(cash)} {verb} {name} lewat dompet pilihan."
+        )
+    elif cash > 0:
+        verb = "diterima dari" if result["net_direction"] == "receivable" else "dibayar ke"
+        msg = f"Lunas bersih. {format_rupiah(cash)} {verb} {name} lewat dompet pilihan."
+    else:
+        msg = f"Impas (Rp0). Seluruh catatan {name} ditandai Lunas tanpa mengubah saldo dompet."
+    return sanitize_payload(
+        {
+            "result": result,
+            "summary": _build_reimbursement_summary(service),
+            "ledger_summary": serialize_ledger_summary(service.get_ledger_summary()),
+            "message": msg,
+        }
+    )
+
+
+@router.post("/merge-person")
+def merge_person(
+    body: PersonMergeRequest,
+    service: BudgetControlService = Depends(get_service),
+) -> dict:
+    result = service.merge_persons(
+        source_names=list(body.source_names),
+        target_name=body.target_name,
+        notes=body.notes if body.notes.strip() else None,
+    )
+    trigger_sheets_sync_after_write(service, reason="merge_person")
+    profile = result.get("profile")
+    return sanitize_payload(
+        {
+            "target_name": result["target_name"],
+            "person_key": result["person_key"],
+            "aliases": result["aliases"],
+            "profile": serialize_person_profile(profile) if profile is not None else None,
+            "updated_reimbursements": result["updated_reimbursements"],
+            "updated_split_bills": result["updated_split_bills"],
+            "summary": _build_reimbursement_summary(service),
+            "message": (
+                f"Nama digabungkan ke {result['target_name']}. "
+                f"{result['updated_reimbursements']} catatan dipindahkan dan alias tersimpan permanen."
+            ),
+        }
+    )
+
+
+@router.get("/profiles")
+def list_profiles(service: BudgetControlService = Depends(get_service)) -> dict:
+    return sanitize_payload(
+        {"profiles": [serialize_person_profile(p) for p in service.list_person_profiles()]}
+    )
+
+
+@router.post("/profiles")
+def create_profile(
+    body: PersonProfileSaveRequest,
+    service: BudgetControlService = Depends(get_service),
+) -> dict:
+    created = service.create_person_profile(
+        canonical_name=body.canonical_name, aliases=body.aliases or [], notes=body.notes
+    )
+    trigger_sheets_sync_after_write(service, reason="person_profile")
+    return sanitize_payload(
+        {
+            "profile": serialize_person_profile(created),
+            "message": f"Profil {created.canonical_name} tersimpan.",
+        }
+    )
+
+
+@router.put("/profiles/{profile_id}")
+def update_profile(
+    profile_id: int,
+    body: PersonProfileSaveRequest,
+    service: BudgetControlService = Depends(get_service),
+) -> dict:
+    updated = service.update_person_profile(
+        profile_id, canonical_name=body.canonical_name, aliases=body.aliases or [], notes=body.notes
+    )
+    trigger_sheets_sync_after_write(service, reason="person_profile")
+    return sanitize_payload(
+        {
+            "profile": serialize_person_profile(updated),
+            "summary": _build_reimbursement_summary(service),
+            "message": f"Profil {updated.canonical_name} diperbarui.",
+        }
+    )
+
+
+@router.delete("/profiles/{profile_id}")
+def delete_profile(
+    profile_id: int,
+    service: BudgetControlService = Depends(get_service),
+) -> dict:
+    if not service.delete_person_profile(profile_id):
+        raise LookupError("Profil orang tidak ditemukan.")
+    trigger_sheets_sync_after_write(service, reason="person_profile")
+    return sanitize_payload(
+        {
+            "deleted": True,
+            "summary": _build_reimbursement_summary(service),
+            "message": "Profil dihapus. Catatan utang/piutang tetap tersimpan.",
         }
     )
 

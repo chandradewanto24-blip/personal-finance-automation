@@ -24,6 +24,7 @@ from models.domain import (
     LockedPocket,
     MoneyAmount,
     NetWorthSnapshot,
+    PersonProfile,
     ReimbursementEntry,
     ReimbursementPayment,
     SplitBill,
@@ -41,6 +42,7 @@ from repositories.interfaces import (
     CategoryRepository,
     IncomeRepository,
     LockedPocketRepository,
+    PersonProfileRepository,
     ReconciliationRepository,
     ReimbursementRepository,
     SettingsRepository,
@@ -48,6 +50,11 @@ from repositories.interfaces import (
     TransactionRepository,
     TransferRepository,
     WealthRepository,
+)
+from services.person_ledger import (
+    clean_person_label,
+    normalize_person_key,
+    rewrite_split_bill_person_names,
 )
 from utils.date_utils import get_today_wib
 from utils.formatting import to_money_decimal, to_money_number
@@ -1869,7 +1876,7 @@ class SQLiteReimbursementRepository(ReimbursementRepository):
         self,
         reimb_id: int,
         *,
-        account_id: int,
+        account_id: int | None,
         payment_date: date,
         amount: MoneyAmount,
         notes: str = "",
@@ -1883,7 +1890,7 @@ class SQLiteReimbursementRepository(ReimbursementRepository):
         with self._cm.connection() as conn:
             existing = conn.execute(
                 """
-                SELECT reimbursable_amount, paid_amount
+                SELECT reimbursable_amount, paid_amount, status
                 FROM reimbursements
                 WHERE id = ? AND deleted_at IS NULL;
                 """,
@@ -1894,6 +1901,8 @@ class SQLiteReimbursementRepository(ReimbursementRepository):
 
             reimb_d = to_money_decimal(existing["reimbursable_amount"])
             paid_d = to_money_decimal(existing["paid_amount"])
+            if str(existing["status"]) == "settled" or paid_d >= reimb_d - Decimal("0.005"):
+                raise ValueError("Catatan utang/piutang ini sudah berstatus Lunas.")
             new_paid_d = paid_d + amount_d
             if new_paid_d > reimb_d + Decimal("0.005"):
                 raise ValueError("Nominal pembayaran melebihi sisa tagihan yang belum lunas.")
@@ -1924,7 +1933,7 @@ class SQLiteReimbursementRepository(ReimbursementRepository):
                 UPDATE reimbursements
                 SET paid_amount = ?,
                     status = ?,
-                    settlement_account_id = ?,
+                    settlement_account_id = COALESCE(?, settlement_account_id),
                     settlement_date = ?,
                     settled_at = ?,
                     updated_at = ?
@@ -1952,13 +1961,15 @@ class SQLiteReimbursementRepository(ReimbursementRepository):
         self,
         reimb_id: int,
         *,
-        settlement_account_id: int,
+        settlement_account_id: int | None,
         settlement_date: date,
         settled_at: datetime,
+        notes: str = "Pelunasan",
     ) -> ReimbursementEntry:
         now_iso = _utc_now_iso()
         settle_date_iso = settlement_date.isoformat()
         settled_at_iso = settled_at.isoformat(timespec="seconds")
+        clean_notes = notes.strip() or "Pelunasan"
         with self._cm.connection() as conn:
             existing = conn.execute(
                 """
@@ -1987,7 +1998,7 @@ class SQLiteReimbursementRepository(ReimbursementRepository):
                         settlement_account_id,
                         settle_date_iso,
                         to_money_number(remaining_d),
-                        "Pelunasan",
+                        clean_notes,
                         now_iso,
                     ),
                 )
@@ -1997,7 +2008,7 @@ class SQLiteReimbursementRepository(ReimbursementRepository):
                 UPDATE reimbursements
                 SET status = 'settled',
                     paid_amount = ?,
-                    settlement_account_id = ?,
+                    settlement_account_id = COALESCE(?, settlement_account_id),
                     settlement_date = ?,
                     settled_at = ?,
                     updated_at = ?
@@ -2061,6 +2072,28 @@ class SQLiteReimbursementRepository(ReimbursementRepository):
                 (now_iso, now_iso, reimb_id),
             )
         return cursor.rowcount > 0
+
+    def rename_counterparties(self, source_keys: list[str], target_name: str) -> int:
+        key_set = {normalize_person_key(k) for k in source_keys if normalize_person_key(k)}
+        clean_target = clean_person_label(target_name)
+        if not key_set or not clean_target:
+            return 0
+        key_set.add(normalize_person_key(clean_target))
+        now_iso = _utc_now_iso()
+        updated = 0
+        with self._cm.connection() as conn:
+            rows = conn.execute(
+                "SELECT id, counterparty FROM reimbursements WHERE deleted_at IS NULL;"
+            ).fetchall()
+            for row in rows:
+                current = str(row["counterparty"] or "")
+                if normalize_person_key(current) in key_set and clean_person_label(current) != clean_target:
+                    conn.execute(
+                        "UPDATE reimbursements SET counterparty = ?, updated_at = ? WHERE id = ?;",
+                        (clean_target, now_iso, int(row["id"])),
+                    )
+                    updated += 1
+        return updated
 
 
 class SQLiteSplitBillRepository(SplitBillRepository):
@@ -2274,6 +2307,9 @@ class SQLiteSplitBillRepository(SplitBillRepository):
     def list_known_participants(self) -> list[str]:
         seen: dict[str, str] = {}
         with self._cm.connection() as conn:
+            profile_rows = conn.execute(
+                "SELECT canonical_name FROM person_profiles;"
+            ).fetchall()
             sb_rows = conn.execute(
                 "SELECT participants_json FROM split_bills WHERE deleted_at IS NULL;"
             ).fetchall()
@@ -2285,18 +2321,249 @@ class SQLiteSplitBillRepository(SplitBillRepository):
                 """
             ).fetchall()
 
+        for row in profile_rows:
+            clean = clean_person_label(str(row["canonical_name"]))
+            key = normalize_person_key(clean)
+            if clean and key != "saya":
+                seen[key] = clean
+
         for row in sb_rows:
             for raw_name in _parse_json_list(row["participants_json"]):
-                clean = str(raw_name).strip()
-                if clean and clean.lower() != "saya":
-                    seen.setdefault(clean.lower(), clean)
+                clean = clean_person_label(str(raw_name))
+                key = normalize_person_key(clean)
+                if clean and key != "saya":
+                    seen.setdefault(key, clean)
 
         for row in reimb_rows:
-            clean = str(row["counterparty"]).strip()
-            if clean and clean.lower() != "saya":
-                seen.setdefault(clean.lower(), clean)
+            clean = clean_person_label(str(row["counterparty"]))
+            key = normalize_person_key(clean)
+            if clean and key != "saya":
+                seen.setdefault(key, clean)
 
         return sorted(seen.values(), key=lambda s: s.lower())
+
+    def rename_participants(self, source_keys: list[str], target_name: str) -> int:
+        clean_target = clean_person_label(target_name)
+        if not clean_target or not source_keys:
+            return 0
+        now_iso = _utc_now_iso()
+        updated = 0
+        with self._cm.connection() as conn:
+            sb_rows = conn.execute(
+                """
+                SELECT id, payer_type, payer_name, participants_json, shares_json
+                FROM split_bills
+                WHERE deleted_at IS NULL;
+                """
+            ).fetchall()
+            if not sb_rows:
+                return 0
+            sb_ids = [int(r["id"]) for r in sb_rows]
+            items_map = self._fetch_items_map(conn, sb_ids)
+            for sb_row in sb_rows:
+                sb_id = int(sb_row["id"])
+                sb_items = items_map.get(sb_id, [])
+                changed, new_payer, new_parts, new_shares, new_assigns = rewrite_split_bill_person_names(
+                    payer_type=str(sb_row["payer_type"]),
+                    payer_name=str(sb_row["payer_name"]),
+                    participants=_parse_json_list(sb_row["participants_json"]),
+                    shares=_parse_json_list(sb_row["shares_json"]),
+                    item_assignments=[list(it.assignments) for it in sb_items],
+                    source_keys=source_keys,
+                    target_name=clean_target,
+                )
+                if not changed:
+                    continue
+                conn.execute(
+                    """
+                    UPDATE split_bills
+                    SET payer_name = ?,
+                        participants_json = ?,
+                        shares_json = ?,
+                        updated_at = ?
+                    WHERE id = ?;
+                    """,
+                    (
+                        new_payer,
+                        json.dumps(new_parts, ensure_ascii=False),
+                        json.dumps(new_shares, ensure_ascii=False),
+                        now_iso,
+                        sb_id,
+                    ),
+                )
+                for it, assign_list in zip(sb_items, new_assigns):
+                    if it.id is not None:
+                        conn.execute(
+                            "UPDATE split_bill_items SET assignments_json = ? WHERE id = ?;",
+                            (json.dumps(assign_list, ensure_ascii=False), int(it.id)),
+                        )
+                updated += 1
+        return updated
+
+
+class SQLitePersonProfileRepository(PersonProfileRepository):
+    """Implementasi SQLite untuk `person_profiles` (kontak orang dan alias panggilan custom)."""
+
+    def __init__(self, conn_manager: SQLiteConnectionManager) -> None:
+        self._cm = conn_manager
+
+    @staticmethod
+    def _row_to_model(row: sqlite3.Row) -> PersonProfile:
+        aliases = [
+            clean_person_label(str(a))
+            for a in _parse_json_list(row["aliases_json"])
+            if clean_person_label(str(a))
+        ]
+        return PersonProfile(
+            id=int(row["id"]),
+            canonical_name=str(row["canonical_name"]),
+            normalized_key=str(row["normalized_key"]),
+            aliases=aliases,
+            notes=str(row["notes"] or ""),
+            created_at=_parse_dt(row["created_at"]),
+            updated_at=_parse_dt(row["updated_at"]),
+        )
+
+    def create(self, profile: PersonProfile) -> PersonProfile:
+        canonical = clean_person_label(profile.canonical_name)
+        norm_key = normalize_person_key(profile.normalized_key or canonical)
+        if not canonical or not norm_key:
+            raise ValueError("Nama utama profil orang wajib diisi.")
+        aliases_clean: list[str] = []
+        seen_alias: set[str] = {norm_key}
+        for alias in profile.aliases:
+            label = clean_person_label(alias)
+            akey = normalize_person_key(label)
+            if label and akey and akey not in seen_alias:
+                seen_alias.add(akey)
+                aliases_clean.append(label)
+        now_iso = _utc_now_iso()
+        with self._cm.connection() as conn:
+            dup = conn.execute(
+                "SELECT id FROM person_profiles WHERE normalized_key = ?;",
+                (norm_key,),
+            ).fetchone()
+            if dup is not None:
+                raise ValueError(f"Profil orang dengan nama '{canonical}' sudah ada.")
+            cursor = conn.execute(
+                """
+                INSERT INTO person_profiles (
+                    canonical_name, normalized_key, aliases_json, notes, created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?);
+                """,
+                (
+                    canonical,
+                    norm_key,
+                    json.dumps(aliases_clean, ensure_ascii=False),
+                    str(profile.notes or ""),
+                    now_iso,
+                    now_iso,
+                ),
+            )
+            new_id = int(cursor.lastrowid)
+            row = conn.execute(
+                "SELECT * FROM person_profiles WHERE id = ?;",
+                (new_id,),
+            ).fetchone()
+        assert row is not None
+        return self._row_to_model(row)
+
+    def get_by_id(self, profile_id: int) -> PersonProfile | None:
+        with self._cm.connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM person_profiles WHERE id = ?;",
+                (profile_id,),
+            ).fetchone()
+        return self._row_to_model(row) if row is not None else None
+
+    def get_by_key(self, normalized_key: str) -> PersonProfile | None:
+        key = normalize_person_key(normalized_key)
+        if not key:
+            return None
+        with self._cm.connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM person_profiles WHERE normalized_key = ?;",
+                (key,),
+            ).fetchone()
+            if row is not None:
+                return self._row_to_model(row)
+            rows = conn.execute("SELECT * FROM person_profiles;").fetchall()
+        for candidate_row in rows:
+            model = self._row_to_model(candidate_row)
+            if any(normalize_person_key(a) == key for a in model.aliases):
+                return model
+        return None
+
+    def list_all(self) -> list[PersonProfile]:
+        with self._cm.connection() as conn:
+            rows = conn.execute("SELECT * FROM person_profiles ORDER BY id ASC;").fetchall()
+        models = [self._row_to_model(r) for r in rows]
+        models.sort(key=lambda p: p.canonical_name.lower())
+        return models
+
+    def update(self, profile: PersonProfile) -> PersonProfile:
+        if profile.id is None:
+            raise ValueError("ID profil orang wajib tersedia.")
+        canonical = clean_person_label(profile.canonical_name)
+        norm_key = normalize_person_key(profile.normalized_key or canonical)
+        if not canonical or not norm_key:
+            raise ValueError("Nama utama profil orang wajib diisi.")
+        aliases_clean: list[str] = []
+        seen_alias: set[str] = {norm_key}
+        for alias in profile.aliases:
+            label = clean_person_label(alias)
+            akey = normalize_person_key(label)
+            if label and akey and akey not in seen_alias:
+                seen_alias.add(akey)
+                aliases_clean.append(label)
+        now_iso = _utc_now_iso()
+        with self._cm.connection() as conn:
+            existing = conn.execute(
+                "SELECT id FROM person_profiles WHERE id = ?;",
+                (profile.id,),
+            ).fetchone()
+            if existing is None:
+                raise LookupError(f"Profil orang ID {profile.id} tidak ditemukan.")
+            dup = conn.execute(
+                "SELECT id FROM person_profiles WHERE normalized_key = ? AND id != ?;",
+                (norm_key, profile.id),
+            ).fetchone()
+            if dup is not None:
+                raise ValueError(f"Profil orang dengan nama '{canonical}' sudah ada.")
+            conn.execute(
+                """
+                UPDATE person_profiles
+                SET canonical_name = ?,
+                    normalized_key = ?,
+                    aliases_json = ?,
+                    notes = ?,
+                    updated_at = ?
+                WHERE id = ?;
+                """,
+                (
+                    canonical,
+                    norm_key,
+                    json.dumps(aliases_clean, ensure_ascii=False),
+                    str(profile.notes or ""),
+                    now_iso,
+                    profile.id,
+                ),
+            )
+            row = conn.execute(
+                "SELECT * FROM person_profiles WHERE id = ?;",
+                (profile.id,),
+            ).fetchone()
+        assert row is not None
+        return self._row_to_model(row)
+
+    def delete(self, profile_id: int) -> bool:
+        with self._cm.connection() as conn:
+            cursor = conn.execute(
+                "DELETE FROM person_profiles WHERE id = ?;",
+                (profile_id,),
+            )
+        return cursor.rowcount > 0
 
 
 class SQLiteWealthRepository(WealthRepository):

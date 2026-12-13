@@ -234,6 +234,9 @@ WEALTH_ASSET_HEADERS: list[str] = [
     "Catatan",
 ]
 
+SECTION_PERSON_PROFILES_MARKER = "PROFIL_ORANG_KONTAK"
+PERSON_PROFILE_HEADERS: list[str] = ["ID", "Nama Utama", "Alias", "Catatan"]
+OFFSET_ACCOUNT_LABEL = "Impas/Kompensasi"
 SECTION_LIABILITIES_MARKER = "DAFTAR_UTANG"
 SECTION_SNAPSHOTS_MARKER = "SNAPSHOT_NET_WORTH"
 SECTION_GOALS_MARKER = "TARGET_FINANSIAL"
@@ -336,6 +339,9 @@ REASON_TABS_MAP: dict[str, tuple[str, ...]] = {
     "settle_reimbursement": (TAB_SUMMARY, TAB_CALENDAR, TAB_TRANSACTIONS, TAB_ACCOUNTS, TAB_REIMBURSEMENTS),
     "unsettle_reimbursement": (TAB_SUMMARY, TAB_CALENDAR, TAB_TRANSACTIONS, TAB_ACCOUNTS, TAB_REIMBURSEMENTS),
     "delete_reimbursement": (TAB_SUMMARY, TAB_CALENDAR, TAB_TRANSACTIONS, TAB_ACCOUNTS, TAB_REIMBURSEMENTS),
+    "settle_person": (TAB_SUMMARY, TAB_CALENDAR, TAB_TRANSACTIONS, TAB_ACCOUNTS, TAB_REIMBURSEMENTS),
+    "merge_person": (TAB_SUMMARY, TAB_CALENDAR, TAB_TRANSACTIONS, TAB_ACCOUNTS, TAB_REIMBURSEMENTS, TAB_SPLIT_BILLS),
+    "person_profile": (TAB_REIMBURSEMENTS, TAB_SPLIT_BILLS),
     "split_bill": (TAB_SUMMARY, TAB_CALENDAR, TAB_TRANSACTIONS, TAB_ACCOUNTS, TAB_REIMBURSEMENTS, TAB_SPLIT_BILLS),
     "save_wealth_asset": (TAB_WEALTH,),
     "asset_movement": (TAB_ACCOUNTS, TAB_WEALTH),
@@ -1171,7 +1177,8 @@ def _build_sheet_payloads(
                 {
                     "date": pay.payment_date.isoformat(),
                     "amount": to_money_number(pay.amount),
-                    "account": _clean_text(pay.account_name or ""),
+                    "account": OFFSET_ACCOUNT_LABEL if pay.account_id is None else _clean_text(pay.account_name or ""),
+                    "is_offset": pay.account_id is None,
                     "notes": _clean_text(pay.notes),
                 }
                 for pay in r.payments
@@ -1189,7 +1196,11 @@ def _build_sheet_payloads(
                     int(r.split_count),
                     _clean_text(r.account_name or ""),
                     status_lbl,
-                    _clean_text(r.settlement_account_name or ""),
+                    (
+                        OFFSET_ACCOUNT_LABEL
+                        if r.status == "settled" and r.settlement_account_id is None
+                        else _clean_text(r.settlement_account_name or "")
+                    ),
                     r.settlement_date.isoformat() if r.settlement_date else "",
                     to_money_number(r.paid_amount),
                     r.due_date.isoformat() if r.due_date else "",
@@ -1198,6 +1209,20 @@ def _build_sheet_payloads(
                     json.dumps(payments_payload, ensure_ascii=False) if payments_payload else "",
                 ]
             )
+        profiles_export = service.list_person_profiles()
+        if profiles_export:
+            reimb_rows.append([])
+            reimb_rows.append([SECTION_PERSON_PROFILES_MARKER])
+            reimb_rows.append(PERSON_PROFILE_HEADERS)
+            for prof in profiles_export:
+                reimb_rows.append(
+                    [
+                        int(prof.id) if prof.id is not None else "",
+                        _clean_text(prof.canonical_name),
+                        ", ".join(_clean_text(a) for a in prof.aliases),
+                        _clean_text(prof.notes),
+                    ]
+                )
         result[TAB_REIMBURSEMENTS] = reimb_rows
 
     # ------------------------------------------------------------------
@@ -1580,6 +1605,8 @@ def _parse_reimbursements_sheet(rows: list[list[str]]) -> list[dict[str, Any]]:
         row = [c.strip() for c in raw_row]
         if not any(row):
             continue
+        if row[0] == SECTION_PERSON_PROFILES_MARKER:
+            break
         if idx == 0 and row[0].lower() in ("tanggal", "date"):
             continue
         dt = _parse_date_cell(row[0] if len(row) > 0 else "")
@@ -1642,6 +1669,37 @@ def _parse_reimbursements_sheet(rows: list[list[str]]) -> list[dict[str, Any]]:
             }
         )
     return entries
+
+
+def _is_offset_label(value: str | None) -> bool:
+    return (value or "").strip().lower() == OFFSET_ACCOUNT_LABEL.lower()
+
+
+def _parse_person_profiles_section(rows: list[list[str]]) -> list[dict[str, Any]]:
+    """Mengurai blok PROFIL_ORANG_KONTAK pada tab Utang_Piutang."""
+    profiles: list[dict[str, Any]] = []
+    in_section = False
+    for raw_row in rows:
+        row = [c.strip() for c in raw_row]
+        if not any(row):
+            continue
+        if row[0] == SECTION_PERSON_PROFILES_MARKER:
+            in_section = True
+            continue
+        if not in_section:
+            continue
+        if row[0].lower() == "id" and len(row) > 1 and row[1].lower() == "nama utama":
+            continue
+        name = _clean_text(row[1] if len(row) > 1 else "")
+        if not name:
+            continue
+        aliases = [
+            _clean_text(a) for a in (row[2] if len(row) > 2 else "").split(",") if _clean_text(a)
+        ]
+        profiles.append(
+            {"canonical_name": name, "aliases": aliases, "notes": _clean_text(row[3] if len(row) > 3 else "")}
+        )
+    return profiles
 
 
 def _parse_split_bills_sheet(rows: list[list[str]]) -> list[dict[str, Any]]:
@@ -2027,6 +2085,7 @@ def _clear_sqlite_operational_tables(db_path: Path) -> None:
         conn.execute("DELETE FROM net_worth_snapshots;")
         conn.execute("DELETE FROM wealth_liabilities;")
         conn.execute("DELETE FROM wealth_assets;")
+        conn.execute("DELETE FROM person_profiles;")
         conn.execute("DELETE FROM reimbursement_payments;")
         conn.execute("DELETE FROM reimbursements;")
         conn.execute("DELETE FROM split_bill_items;")
@@ -2214,6 +2273,7 @@ def pull_from_sheets(
             parsed_allocs, parsed_sources = _parse_budget_alloc_sheet(raw_allocs)
             parsed_pockets = _parse_locked_pockets_sheet(raw_pockets)
             parsed_reimbs = _parse_reimbursements_sheet(raw_reimbs)
+            parsed_profiles = _parse_person_profiles_section(raw_reimbs)
             parsed_splits = _parse_split_bills_sheet(raw_splits)
             parsed_wealth = _parse_wealth_sheet_full(raw_wealth)
 
@@ -2467,6 +2527,18 @@ def pull_from_sheets(
                 for (sy, sm), items in sources_by_ym.items():
                     svc.planner_repo.replace_funding_sources(sy, sm, items)
 
+            # 4c0. Pulihkan profil orang beserta alias sebelum Split Bill dan Utang/Piutang
+            if svc.person_profile_repo is not None:
+                for prof_entry in parsed_profiles:
+                    try:
+                        svc.create_person_profile(
+                            canonical_name=prof_entry["canonical_name"],
+                            aliases=prof_entry["aliases"],
+                            notes=prof_entry["notes"],
+                        )
+                    except Exception as row_exc:
+                        skipped_rows.append(f"Profil orang {prof_entry['canonical_name']}: {row_exc}")
+
             # 4c1. Sinkronisasi Split Bill Ala GoPay (sebelum Utang/Piutang agar ID tertaut)
             splits_imported = 0
             split_bill_debts_by_old_id: dict[int, list[Any]] = {}
@@ -2549,9 +2621,12 @@ def pull_from_sheets(
                                     debt_category=r_entry.get("debt_category", ""),
                                 )
                             else:
+                                is_offset_settlement = r_entry["status"] == "settled" and _is_offset_label(
+                                    r_entry["settlement_account_name"]
+                                )
                                 settle_acc_id = (
                                     _ensure_account_id(r_entry["settlement_account_name"], required=True)
-                                    if r_entry["status"] == "settled"
+                                    if r_entry["status"] == "settled" and not is_offset_settlement
                                     else None
                                 )
                                 matched_entry = svc.create_reimbursement(
@@ -2565,7 +2640,7 @@ def pull_from_sheets(
                                     reimbursable_amount=r_entry["reimbursable_amount"],
                                     split_count=r_entry["split_count"],
                                     account_id=acc_id,
-                                    status=r_entry["status"],
+                                    status="open" if is_offset_settlement else r_entry["status"],
                                     settlement_account_id=settle_acc_id,
                                     settlement_date=r_entry["settlement_date"],
                                     due_date=r_entry.get("due_date"),
@@ -2581,6 +2656,14 @@ def pull_from_sheets(
                                     pay_amt = max(0, _parse_amount_cell(pay.get("amount"), default=0))
                                     if pay_amt <= 0:
                                         continue
+                                    if pay.get("is_offset") or _is_offset_label(str(pay.get("account") or "")):
+                                        svc.add_reimbursement_offset_payment(
+                                            int(matched_entry.id),
+                                            amount=pay_amt,
+                                            payment_date=_parse_date_cell(pay.get("date")) or r_entry["date"],
+                                            notes=str(pay.get("notes") or OFFSET_ACCOUNT_LABEL),
+                                        )
+                                        continue
                                     pay_acc_id = _ensure_account_id(
                                         str(pay.get("account") or r_entry.get("settlement_account_name") or ""),
                                         required=True,
@@ -2594,6 +2677,18 @@ def pull_from_sheets(
                                         payment_date=pay_dt,
                                         notes=str(pay.get("notes") or ""),
                                     )
+                            elif (
+                                r_entry["status"] == "settled"
+                                and matched_entry.status != "settled"
+                                and _is_offset_label(r_entry["settlement_account_name"])
+                            ):
+                                svc.reimbursement_repo.mark_settled(
+                                    int(matched_entry.id),
+                                    settlement_account_id=None,
+                                    settlement_date=r_entry["settlement_date"] or r_entry["date"],
+                                    settled_at=datetime.now(timezone.utc),
+                                    notes=OFFSET_ACCOUNT_LABEL,
+                                )
                             elif r_entry["status"] == "settled" and matched_entry.status != "settled":
                                 settle_acc_id = _ensure_account_id(
                                     r_entry["settlement_account_name"], required=True

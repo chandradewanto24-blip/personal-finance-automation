@@ -1,6 +1,7 @@
 /* Menu 4: Dompet, Saldo Rekening, Pos Terkunci, Buku Utang & Piutang, dan Riwayat Split Bill */
 
 import { api } from "../api.js";
+import { openDebtFormDrawer, renderDebtLedgerSection } from "../components/debtLedger.js";
 import { openAccountEditor } from "../components/editors.js";
 import {
   closeDrawer,
@@ -59,7 +60,7 @@ export async function renderWalletsView(container, app) {
     { value: "other", label: "Lainnya" },
   ];
 
-  const openDebtCount = Number(reimbSum.open_count || 0);
+  const openDebtCount = Number(reimbSum.net_active_person_count ?? reimbSum.open_count ?? 0);
 
   container.innerHTML = `
     <div class="page-header">
@@ -97,9 +98,9 @@ export async function renderWalletsView(container, app) {
         <span class="wallet-kpi-sub">Dana hadiah terpisah dari harian</span>
       </button>
       <button type="button" class="wallet-kpi-card ${subTab === "debts" ? "is-selected" : ""}" data-wkpi="debts">
-        <span class="wallet-kpi-label">Piutang & Utang Aktif</span>
-        <span class="wallet-kpi-val ${(reimbSum.net_open_total || 0) < 0 ? "text-neg" : "text-pos"}">${escapeHtml(ledger.active_receivables_total_formatted || "Rp0")}</span>
-        <span class="wallet-kpi-sub">Utang aktif: ${escapeHtml(ledger.active_payables_total_formatted || "Rp0")}</span>
+        <span class="wallet-kpi-label">Utang & Piutang (Bersih)</span>
+        <span class="wallet-kpi-val ${(reimbSum.net_open_total || 0) < 0 ? "text-neg" : "text-pos"}">${escapeHtml(reimbSum.net_open_formatted || "Rp0")}</span>
+        <span class="wallet-kpi-sub">Piutang ${escapeHtml(ledger.active_receivables_total_formatted || "Rp0")} | Utang ${escapeHtml(ledger.active_payables_total_formatted || "Rp0")}</span>
       </button>
     </section>
 
@@ -138,7 +139,14 @@ export async function renderWalletsView(container, app) {
     app.openQuickAdd({ initialTab: "split_bill" });
   });
   container.querySelector("#btn-w-open-debt")?.addEventListener("click", () => {
-    openDebtCreateDrawer({ state, accounts: activeAccounts, categories: state.meta?.categories || [], onSaved: () => app.refreshAll() });
+    openDebtFormDrawer({
+      state,
+      accounts: activeAccounts,
+      categories: state.meta?.categories || [],
+      knownPeople: reimbRes.known_people || state.meta?.known_people || [],
+      profiles: reimbRes.profiles || [],
+      onSaved: () => app.refreshAll(),
+    });
   });
   container.querySelector("#btn-w-qa-pockets")?.addEventListener("click", () => {
     state.walletSubTab = "pockets";
@@ -177,7 +185,14 @@ export async function renderWalletsView(container, app) {
   if (subTab === "pockets") {
     renderPocketsSubTab(subSlot, pockets, activeAccounts, pocketTypes, app);
   } else if (subTab === "debts") {
-    renderDebtsSubTab(subSlot, reimbItems, reimbSum, activeAccounts, state.meta?.categories || [], app);
+    renderDebtLedgerSection(subSlot, {
+      data: reimbRes,
+      accounts: activeAccounts,
+      categories: state.meta?.categories || [],
+      app,
+      showKpiCards: true,
+      context: "wallets",
+    });
   } else if (subTab === "split_bills") {
     renderSplitBillsSubTab(subSlot, splitBills, app);
   } else if (subTab === "incomes") {
@@ -469,360 +484,6 @@ function renderPocketsSubTab(slot, pockets, activeAccounts, pocketTypes, app) {
       if (!ok) return;
       try {
         const res = await api.deleteLockedPocket(p.id);
-        showToast(res.message, { type: "success" });
-        await app.refreshAll();
-      } catch (err) {
-        showToast(err.message, { type: "error" });
-      }
-    });
-  });
-}
-
-function openDebtCreateDrawer({ state, accounts, categories, onSaved }) {
-  const todayIso = state.asOfDate || getLocalTodayIso();
-  openDrawer({
-    title: "Catat Utang / Piutang",
-    subtitle: "Kelola pinjaman teman, reimburse kantor, atau kewajiban pribadi di satu buku.",
-    html: `
-      <form id="w-debt-create-form">
-        <div class="form-grid">
-          <div class="field field-full">
-            <label for="wd-dir">Jenis Catatan</label>
-            <select id="wd-dir" name="direction" class="select">
-              <option value="receivable">Piutang (Orang Lain / Kantor Berutang ke Saya)</option>
-              <option value="payable">Utang (Saya Berutang ke Orang Lain / Pihak Lain)</option>
-            </select>
-          </div>
-          <div class="field">
-            <label for="wd-cp">Nama Orang / Pihak</label>
-            <input id="wd-cp" name="counterparty" type="text" class="input" placeholder="Misal: Andi atau Kantor" required />
-          </div>
-          <div class="field">
-            <label for="wd-dcat">Kategori (Opsional)</label>
-            <input id="wd-dcat" name="debt_category" type="text" class="input" placeholder="Pinjaman, Reimburse, Split Bill" />
-          </div>
-          <div class="field">
-            <label for="wd-date">Tanggal Transaksi</label>
-            <input id="wd-date" name="transaction_date" type="date" class="input" value="${escapeHtml(todayIso)}" required />
-          </div>
-          <div class="field">
-            <label for="wd-due">Jatuh Tempo (Opsional)</label>
-            <input id="wd-due" name="due_date" type="date" class="input" />
-          </div>
-          <div class="field">
-            <label for="wd-total">Nominal Total (Rp)</label>
-            <input id="wd-total" name="total_amount" type="text" class="input num" inputmode="decimal" data-nominal placeholder="Contoh: 250.000" required />
-          </div>
-          <div class="field">
-            <label for="wd-personal">Porsi Pribadi (Rp, 0 = murni pinjaman)</label>
-            <input id="wd-personal" name="personal_share" type="text" class="input num" inputmode="decimal" data-nominal value="0" />
-          </div>
-          <div class="field" id="wd-acc-wrap">
-            <label for="wd-acc">Dompet Sumber (jika mengeluarkan kas)</label>
-            <select id="wd-acc" name="account_id" class="select">
-              <option value="">Tidak memotong saldo dompet</option>
-              ${accounts.map((a) => `<option value="${a.id}">${escapeHtml(a.name)} (${escapeHtml(a.current_balance_formatted)})</option>`).join("")}
-            </select>
-          </div>
-          <div class="field">
-            <label for="wd-cat">Kategori Anggaran (jika ada porsi pribadi)</label>
-            <select id="wd-cat" name="category_id" class="select">
-              ${categories.map((c) => `<option value="${c.id}">${escapeHtml(c.name)}</option>`).join("")}
-            </select>
-          </div>
-          <div class="field field-full">
-            <label for="wd-desc">Catatan</label>
-            <input id="wd-desc" name="description" type="text" class="input" placeholder="Contoh: Pinjam tunai makan atau reimburse tiket" />
-          </div>
-        </div>
-        <div class="form-actions">
-          <button type="button" class="btn btn-subtle" data-action="cancel">Batal</button>
-          <button type="submit" class="btn btn-primary">Simpan Catatan</button>
-        </div>
-      </form>
-    `,
-    onMount(bodyEl) {
-      const dirSel = bodyEl.querySelector("#wd-dir");
-      const accWrap = bodyEl.querySelector("#wd-acc-wrap");
-      dirSel?.addEventListener("change", () => {
-        if (accWrap) accWrap.hidden = dirSel.value === "payable";
-      });
-      bodyEl.querySelector('[data-action="cancel"]')?.addEventListener("click", closeDrawer);
-      bodyEl.querySelector("#w-debt-create-form")?.addEventListener("submit", async (ev) => {
-        ev.preventDefault();
-        const fd = new FormData(ev.currentTarget);
-        const btn = ev.currentTarget.querySelector('button[type="submit"]');
-        const total = parseNominal(fd.get("total_amount")) ?? 0;
-        const personal = parseNominal(fd.get("personal_share")) ?? 0;
-        if (total <= 0) {
-          showToast("Isi nominal lebih dari Rp0 dulu ya.", { type: "error" });
-          return;
-        }
-        btn.disabled = true;
-        try {
-          const dir = String(fd.get("direction") || "receivable");
-          const reimb = dir === "payable" && personal >= total ? total : Math.max(0, total - personal);
-          const res = await api.createReimbursement({
-            direction: dir,
-            transaction_date: String(fd.get("transaction_date") || todayIso),
-            due_date: String(fd.get("due_date") || "").trim() || null,
-            counterparty: String(fd.get("counterparty") || "").trim(),
-            debt_category: String(fd.get("debt_category") || "").trim(),
-            description: String(fd.get("description") || "").trim(),
-            category_id: fd.get("category_id") ? Number(fd.get("category_id")) : null,
-            total_amount: total,
-            personal_share: personal,
-            reimbursable_amount: reimb,
-            split_count: 1,
-            account_id: dir === "receivable" && fd.get("account_id") ? Number(fd.get("account_id")) : null,
-          });
-          showToast(res.message, { type: "success" });
-          closeDrawer();
-          if (typeof onSaved === "function") await onSaved();
-        } catch (err) {
-          showToast(err.message, { type: "error" });
-        } finally {
-          btn.disabled = false;
-        }
-      });
-    },
-  });
-}
-
-function renderDebtsSubTab(slot, items, summary, accounts, categories, app) {
-  const { state } = app;
-  const dirFilter = state.debtDirection || "all";
-  const statusFilter = state.debtStatus || "open";
-
-  const filtered = items.filter((r) => {
-    if (dirFilter !== "all" && r.direction !== dirFilter) return false;
-    if (statusFilter === "open") return r.status === "open" || r.status === "partial";
-    if (statusFilter === "settled") return r.status === "settled";
-    return true;
-  });
-
-  slot.innerHTML = `
-    <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:12px;">
-      <div>
-        <h3>Buku Utang & Piutang</h3>
-        <p class="text-muted" style="font-size:0.78rem;margin:2px 0 0;">
-          Piutang aktif <strong class="num text-pos">${escapeHtml(summary.receivable_open_formatted || "Rp0")}</strong> |
-          Utang aktif <strong class="num text-neg">${escapeHtml(summary.payable_open_formatted || "Rp0")}</strong>.
-          Pelunasan memperbarui saldo dompet tanpa merusak pemasukan gaji maupun budget harian.
-        </p>
-      </div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;">
-        <button type="button" class="btn btn-subtle btn-sm" id="btn-debt-split">Split Bill Baru</button>
-        <button type="button" class="btn btn-primary btn-sm" id="btn-debt-add">+ Catat Utang/Piutang</button>
-      </div>
-    </div>
-
-    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
-      <div class="tabs-bar" role="group" aria-label="Filter arah utang piutang">
-        <button type="button" class="tab-btn ${dirFilter === "all" ? "is-active" : ""}" data-ddir="all">Semua</button>
-        <button type="button" class="tab-btn ${dirFilter === "receivable" ? "is-active" : ""}" data-ddir="receivable">Piutang (${summary.receivable_open_count || 0})</button>
-        <button type="button" class="tab-btn ${dirFilter === "payable" ? "is-active" : ""}" data-ddir="payable">Utang (${summary.payable_open_count || 0})</button>
-      </div>
-      <div class="tabs-bar" role="group" aria-label="Filter status lunas">
-        <button type="button" class="tab-btn ${statusFilter === "open" ? "is-active" : ""}" data-dst="open">Aktif (${summary.open_count || 0})</button>
-        <button type="button" class="tab-btn ${statusFilter === "settled" ? "is-active" : ""}" data-dst="settled">Lunas (${summary.settled_count || 0})</button>
-        <button type="button" class="tab-btn ${statusFilter === "all" ? "is-active" : ""}" data-dst="all">Riwayat (${summary.total_count || 0})</button>
-      </div>
-    </div>
-
-    ${
-      filtered.length
-        ? `<div class="list-stack">
-            ${filtered
-              .map((r) => {
-                const isRec = r.direction === "receivable";
-                const isDone = r.status === "settled";
-                const isPartial = r.status === "partial";
-                const payments = Array.isArray(r.payments) ? r.payments : [];
-                return `
-                  <article class="talangan-row" data-debt-card="${r.id}">
-                    <div class="talangan-row-top">
-                      <div style="min-width:0;flex:1;">
-                        <div class="list-row-title">
-                          <span>${escapeHtml(r.counterparty)}</span>
-                          <span class="badge ${isRec ? "badge-teal" : "badge-amber"}">${isRec ? "Piutang" : "Utang"}</span>
-                          <span class="badge ${isDone ? "badge-green" : isPartial ? "badge-neutral" : "badge-yellow"}">${escapeHtml(r.status_label)}</span>
-                          ${r.split_bill_id ? '<span class="badge badge-neutral">Split Bill</span>' : ""}
-                        </div>
-                        <div class="list-row-sub" style="margin-top:4px;">
-                          ${escapeHtml(r.date_label)}${r.description ? ` | ${escapeHtml(r.description)}` : ""}
-                          ${r.debt_category ? ` | ${escapeHtml(r.debt_category)}` : ""}
-                          ${r.due_date_label ? ` | Jatuh tempo: ${escapeHtml(r.due_date_label)}` : ""}
-                        </div>
-                        <div class="list-row-sub">
-                          Nominal awal: <strong class="num">${escapeHtml(r.reimbursable_amount_formatted)}</strong> |
-                          Sudah dibayar: <strong class="num">${escapeHtml(r.paid_amount_formatted || "Rp0")}</strong>
-                          ${r.account_name && r.account_name !== "Tanpa Akun" ? ` | Sumber: ${escapeHtml(r.account_name)}` : ""}
-                        </div>
-                        ${
-                          payments.length
-                            ? `<div class="debt-payment-history">
-                                <strong>Riwayat Pelunasan:</strong>
-                                ${payments
-                                  .map(
-                                    (p) =>
-                                      `<div>${escapeHtml(p.date_label)} | <strong class="num">${escapeHtml(p.amount_formatted)}</strong> (${escapeHtml(p.account_name || "-")})${p.notes ? ` - ${escapeHtml(p.notes)}` : ""}</div>`
-                                  )
-                                  .join("")}
-                              </div>`
-                            : ""
-                        }
-                      </div>
-                      <div style="text-align:right;flex-shrink:0;">
-                        <div class="metric-label">${isDone ? "Lunas" : isRec ? "Sisa Piutang" : "Sisa Utang"}</div>
-                        <div class="tx-amount ${isRec ? "text-pos" : "text-neg"}">${escapeHtml(isDone ? r.reimbursable_amount_formatted : (r.remaining_amount_formatted || r.reimbursable_amount_formatted))}</div>
-                      </div>
-                    </div>
-                    <div class="talangan-row-bottom">
-                      ${
-                        !isDone
-                          ? accounts.length > 0
-                            ? `<div class="settle-inline">
-                                <button type="button" class="btn btn-primary btn-xs" data-debt-pay="${r.id}">
-                                  ${isRec ? "Terima Pelunasan" : "Bayar Utang"}
-                                </button>
-                              </div>`
-                            : `<span class="text-muted" style="font-size:0.76rem;">Tambah rekening dulu untuk melunasi.</span>`
-                          : `<button type="button" class="btn btn-subtle btn-xs" data-debt-unsettle="${r.id}">Batalkan Lunas</button>`
-                      }
-                      <button type="button" class="btn btn-danger-soft btn-xs" data-debt-del="${r.id}">Hapus</button>
-                    </div>
-                  </article>
-                `;
-              })
-              .join("")}
-          </div>`
-        : `<div class="empty-state">
-            <h3>Tidak ada catatan di filter ini</h3>
-            <p>Ubah filter atau catat utang/piutang baru secara manual maupun lewat Split Bill.</p>
-          </div>`
-    }
-  `;
-
-  slot.querySelector("#btn-debt-add")?.addEventListener("click", () => {
-    openDebtCreateDrawer({ state, accounts, categories, onSaved: () => app.refreshAll() });
-  });
-  slot.querySelector("#btn-debt-split")?.addEventListener("click", () => {
-    app.openQuickAdd({ initialTab: "split_bill" });
-  });
-
-  slot.querySelectorAll("[data-ddir]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      state.debtDirection = btn.dataset.ddir;
-      renderDebtsSubTab(slot, items, summary, accounts, categories, app);
-    });
-  });
-  slot.querySelectorAll("[data-dst]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      state.debtStatus = btn.dataset.dst;
-      renderDebtsSubTab(slot, items, summary, accounts, categories, app);
-    });
-  });
-
-  slot.querySelectorAll("[data-debt-pay]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const id = Number(btn.dataset.debtPay);
-      const item = items.find((x) => x.id === id);
-      if (!item) return;
-      const isRec = item.direction === "receivable";
-      const remNum = item.remaining_amount ?? item.reimbursable_amount;
-      openDrawer({
-        title: isRec ? `Terima Pelunasan: ${item.counterparty}` : `Bayar Utang: ${item.counterparty}`,
-        subtitle: `Sisa tagihan: ${item.remaining_amount_formatted || item.reimbursable_amount_formatted}. Bisa lunas penuh atau cicilan sebagian.`,
-        html: `
-          <form id="w-debt-pay-form">
-            <div class="form-grid">
-              <div class="field field-full">
-                <label for="wdp-acc">${isRec ? "Masuk ke Dompet / Rekening" : "Bayar dari Dompet / Rekening"}</label>
-                <select id="wdp-acc" name="account_id" class="select" required>
-                  ${accounts
-                    .map(
-                      (a) =>
-                        `<option value="${a.id}" ${a.id === item.account_id ? "selected" : ""}>${escapeHtml(a.name)} (${escapeHtml(a.current_balance_formatted)})</option>`
-                    )
-                    .join("")}
-                </select>
-              </div>
-              <div class="field">
-                <label for="wdp-amt">Nominal Bayar (Rp)</label>
-                <input id="wdp-amt" name="amount" type="text" class="input num" inputmode="decimal" data-nominal value="${formatNominalInputValue(remNum)}" required />
-              </div>
-              <div class="field">
-                <label for="wdp-date">Tanggal</label>
-                <input id="wdp-date" name="payment_date" type="date" class="input" value="${escapeHtml(state.asOfDate || getLocalTodayIso())}" required />
-              </div>
-              <div class="field field-full">
-                <label for="wdp-notes">Catatan (Opsional)</label>
-                <input id="wdp-notes" name="notes" type="text" class="input" placeholder="Contoh: Transfer BCA tahap 1 atau Lunas" />
-              </div>
-            </div>
-            <div class="form-actions">
-              <button type="button" class="btn btn-subtle" data-action="cancel">Batal</button>
-              <button type="submit" class="btn btn-primary">${isRec ? "Simpan Penerimaan" : "Simpan Pembayaran"}</button>
-            </div>
-          </form>
-        `,
-        onMount(bodyEl) {
-          bodyEl.querySelector('[data-action="cancel"]')?.addEventListener("click", closeDrawer);
-          bodyEl.querySelector("#w-debt-pay-form")?.addEventListener("submit", async (ev) => {
-            ev.preventDefault();
-            const fd = new FormData(ev.currentTarget);
-            const submitBtn = ev.currentTarget.querySelector('button[type="submit"]');
-            const payAmt = parseNominal(fd.get("amount"));
-            if (!payAmt || payAmt <= 0) {
-              showToast("Isi nominal lebih dari Rp0 dulu ya.", { type: "error" });
-              return;
-            }
-            submitBtn.disabled = true;
-            try {
-              const res = await api.addReimbursementPayment(id, {
-                account_id: Number(fd.get("account_id")),
-                amount: payAmt,
-                payment_date: String(fd.get("payment_date") || ""),
-                notes: String(fd.get("notes") || "").trim(),
-              });
-              showToast(res.message, { type: "success" });
-              closeDrawer();
-              await app.refreshAll();
-            } catch (err) {
-              showToast(err.message, { type: "error" });
-            } finally {
-              submitBtn.disabled = false;
-            }
-          });
-        },
-      });
-    });
-  });
-
-  slot.querySelectorAll("[data-debt-unsettle]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      try {
-        const res = await api.unsettleReimbursement(Number(btn.dataset.debtUnsettle));
-        showToast(res.message, { type: "success" });
-        await app.refreshAll();
-      } catch (err) {
-        showToast(err.message, { type: "error" });
-      }
-    });
-  });
-
-  slot.querySelectorAll("[data-debt-del]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const ok = await confirmDialog({
-        title: "Hapus catatan utang/piutang ini?",
-        message: "Saldo dompet dan porsi budget akan disesuaikan otomatis.",
-        okLabel: "Hapus",
-        danger: true,
-      });
-      if (!ok) return;
-      try {
-        const res = await api.deleteReimbursement(Number(btn.dataset.debtDel));
         showToast(res.message, { type: "success" });
         await app.refreshAll();
       } catch (err) {

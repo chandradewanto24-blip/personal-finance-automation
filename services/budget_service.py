@@ -43,6 +43,7 @@ from models.domain import (
     LockedPocket,
     MoneyAmount,
     NetWorthSnapshot,
+    PersonProfile,
     ProjectionInsights,
     ReimbursementEntry,
     ReimbursementPayment,
@@ -68,6 +69,7 @@ from models.validators import (
     validate_income_input,
     validate_locked_pocket_input,
     validate_net_worth_snapshot_input,
+    validate_person_profile_input,
     validate_reconciliation_input,
     validate_reimbursement_input,
     validate_reimbursement_payment_input,
@@ -85,6 +87,7 @@ from repositories.interfaces import (
     CategoryRepository,
     IncomeRepository,
     LockedPocketRepository,
+    PersonProfileRepository,
     ReconciliationRepository,
     ReimbursementRepository,
     SettingsRepository,
@@ -100,6 +103,7 @@ from repositories.sqlite_repositories import (
     SQLiteCategoryRepository,
     SQLiteIncomeRepository,
     SQLiteLockedPocketRepository,
+    SQLitePersonProfileRepository,
     SQLiteReconciliationRepository,
     SQLiteReimbursementRepository,
     SQLiteSettingsRepository,
@@ -117,6 +121,14 @@ from services.budget_engine import (
     calculate_monthly_summary,
     calculate_projection_insights,
     calculate_weekly_summaries,
+)
+from services.person_ledger import (
+    build_person_ledger,
+    clean_person_label,
+    format_neat_person_name,
+    normalize_person_key,
+    reimbursement_remaining_decimal,
+    resolve_person_identity,
 )
 from services.receipt_scanner import calculate_split_bill_shares
 from services.reward_engine import evaluate_reward
@@ -166,6 +178,7 @@ class BudgetControlService:
         wealth_repo: WealthRepository | None = None,
         locked_pocket_repo: LockedPocketRepository | None = None,
         split_bill_repo: SplitBillRepository | None = None,
+        person_profile_repo: PersonProfileRepository | None = None,
     ) -> None:
         self.period_repo = period_repo
         self.category_repo = category_repo
@@ -180,6 +193,7 @@ class BudgetControlService:
         self.wealth_repo = wealth_repo
         self.locked_pocket_repo = locked_pocket_repo
         self.split_bill_repo = split_bill_repo
+        self.person_profile_repo = person_profile_repo
 
     @classmethod
     def from_sqlite(cls, db_path: str | Path | None = None) -> BudgetControlService:
@@ -200,6 +214,7 @@ class BudgetControlService:
             wealth_repo=SQLiteWealthRepository(cm),
             locked_pocket_repo=SQLiteLockedPocketRepository(cm),
             split_bill_repo=SQLiteSplitBillRepository(cm),
+            person_profile_repo=SQLitePersonProfileRepository(cm),
         )
 
     @classmethod
@@ -213,6 +228,7 @@ class BudgetControlService:
             PostgresConnectionManager,
             PostgresIncomeRepository,
             PostgresLockedPocketRepository,
+            PostgresPersonProfileRepository,
             PostgresReconciliationRepository,
             PostgresReimbursementRepository,
             PostgresSettingsRepository,
@@ -237,6 +253,7 @@ class BudgetControlService:
             wealth_repo=PostgresWealthRepository(cm),
             locked_pocket_repo=PostgresLockedPocketRepository(cm),
             split_bill_repo=PostgresSplitBillRepository(cm),
+            person_profile_repo=PostgresPersonProfileRepository(cm),
         )
 
 
@@ -1181,19 +1198,9 @@ class BudgetControlService:
         locked_total_d = locked_sav_d + locked_obl_d + locked_oth_d
 
         reimbs = self.list_reimbursements()
-        active_rec_d = Decimal("0.00")
-        active_pay_d = Decimal("0.00")
-        for r in reimbs:
-            if r.deleted_at is not None or r.status not in ("open", "partial"):
-                continue
-            rem_d = max(
-                Decimal("0.00"),
-                to_money_decimal(r.reimbursable_amount) - to_money_decimal(getattr(r, "paid_amount", 0)),
-            )
-            if r.direction == "receivable":
-                active_rec_d += rem_d
-            elif r.direction == "payable":
-                active_pay_d += rem_d
+        person_ledger = self.get_person_ledger(reimbursements=reimbs)
+        active_rec_d = to_money_decimal(person_ledger["summary"]["receivable_open_total"])
+        active_pay_d = to_money_decimal(person_ledger["summary"]["payable_open_total"])
 
         if self.account_repo is None:
             return LedgerSummary(
@@ -2100,6 +2107,233 @@ class BudgetControlService:
             return None
         return self.reimbursement_repo.get_by_id(reimb_id)
 
+    # ------------------------------------------------------------------
+    # Profil Orang & Alias Custom + Mesin Saldo Bersih Per Orang
+    # ------------------------------------------------------------------
+    def _require_person_profile_repo(self) -> PersonProfileRepository:
+        if self.person_profile_repo is None:
+            raise RuntimeError("Repository profil orang belum dikonfigurasi pada BudgetControlService.")
+        return self.person_profile_repo
+
+    def list_person_profiles(self) -> list[PersonProfile]:
+        if self.person_profile_repo is None:
+            return []
+        return self.person_profile_repo.list_all()
+
+    def get_person_profile(self, profile_id: int) -> PersonProfile | None:
+        if self.person_profile_repo is None:
+            return None
+        return self.person_profile_repo.get_by_id(profile_id)
+
+    def _assert_profile_no_collisions(
+        self,
+        *,
+        canonical_name: str,
+        aliases: list[str],
+        exclude_profile_id: int | None = None,
+    ) -> None:
+        canon_key = normalize_person_key(canonical_name)
+        if canon_key == "saya":
+            raise ValidationError("Nama 'Saya' dicadangkan untuk akun pribadi dan tidak dapat dijadikan profil teman.")
+        for alias in aliases:
+            if normalize_person_key(alias) == "saya":
+                raise ValidationError("Alias 'Saya' dicadangkan untuk akun pribadi.")
+
+        candidate_keys = {canon_key: canonical_name}
+        for alias in aliases:
+            akey = normalize_person_key(alias)
+            if akey:
+                candidate_keys.setdefault(akey, alias)
+
+        for existing in self.list_person_profiles():
+            if exclude_profile_id is not None and existing.id == exclude_profile_id:
+                continue
+            existing_keys: dict[str, str] = {}
+            ekey = normalize_person_key(existing.canonical_name)
+            if ekey:
+                existing_keys[ekey] = existing.canonical_name
+            for ex_alias in existing.aliases:
+                ak = normalize_person_key(ex_alias)
+                if ak:
+                    existing_keys.setdefault(ak, ex_alias)
+            overlap = next((ck for ck in candidate_keys if ck in existing_keys), None)
+            if overlap is not None:
+                raise ValidationError(
+                    f"Nama atau alias '{candidate_keys[overlap]}' sudah dipakai pada profil '{existing.canonical_name}'. "
+                    "Gunakan fitur Gabungkan Nama atau ubah profil tersebut."
+                )
+
+    def create_person_profile(
+        self,
+        *,
+        canonical_name: str,
+        aliases: Any = (),
+        notes: str = "",
+    ) -> PersonProfile:
+        """Menambahkan profil kontak orang beserta alias panggilannya."""
+        repo = self._require_person_profile_repo()
+        validated = validate_person_profile_input(
+            canonical_name=canonical_name,
+            aliases=aliases,
+            notes=notes,
+        )
+        self._assert_profile_no_collisions(
+            canonical_name=validated["canonical_name"],
+            aliases=validated["aliases"],
+        )
+        norm_key = normalize_person_key(validated["canonical_name"])
+        try:
+            created = repo.create(
+                PersonProfile(
+                    id=None,
+                    canonical_name=validated["canonical_name"],
+                    normalized_key=norm_key,
+                    aliases=list(validated["aliases"]),
+                    notes=validated["notes"],
+                )
+            )
+        except ValueError as exc:
+            raise ValidationError(str(exc)) from exc
+
+        keys_to_sync = [created.canonical_name, *created.aliases]
+        if self.reimbursement_repo is not None:
+            self.reimbursement_repo.rename_counterparties(keys_to_sync, created.canonical_name)
+        if self.split_bill_repo is not None:
+            self.split_bill_repo.rename_participants(keys_to_sync, created.canonical_name)
+        return created
+
+    def update_person_profile(
+        self,
+        profile_id: int,
+        *,
+        canonical_name: str,
+        aliases: Any = (),
+        notes: str = "",
+    ) -> PersonProfile:
+        """Memperbarui nama utama, daftar alias, atau catatan profil orang."""
+        repo = self._require_person_profile_repo()
+        existing = repo.get_by_id(profile_id)
+        if existing is None:
+            raise LookupError("Profil orang tidak ditemukan.")
+        validated = validate_person_profile_input(
+            canonical_name=canonical_name,
+            aliases=aliases,
+            notes=notes,
+        )
+        self._assert_profile_no_collisions(
+            canonical_name=validated["canonical_name"],
+            aliases=validated["aliases"],
+            exclude_profile_id=profile_id,
+        )
+        norm_key = normalize_person_key(validated["canonical_name"])
+        try:
+            updated = repo.update(
+                PersonProfile(
+                    id=profile_id,
+                    canonical_name=validated["canonical_name"],
+                    normalized_key=norm_key,
+                    aliases=list(validated["aliases"]),
+                    notes=validated["notes"],
+                    created_at=existing.created_at,
+                )
+            )
+        except ValueError as exc:
+            raise ValidationError(str(exc)) from exc
+
+        keys_to_sync = [existing.canonical_name, updated.canonical_name, *updated.aliases]
+        if self.reimbursement_repo is not None:
+            self.reimbursement_repo.rename_counterparties(keys_to_sync, updated.canonical_name)
+        if self.split_bill_repo is not None:
+            self.split_bill_repo.rename_participants(keys_to_sync, updated.canonical_name)
+        return updated
+
+    def delete_person_profile(self, profile_id: int) -> bool:
+        """Menghapus profil orang (catatan transaksi tetap dipertahankan)."""
+        return self._require_person_profile_repo().delete(profile_id)
+
+    def _resolve_canonical_person_name(
+        self,
+        raw_name: str | None,
+        *,
+        profiles: list[PersonProfile] | None = None,
+    ) -> str:
+        clean = clean_person_label(raw_name)
+        if not clean:
+            return ""
+        if clean.lower() == "saya":
+            return "Saya"
+        active_profiles = profiles if profiles is not None else self.list_person_profiles()
+        _, resolved_name, matched_profile = resolve_person_identity(clean, active_profiles)
+        if matched_profile is not None:
+            return resolved_name
+        return clean
+
+    def list_known_people(self) -> list[dict[str, Any]]:
+        """Mengembalikan daftar saran orang lengkap dari profil, Utang/Piutang, dan Split Bill."""
+        profiles = self.list_person_profiles()
+        reimbs = self.list_reimbursements()
+        ledger = build_person_ledger(reimbs, profiles)
+        by_key: dict[str, dict[str, Any]] = {}
+
+        for profile in profiles:
+            pkey = normalize_person_key(profile.canonical_name)
+            if not pkey or pkey == "saya":
+                continue
+            by_key[pkey] = {
+                "person_key": pkey,
+                "display_name": clean_person_label(profile.canonical_name),
+                "canonical_name": clean_person_label(profile.canonical_name),
+                "profile_id": int(profile.id) if profile.id is not None else None,
+                "aliases": list(profile.aliases),
+                "notes": str(profile.notes or ""),
+                "has_profile": True,
+            }
+
+        for grp in ledger["people"]:
+            pkey = str(grp["person_key"])
+            if not pkey or pkey == "saya":
+                continue
+            if pkey not in by_key:
+                by_key[pkey] = {
+                    "person_key": pkey,
+                    "display_name": grp["display_name"],
+                    "canonical_name": grp["display_name"],
+                    "profile_id": grp["profile_id"],
+                    "aliases": list(grp["aliases"]),
+                    "notes": str(grp.get("notes") or ""),
+                    "has_profile": grp["profile_id"] is not None,
+                }
+
+        if self.split_bill_repo is not None:
+            for raw_p in self.split_bill_repo.list_known_participants():
+                pkey, resolved_name, matched = resolve_person_identity(raw_p, profiles)
+                if not pkey or pkey == "saya":
+                    continue
+                if pkey not in by_key:
+                    display = resolved_name if matched is not None else format_neat_person_name(raw_p)
+                    by_key[pkey] = {
+                        "person_key": pkey,
+                        "display_name": display,
+                        "canonical_name": display,
+                        "profile_id": int(matched.id) if (matched is not None and matched.id is not None) else None,
+                        "aliases": list(matched.aliases) if matched is not None else [],
+                        "notes": str(matched.notes or "") if matched is not None else "",
+                        "has_profile": matched is not None,
+                    }
+
+        return sorted(by_key.values(), key=lambda item: item["display_name"].lower())
+
+    def get_person_ledger(
+        self,
+        *,
+        reimbursements: list[ReimbursementEntry] | None = None,
+        profiles: list[PersonProfile] | None = None,
+    ) -> dict[str, Any]:
+        """Menghasilkan daftar grup Utang & Piutang per orang beserta saldo bersih auto-netting."""
+        active_reimbs = reimbursements if reimbursements is not None else self.list_reimbursements()
+        active_profiles = profiles if profiles is not None else self.list_person_profiles()
+        return build_person_ledger(active_reimbs, active_profiles)
+
     def _resolve_default_expense_category_id(self) -> int:
         for preferred in ("Makanan & Minuman", "Lainnya"):
             cat = self.category_repo.get_by_name(preferred)
@@ -2149,6 +2383,7 @@ class BudgetControlService:
             debt_category=debt_category,
             split_bill_id=split_bill_id,
         )
+        validated["counterparty"] = self._resolve_canonical_person_name(validated["counterparty"])
         tx_date: date = validated["transaction_date"]
         if validated["personal_share"] > 0:
             self._assert_period_is_open(
@@ -2242,7 +2477,7 @@ class BudgetControlService:
         debt_category: str = _KEEP_EXISTING,
         split_bill_id: int | None = _KEEP_EXISTING,
     ) -> ReimbursementEntry:
-        """Memperbarui catatan utang/piutang/talangan beserta transaksi porsi pribadi dan saldo akun."""
+        """Memperbarui catatan utang/piutang/talangan beserta pindah orang dan pembaruan saldo akun."""
         reimb_repo = self._require_reimbursement_repo()
         existing = reimb_repo.get_by_id(reimb_id)
         if existing is None:
@@ -2267,81 +2502,102 @@ class BudgetControlService:
             debt_category=resolved_debt_cat,
             split_bill_id=resolved_split_id,
         )
-        tx_date: date = validated["transaction_date"]
-        if validated["personal_share"] > 0 or existing.linked_transaction_id is not None:
-            self._assert_period_is_open(tx_date.year, tx_date.month, "mengubah transaksi split bill")
+        validated["counterparty"] = self._resolve_canonical_person_name(validated["counterparty"])
 
+        if (
+            to_money_decimal(getattr(existing, "paid_amount", 0)) > Decimal("0.00")
+            and validated["direction"] != existing.direction
+        ):
+            raise ValidationError(
+                "Batalkan pelunasan atau cicilan terlebih dahulu sebelum mengubah tipe Utang/Piutang."
+            )
+
+        tx_date: date = validated["transaction_date"]
         linked_tx_id = existing.linked_transaction_id
         tx_account_id = validated["account_id"] if validated["direction"] == "receivable" else None
 
-        if validated["personal_share"] > 0:
-            tx_cat_id = validated["category_id"] or self._resolve_default_expense_category_id()
-            base_desc = validated["description"] or f"Split bill ({validated['counterparty']})"
-            tx_desc = f"[Porsi Split] {base_desc}"[:200]
-            if linked_tx_id is not None and self.transaction_repo.get_by_id(linked_tx_id) is not None:
-                self.transaction_repo.update(
-                    Transaction(
-                        id=linked_tx_id,
-                        transaction_date=tx_date,
-                        transaction_type="expense",
-                        amount=validated["personal_share"],
-                        category_id=tx_cat_id,
-                        description=tx_desc,
-                        is_reward=False,
-                        is_complete=True,
-                        account_id=tx_account_id,
-                        split_bill_id=validated["split_bill_id"],
-                    )
-                )
-            else:
-                new_tx = self.transaction_repo.create(
-                    Transaction(
-                        id=None,
-                        transaction_date=tx_date,
-                        transaction_type="expense",
-                        amount=validated["personal_share"],
-                        category_id=tx_cat_id,
-                        description=tx_desc,
-                        is_reward=False,
-                        is_complete=True,
-                        account_id=tx_account_id,
-                        split_bill_id=validated["split_bill_id"],
-                    )
-                )
-                linked_tx_id = new_tx.id
-        elif linked_tx_id is not None:
-            self.transaction_repo.soft_delete(linked_tx_id)
-            linked_tx_id = None
+        # Catatan hasil Split Bill memakai linked_transaction_id bersama untuk porsi pribadi pembuat nota;
+        # edit atau pindahkan pemilik item tidak boleh mengubah atau menghapus transaksi Split Bill induk.
+        if existing.split_bill_id is None:
+            if validated["personal_share"] > 0 or existing.linked_transaction_id is not None:
+                self._assert_period_is_open(tx_date.year, tx_date.month, "mengubah transaksi split bill")
 
-        updated = reimb_repo.update(
-            ReimbursementEntry(
-                id=reimb_id,
-                direction=validated["direction"],
-                transaction_date=tx_date,
-                counterparty=validated["counterparty"],
-                description=validated["description"],
-                category_id=validated["category_id"],
-                total_amount=validated["total_amount"],
-                personal_share=validated["personal_share"],
-                reimbursable_amount=validated["reimbursable_amount"],
-                split_count=validated["split_count"],
-                account_id=validated["account_id"],
-                linked_transaction_id=linked_tx_id,
-                status=existing.status,
-                settlement_account_id=existing.settlement_account_id,
-                settlement_date=existing.settlement_date,
-                settled_at=existing.settled_at,
-                paid_amount=existing.paid_amount,
-                due_date=validated["due_date"],
-                debt_category=validated["debt_category"],
-                split_bill_id=validated["split_bill_id"],
+            if validated["personal_share"] > 0:
+                tx_cat_id = validated["category_id"] or self._resolve_default_expense_category_id()
+                base_desc = validated["description"] or f"Split bill ({validated['counterparty']})"
+                tx_desc = f"[Porsi Split] {base_desc}"[:200]
+                if linked_tx_id is not None and self.transaction_repo.get_by_id(linked_tx_id) is not None:
+                    self.transaction_repo.update(
+                        Transaction(
+                            id=linked_tx_id,
+                            transaction_date=tx_date,
+                            transaction_type="expense",
+                            amount=validated["personal_share"],
+                            category_id=tx_cat_id,
+                            description=tx_desc,
+                            is_reward=False,
+                            is_complete=True,
+                            account_id=tx_account_id,
+                            split_bill_id=validated["split_bill_id"],
+                        )
+                    )
+                else:
+                    new_tx = self.transaction_repo.create(
+                        Transaction(
+                            id=None,
+                            transaction_date=tx_date,
+                            transaction_type="expense",
+                            amount=validated["personal_share"],
+                            category_id=tx_cat_id,
+                            description=tx_desc,
+                            is_reward=False,
+                            is_complete=True,
+                            account_id=tx_account_id,
+                            split_bill_id=validated["split_bill_id"],
+                        )
+                    )
+                    linked_tx_id = new_tx.id
+            elif linked_tx_id is not None:
+                self.transaction_repo.soft_delete(linked_tx_id)
+                linked_tx_id = None
+
+        payment_acc_ids = [
+            p.account_id for p in getattr(existing, "payments", []) if p.account_id is not None
+        ]
+        try:
+            updated = reimb_repo.update(
+                ReimbursementEntry(
+                    id=reimb_id,
+                    direction=validated["direction"],
+                    transaction_date=tx_date,
+                    counterparty=validated["counterparty"],
+                    description=validated["description"],
+                    category_id=validated["category_id"],
+                    total_amount=validated["total_amount"],
+                    personal_share=validated["personal_share"],
+                    reimbursable_amount=validated["reimbursable_amount"],
+                    split_count=validated["split_count"],
+                    account_id=validated["account_id"],
+                    linked_transaction_id=linked_tx_id,
+                    status=existing.status,
+                    settlement_account_id=existing.settlement_account_id,
+                    settlement_date=existing.settlement_date,
+                    settled_at=existing.settled_at,
+                    paid_amount=existing.paid_amount,
+                    due_date=validated["due_date"],
+                    debt_category=validated["debt_category"],
+                    split_bill_id=validated["split_bill_id"],
+                )
             )
-        )
+        except ValueError as exc:
+            raise ValidationError(str(exc)) from exc
+
         self._recalculate_accounts(
             existing.account_id,
             existing.settlement_account_id,
             updated.account_id,
             updated.settlement_account_id,
+            *payment_acc_ids,
         )
         return updated
 
@@ -2389,6 +2645,42 @@ class BudgetControlService:
         self._recalculate_accounts(existing.account_id, validated["account_id"])
         return updated
 
+    def add_reimbursement_offset_payment(
+        self,
+        reimb_id: int,
+        *,
+        amount: MoneyAmount,
+        payment_date: date | str | None = None,
+        notes: str = "Impas/Kompensasi",
+    ) -> ReimbursementEntry:
+        """Mencatat kompensasi saling potong tanpa memengaruhi saldo dompet mana pun."""
+        reimb_repo = self._require_reimbursement_repo()
+        existing = reimb_repo.get_by_id(reimb_id)
+        if existing is None:
+            raise LookupError("Catatan utang/piutang tidak ditemukan.")
+        if existing.status == "settled":
+            raise ValidationError("Catatan utang/piutang ini sudah berstatus Lunas.")
+
+        validated = validate_reimbursement_payment_input(
+            account_id=None,
+            payment_date=payment_date,
+            amount=amount,
+            notes=notes or "Impas/Kompensasi",
+            allow_null_account=True,
+        )
+        try:
+            updated = reimb_repo.add_payment(
+                reimb_id,
+                account_id=None,
+                payment_date=validated["payment_date"],
+                amount=validated["amount"],
+                notes=validated["notes"] or "Impas/Kompensasi",
+                settled_at=datetime.now(timezone.utc),
+            )
+        except ValueError as exc:
+            raise ValidationError(str(exc)) from exc
+        return updated
+
     def settle_reimbursement(
         self,
         reimb_id: int,
@@ -2424,6 +2716,362 @@ class BudgetControlService:
         self._recalculate_accounts(existing.account_id, settled.settlement_account_id)
         return settled
 
+    def settle_person(
+        self,
+        *,
+        person_key: str,
+        mode: str = "net_settle",
+        account_id: int | None = None,
+        amount: MoneyAmount | None = None,
+        direction: str | None = None,
+        payment_date: date | str | None = None,
+        notes: str = "",
+        target_reimb_id: int | None = None,
+    ) -> dict[str, Any]:
+        """Menjalankan pelunasan bersih (auto-netting + saldo bersih), tandai impas Rp0, atau cicilan FIFO per orang."""
+        reimb_repo = self._require_reimbursement_repo()
+        clean_mode = str(mode or "net_settle").strip().lower()
+        if clean_mode not in ("net_settle", "installment"):
+            raise ValidationError("Mode pelunasan per orang harus 'net_settle' atau 'installment'.")
+
+        profiles = self.list_person_profiles()
+        ledger = self.get_person_ledger(profiles=profiles)
+        direct_key = normalize_person_key(person_key)
+        resolved_key, _, _ = resolve_person_identity(person_key, profiles)
+        group = next(
+            (g for g in ledger["people"] if g["person_key"] in (direct_key, resolved_key)),
+            None,
+        )
+        if group is None:
+            raise LookupError("Data utang/piutang untuk orang tersebut tidak ditemukan.")
+
+        active_entries = [
+            r
+            for r in group["items"]
+            if r.status in ("open", "partial") and reimbursement_remaining_decimal(r) > Decimal("0.00")
+        ]
+        if not active_entries:
+            raise ValidationError(
+                f"Seluruh catatan untuk {group['display_name']} sudah berstatus Lunas."
+            )
+
+        clean_date = (
+            validate_date_value(payment_date, "Tanggal pembayaran")
+            if payment_date is not None and str(payment_date).strip()
+            else get_today_wib()
+        )
+        clean_notes = validate_description(notes)
+        now_utc = datetime.now(timezone.utc)
+
+        active_receivables = [r for r in active_entries if r.direction == "receivable"]
+        active_payables = [r for r in active_entries if r.direction == "payable"]
+        rec_total_d = sum((reimbursement_remaining_decimal(r) for r in active_receivables), Decimal("0.00"))
+        pay_total_d = sum((reimbursement_remaining_decimal(r) for r in active_payables), Decimal("0.00"))
+        saldo_d = rec_total_d - pay_total_d
+        offset_d = min(rec_total_d, pay_total_d)
+
+        affected_accounts: set[int] = set()
+        allocations: list[dict[str, Any]] = []
+
+        def _allocate_fifo(
+            items_pool: list[ReimbursementEntry],
+            target_total_d: Decimal,
+            pay_acc_id: int | None,
+            pay_note: str,
+        ) -> None:
+            remaining_to_apply = target_total_d
+            for item in items_pool:
+                if remaining_to_apply <= Decimal("0.00"):
+                    break
+                if item.id is None:
+                    continue
+                fresh = reimb_repo.get_by_id(int(item.id))
+                if fresh is None or fresh.status == "settled":
+                    continue
+                item_rem_d = reimbursement_remaining_decimal(fresh)
+                chunk_d = min(item_rem_d, remaining_to_apply)
+                if chunk_d <= Decimal("0.00"):
+                    continue
+                reimb_repo.add_payment(
+                    int(item.id),
+                    account_id=pay_acc_id,
+                    payment_date=clean_date,
+                    amount=to_money_number(chunk_d),
+                    notes=pay_note,
+                    settled_at=now_utc,
+                )
+                allocations.append(
+                    {
+                        "reimbursement_id": int(item.id),
+                        "direction": item.direction,
+                        "amount": to_money_number(chunk_d),
+                        "is_offset": pay_acc_id is None,
+                    }
+                )
+                remaining_to_apply -= chunk_d
+                if fresh.account_id is not None:
+                    affected_accounts.add(int(fresh.account_id))
+            if pay_acc_id is not None:
+                affected_accounts.add(int(pay_acc_id))
+
+        if clean_mode == "net_settle":
+            resolved_acc_id: int | None = None
+            if saldo_d != Decimal("0.00"):
+                if isinstance(account_id, bool) or not isinstance(account_id, int) or account_id <= 0:
+                    raise ValidationError("Pilih dompet aktif untuk memproses pelunasan bersih.")
+                if self.account_repo is None:
+                    raise ValidationError("Repository akun belum tersedia.")
+                acc = self.account_repo.get_by_id(account_id)
+                if acc is None or not acc.is_active:
+                    raise ValidationError("Dompet pelunasan tidak ditemukan atau tidak aktif.")
+                resolved_acc_id = account_id
+
+            if offset_d > Decimal("0.00"):
+                offset_note = (
+                    clean_notes
+                    if (clean_notes and saldo_d == Decimal("0.00"))
+                    else f"Impas/Kompensasi ({group['display_name']})"
+                )
+                _allocate_fifo(active_receivables, offset_d, None, offset_note)
+                _allocate_fifo(active_payables, offset_d, None, offset_note)
+
+            cash_settled_d = Decimal("0.00")
+            if saldo_d > Decimal("0.00") and resolved_acc_id is not None:
+                cash_note = clean_notes or f"Pelunasan bersih dari {group['display_name']}"
+                _allocate_fifo(active_receivables, saldo_d, resolved_acc_id, cash_note)
+                cash_settled_d = saldo_d
+            elif saldo_d < Decimal("0.00") and resolved_acc_id is not None:
+                cash_note = clean_notes or f"Pelunasan bersih ke {group['display_name']}"
+                _allocate_fifo(active_payables, abs(saldo_d), resolved_acc_id, cash_note)
+                cash_settled_d = abs(saldo_d)
+
+            self._recalculate_accounts(*affected_accounts)
+            return {
+                "person_key": group["person_key"],
+                "display_name": group["display_name"],
+                "mode": "net_settle",
+                "offset_amount": to_money_number(offset_d),
+                "cash_amount": to_money_number(cash_settled_d),
+                "net_direction": group["net_direction"],
+                "allocations": allocations,
+            }
+
+        # Mode cicilan parsial (installment)
+        if isinstance(account_id, bool) or not isinstance(account_id, int) or account_id <= 0:
+            raise ValidationError("Pilih dompet aktif untuk mencatat cicilan.")
+        if self.account_repo is None:
+            raise ValidationError("Repository akun belum tersedia.")
+        acc = self.account_repo.get_by_id(account_id)
+        if acc is None or not acc.is_active:
+            raise ValidationError("Dompet cicilan tidak ditemukan atau tidak aktif.")
+        clean_amount = validate_rupiah_amount(amount, "Nominal cicilan", allow_zero=False)
+        amount_d = to_money_decimal(clean_amount)
+
+        if target_reimb_id is not None:
+            target_entry = next((r for r in active_entries if r.id == target_reimb_id), None)
+            if target_entry is None:
+                raise ValidationError("Item tagihan yang dipilih tidak ditemukan pada daftar aktif orang ini.")
+            updated_entry = self.add_reimbursement_payment(
+                target_reimb_id,
+                account_id=account_id,
+                amount=clean_amount,
+                payment_date=clean_date,
+                notes=clean_notes or f"Cicilan item ({group['display_name']})",
+            )
+            return {
+                "person_key": group["person_key"],
+                "display_name": group["display_name"],
+                "mode": "installment",
+                "offset_amount": 0,
+                "cash_amount": clean_amount,
+                "net_direction": updated_entry.direction,
+                "allocations": [
+                    {
+                        "reimbursement_id": target_reimb_id,
+                        "direction": updated_entry.direction,
+                        "amount": clean_amount,
+                        "is_offset": False,
+                    }
+                ],
+            }
+
+        clean_dir = str(direction or "").strip().lower()
+        if clean_dir in ("receivable", "payable"):
+            target_dir = clean_dir
+        elif saldo_d > Decimal("0.00"):
+            target_dir = "receivable"
+        elif saldo_d < Decimal("0.00"):
+            target_dir = "payable"
+        else:
+            raise ValidationError(
+                "Saldo bersih sedang Impas (Rp0). Gunakan 'Tandai Impas (Rp0)' atau pilih item spesifik."
+            )
+
+        target_pool = active_receivables if target_dir == "receivable" else active_payables
+        max_pool_d = sum((reimbursement_remaining_decimal(r) for r in target_pool), Decimal("0.00"))
+        if max_pool_d <= Decimal("0.00"):
+            side_label = "piutang" if target_dir == "receivable" else "utang"
+            raise ValidationError(f"Tidak ada sisa {side_label} aktif untuk {group['display_name']}.")
+        if amount_d > max_pool_d + Decimal("0.005"):
+            raise ValidationError(
+                f"Nominal cicilan ({to_money_number(amount_d)}) melebihi total sisa aktif ({to_money_number(max_pool_d)})."
+            )
+
+        inst_note = clean_notes or (
+            f"Terima cicilan ({group['display_name']})"
+            if target_dir == "receivable"
+            else f"Bayar cicilan ({group['display_name']})"
+        )
+        _allocate_fifo(target_pool, amount_d, account_id, inst_note)
+        self._recalculate_accounts(*affected_accounts)
+        return {
+            "person_key": group["person_key"],
+            "display_name": group["display_name"],
+            "mode": "installment",
+            "offset_amount": 0,
+            "cash_amount": clean_amount,
+            "net_direction": target_dir,
+            "allocations": allocations,
+        }
+
+    def merge_persons(
+        self,
+        *,
+        source_names: list[str],
+        target_name: str,
+        notes: str | None = None,
+    ) -> dict[str, Any]:
+        """Menggabungkan beberapa nama panggilan ke 1 nama utama sekaligus menyimpannya sebagai alias permanen."""
+        reimb_repo = self._require_reimbursement_repo()
+        clean_target = clean_person_label(target_name)
+        if not clean_target:
+            raise ValidationError("Nama target penggabungan wajib diisi.")
+        if normalize_person_key(clean_target) == "saya":
+            raise ValidationError("Nama 'Saya' tidak dapat dipakai sebagai target penggabungan.")
+        if not isinstance(source_names, list) or not source_names:
+            raise ValidationError("Pilih minimal 1 nama sumber yang akan digabungkan.")
+
+        profiles = self.list_person_profiles()
+        target_key_input = normalize_person_key(clean_target)
+        target_profile = next(
+            (
+                p
+                for p in profiles
+                if normalize_person_key(p.canonical_name) == target_key_input
+                or any(normalize_person_key(a) == target_key_input for a in p.aliases)
+            ),
+            None,
+        )
+        final_canonical = (
+            target_profile.canonical_name
+            if target_profile is not None
+            else format_neat_person_name(clean_target)
+        )
+        final_key = normalize_person_key(final_canonical)
+
+        source_keys_set: set[str] = {target_key_input, final_key}
+        collected_aliases: list[str] = []
+        seen_alias_keys: set[str] = {final_key}
+        absorbed_profile_ids: list[int] = []
+        note_parts: list[str] = []
+
+        if target_profile is not None:
+            for existing_a in target_profile.aliases:
+                ak = normalize_person_key(existing_a)
+                if ak and ak not in seen_alias_keys:
+                    seen_alias_keys.add(ak)
+                    collected_aliases.append(existing_a)
+            if target_profile.notes:
+                note_parts.append(target_profile.notes)
+
+        for raw_src in source_names:
+            src_label = clean_person_label(raw_src)
+            src_key = normalize_person_key(src_label)
+            if not src_key:
+                continue
+            if src_key == "saya":
+                raise ValidationError("Nama 'Saya' tidak dapat digabungkan.")
+            source_keys_set.add(src_key)
+            if src_key not in seen_alias_keys:
+                seen_alias_keys.add(src_key)
+                collected_aliases.append(src_label)
+
+            matched_src = next(
+                (
+                    p
+                    for p in profiles
+                    if normalize_person_key(p.canonical_name) == src_key
+                    or any(normalize_person_key(a) == src_key for a in p.aliases)
+                ),
+                None,
+            )
+            if matched_src is not None and (target_profile is None or matched_src.id != target_profile.id):
+                if matched_src.id is not None and matched_src.id not in absorbed_profile_ids:
+                    absorbed_profile_ids.append(int(matched_src.id))
+                m_canon_key = normalize_person_key(matched_src.canonical_name)
+                if m_canon_key:
+                    source_keys_set.add(m_canon_key)
+                if m_canon_key and m_canon_key not in seen_alias_keys:
+                    seen_alias_keys.add(m_canon_key)
+                    collected_aliases.append(matched_src.canonical_name)
+                for ma in matched_src.aliases:
+                    mak = normalize_person_key(ma)
+                    if mak:
+                        source_keys_set.add(mak)
+                    if mak and mak not in seen_alias_keys:
+                        seen_alias_keys.add(mak)
+                        collected_aliases.append(ma)
+                if matched_src.notes and matched_src.notes not in note_parts:
+                    note_parts.append(matched_src.notes)
+
+        final_notes = (
+            validate_description(notes)
+            if notes is not None
+            else (" | ".join(note_parts)[:200] if note_parts else "")
+        )
+
+        saved_profile: PersonProfile | None = None
+        if self.person_profile_repo is not None:
+            for old_pid in absorbed_profile_ids:
+                self.person_profile_repo.delete(old_pid)
+            if target_profile is not None and target_profile.id is not None:
+                saved_profile = self.person_profile_repo.update(
+                    PersonProfile(
+                        id=int(target_profile.id),
+                        canonical_name=final_canonical,
+                        normalized_key=final_key,
+                        aliases=collected_aliases,
+                        notes=final_notes,
+                        created_at=target_profile.created_at,
+                    )
+                )
+            else:
+                saved_profile = self.person_profile_repo.create(
+                    PersonProfile(
+                        id=None,
+                        canonical_name=final_canonical,
+                        normalized_key=final_key,
+                        aliases=collected_aliases,
+                        notes=final_notes,
+                    )
+                )
+
+        source_keys = sorted(source_keys_set)
+        updated_reimbs = reimb_repo.rename_counterparties(source_keys, final_canonical)
+        updated_splits = (
+            self.split_bill_repo.rename_participants(source_keys, final_canonical)
+            if self.split_bill_repo is not None
+            else 0
+        )
+        return {
+            "target_name": final_canonical,
+            "person_key": final_key,
+            "aliases": collected_aliases,
+            "profile": saved_profile,
+            "updated_reimbursements": updated_reimbs,
+            "updated_split_bills": updated_splits,
+        }
+
     def unsettle_reimbursement(self, reimb_id: int) -> ReimbursementEntry:
         """Mengembalikan utang/piutang ke Belum Lunas dan memulihkan saldo seluruh akun cicilan."""
         reimb_repo = self._require_reimbursement_repo()
@@ -2448,7 +3096,7 @@ class BudgetControlService:
             p.account_id for p in getattr(existing, "payments", []) if p.account_id is not None
         ]
         linked_tx_acc_id: int | None = None
-        if existing.linked_transaction_id is not None:
+        if existing.linked_transaction_id is not None and existing.split_bill_id is None:
             linked = self.transaction_repo.get_by_id(existing.linked_transaction_id)
             if linked is not None:
                 self._assert_period_is_open(
@@ -2487,9 +3135,13 @@ class BudgetControlService:
         return self.split_bill_repo.get_by_id(split_bill_id)
 
     def list_split_bill_participants(self) -> list[str]:
-        if self.split_bill_repo is None:
+        if (
+            self.split_bill_repo is None
+            and self.person_profile_repo is None
+            and self.reimbursement_repo is None
+        ):
             return []
-        return self.split_bill_repo.list_known_participants()
+        return [p["display_name"] for p in self.list_known_people()]
 
     def create_split_bill(
         self,
@@ -2514,6 +3166,7 @@ class BudgetControlService:
         """Menyimpan Split Bill per item beserta akuntansi budget, dompet, dan Buku Utang/Piutang."""
         sb_repo = self._require_split_bill_repo()
         reimb_repo = self._require_reimbursement_repo()
+        profiles = self.list_person_profiles()
 
         tx_date = validate_date_value(transaction_date, "Tanggal Split Bill")
         clean_merchant = str(merchant or "").strip()[:100]
@@ -2526,7 +3179,14 @@ class BudgetControlService:
         if clean_payer_type not in ("self", "other"):
             raise ValidationError("Tipe pembayar Split Bill harus 'self' (Saya) atau 'other' (Orang Lain).")
 
-        clean_participants = [str(p).strip()[:60] for p in (participants or []) if str(p).strip()]
+        clean_participants: list[str] = []
+        seen_part_keys: set[str] = set()
+        for raw_p in (participants or []):
+            resolved_p = self._resolve_canonical_person_name(str(raw_p)[:60], profiles=profiles)
+            pkey = normalize_person_key(resolved_p)
+            if resolved_p and pkey and pkey not in seen_part_keys:
+                seen_part_keys.add(pkey)
+                clean_participants.append("Saya" if pkey == "saya" else resolved_p[:60])
         if not clean_participants:
             clean_participants = ["Saya"]
         if clean_payer_type == "self" and not any(p.lower() == "saya" for p in clean_participants):
@@ -2543,7 +3203,10 @@ class BudgetControlService:
                 raise ValidationError("Dompet/rekening pembayar tidak ditemukan atau tidak aktif.")
             resolved_account_id: int | None = account_id
         else:
-            resolved_payer_name = str(payer_name or "").strip()[:80]
+            resolved_payer_name = self._resolve_canonical_person_name(
+                str(payer_name or "")[:80],
+                profiles=profiles,
+            )
             if not resolved_payer_name or resolved_payer_name.lower() == "saya":
                 non_self = next((p for p in clean_participants if p.lower() != "saya"), "")
                 if not non_self:
@@ -2599,21 +3262,42 @@ class BudgetControlService:
 
             assignments = raw_item.get("assignments") or raw_item.get("assigned_to") or []
             norm_assign: list[dict[str, Any]] = []
+            assign_idx_by_key: dict[str, int] = {}
             for entry in assignments:
                 if isinstance(entry, str) and entry.strip():
-                    norm_assign.append({"participant": entry.strip()[:60], "qty": 1})
+                    raw_p_name = entry.strip()[:60]
+                    q_num = 1.0
                 elif isinstance(entry, dict):
-                    p_name = str(entry.get("participant") or entry.get("name") or "").strip()[:60]
-                    if not p_name:
+                    raw_p_name = str(entry.get("participant") or entry.get("name") or "").strip()[:60]
+                    if not raw_p_name:
                         continue
                     q_val = entry.get("qty", 1)
                     try:
                         q_num = float(q_val) if q_val is not None else 1.0
                     except (TypeError, ValueError):
                         q_num = 1.0
-                    norm_assign.append(
-                        {"participant": p_name, "qty": q_num if q_num > 0 else 1.0}
-                    )
+                    if q_num <= 0:
+                        q_num = 1.0
+                else:
+                    continue
+
+                resolved_assign_name = self._resolve_canonical_person_name(
+                    raw_p_name, profiles=profiles
+                )[:60]
+                akey = normalize_person_key(resolved_assign_name)
+                if not resolved_assign_name or not akey:
+                    continue
+                if akey == "saya":
+                    resolved_assign_name = "Saya"
+                if akey not in seen_part_keys:
+                    seen_part_keys.add(akey)
+                    clean_participants.append(resolved_assign_name)
+                if akey in assign_idx_by_key:
+                    existing_a = norm_assign[assign_idx_by_key[akey]]
+                    existing_a["qty"] = round(float(existing_a["qty"]) + q_num, 4)
+                else:
+                    assign_idx_by_key[akey] = len(norm_assign)
+                    norm_assign.append({"participant": resolved_assign_name, "qty": q_num})
             if not norm_assign:
                 raise ValidationError(
                     f"Pilih minimal 1 orang untuk item '{it_name}' agar tagihan bisa dibagi."
@@ -3268,6 +3952,7 @@ class BudgetControlService:
             liabilities=liabilities,
             include_receivables=integ["include_receivables"],
             include_payables=integ["include_payables"],
+            person_profiles=self.list_person_profiles(),
         )
         snap_dt = snapshot_date or get_today_wib()
         return self.save_net_worth_snapshot(
@@ -3520,6 +4205,7 @@ class BudgetControlService:
         locked_pockets = self.list_locked_pockets(active_only=True)
         integ = self.get_wealth_integration_settings()
 
+        person_profiles = self.list_person_profiles()
         nw = compute_net_worth_breakdown(
             wallet_cash_balance=ledger.total_net_worth,
             reimbursements=reimbs,
@@ -3527,6 +4213,7 @@ class BudgetControlService:
             liabilities=liabilities,
             include_receivables=integ["include_receivables"],
             include_payables=integ["include_payables"],
+            person_profiles=person_profiles,
         )
         asset_composition = compute_asset_composition(
             cash_assets=nw["cash_assets"],
@@ -3632,6 +4319,9 @@ class BudgetControlService:
             if r.deleted_at is None and r.status in ("open", "partial") and r.direction == "payable"
         ]
 
+        person_ledger = self.get_person_ledger(reimbursements=reimbs, profiles=person_profiles)
+        ledger_summary = person_ledger["summary"]
+
         return {
             "year": year,
             "month": month,
@@ -3652,12 +4342,14 @@ class BudgetControlService:
             "open_receivables": open_receivables,
             "open_payables": open_payables,
             "receivables_summary": {
-                "count": len(open_receivables),
+                "count": int(ledger_summary["receivable_person_count"]),
+                "item_count": len(open_receivables),
                 "total": nw["active_receivables"],
                 "included": integ["include_receivables"],
             },
             "payables_summary": {
-                "count": len(open_payables),
+                "count": int(ledger_summary["payable_person_count"]),
+                "item_count": len(open_payables),
                 "total": nw["active_payables"],
                 "included": integ["include_payables"],
             },
