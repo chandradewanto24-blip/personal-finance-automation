@@ -439,6 +439,24 @@ def unsettle_reimbursement(
     )
 
 
+@router.delete("/{reimb_id}/payments/{payment_id}")
+def delete_reimbursement_payment(
+    reimb_id: int,
+    payment_id: int,
+    service: BudgetControlService = Depends(get_service),
+) -> dict:
+    updated = service.delete_reimbursement_payment(reimb_id, payment_id)
+    trigger_sheets_sync_after_write(service, reason="delete_reimbursement_payment")
+    return sanitize_payload(
+        {
+            "item": serialize_reimbursement(updated),
+            "summary": _build_reimbursement_summary(service),
+            "ledger_summary": serialize_ledger_summary(service.get_ledger_summary()),
+            "message": "Riwayat cicilan/pelunasan dihapus dan saldo dompet dikembalikan.",
+        }
+    )
+
+
 @router.delete("/{reimb_id}")
 def delete_reimbursement(
     reimb_id: int,

@@ -185,6 +185,7 @@ def get_wealth_overview(
             "checkup": serialize_financial_checkup(overview["checkup"], assumptions=assumptions),
             "assumptions": assumptions,
             "auto_values": overview["auto_values"],
+            "daily_sync": overview["daily_sync"],
         }
     )
 
@@ -730,3 +731,36 @@ def contribute_financial_goal(
             "message": f"Dana sebesar {format_rupiah(amt)} berhasil ditambahkan ke target.",
         }
     )
+
+
+@router.delete("/asset-movements/{movement_id}")
+def delete_wealth_asset_movement(
+    movement_id: int,
+    service: BudgetControlService = Depends(get_service),
+) -> dict:
+    mv = service.delete_wealth_asset_movement(movement_id)
+    trigger_sheets_sync_after_write(service, reason="delete_asset_movement")
+    return sanitize_payload(
+        {
+            "deleted": True,
+            "movement_id": mv.id,
+            "message": "Riwayat mutasi aset dihapus dan nilai aset serta saldo dompet dipulihkan.",
+        }
+    )
+
+
+@router.delete("/goal-contributions/{contribution_id}")
+def delete_goal_contribution(
+    contribution_id: int,
+    service: BudgetControlService = Depends(get_service),
+) -> dict:
+    contrib = service.delete_goal_contribution(contribution_id)
+    trigger_sheets_sync_after_write(service, reason="delete_goal_contribution")
+    return sanitize_payload(
+        {
+            "deleted": True,
+            "contribution_id": contrib.id,
+            "message": "Riwayat setoran target dihapus dan saldo target serta dompet dikembalikan.",
+        }
+    )
+

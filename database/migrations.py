@@ -1174,6 +1174,151 @@ def _apply_migration_007_person_profiles_and_netting(conn: sqlite3.Connection) -
     )
 
 
+def _apply_migration_008_automation_recurring_and_recon_fix(conn: sqlite3.Connection) -> None:
+    """Migrasi 008: dukung saldo aktual negatif pada rekonsiliasi, aturan bunga/biaya rekening, dan transaksi rutin."""
+    # 1. Pastikan balance_reconciliations menerima actual_balance negatif (-Rp...)
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='balance_reconciliations';"
+    ).fetchone()
+    if row is not None and "actual_balance >= 0" in str(row["sql"] or ""):
+        _rebuild_sqlite_table(
+            conn,
+            "balance_reconciliations",
+            """
+            CREATE TABLE {table} (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE RESTRICT,
+                date TEXT NOT NULL CHECK (length(date) = 10),
+                system_balance REAL NOT NULL,
+                actual_balance REAL NOT NULL,
+                discrepancy_amount REAL NOT NULL,
+                notes TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL
+            );
+            """,
+            (
+                "id",
+                "account_id",
+                "date",
+                "system_balance",
+                "actual_balance",
+                "discrepancy_amount",
+                "notes",
+                "created_at",
+            ),
+        )
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_reconciliations_account_date
+            ON balance_reconciliations (account_id, date);
+            """
+        )
+
+    # 2. Tambah kolom aturan dinamis bunga & biaya admin pada accounts secara idempoten
+    existing_acc_cols = {
+        str(r["name"]) for r in conn.execute("PRAGMA table_info(accounts);").fetchall()
+    }
+    account_new_cols = (
+        ("interest_enabled", "INTEGER NOT NULL DEFAULT 0"),
+        ("interest_rate_pa", "REAL NOT NULL DEFAULT 0"),
+        ("interest_frequency", "TEXT NOT NULL DEFAULT 'daily'"),
+        ("interest_day", "INTEGER NOT NULL DEFAULT 1"),
+        ("interest_day_count", "INTEGER NOT NULL DEFAULT 365"),
+        ("interest_rounding", "TEXT NOT NULL DEFAULT 'floor_rupiah'"),
+        ("interest_start_date", "TEXT"),
+        ("interest_tax_mode", "TEXT NOT NULL DEFAULT 'auto_id_7_5m'"),
+        ("interest_tax_rate", "REAL NOT NULL DEFAULT 0"),
+        ("admin_fee_enabled", "INTEGER NOT NULL DEFAULT 0"),
+        ("monthly_admin_fee", "REAL NOT NULL DEFAULT 0"),
+        ("admin_fee_day", "INTEGER NOT NULL DEFAULT 1"),
+        ("admin_fee_affects_budget", "INTEGER NOT NULL DEFAULT 0"),
+    )
+    for col_name, col_def in account_new_cols:
+        if col_name not in existing_acc_cols:
+            conn.execute(f"ALTER TABLE accounts ADD COLUMN {col_name} {col_def};")
+
+    # 3. Tabel riwayat eksekusi bunga & biaya admin rekening (idempoten + penanda skip saat dihapus)
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS account_automation_logs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            account_id INTEGER NOT NULL,
+            rule_type TEXT NOT NULL CHECK (rule_type IN ('interest', 'admin_fee')),
+            effective_date TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'applied' CHECK (status IN ('applied', 'skipped')),
+            base_balance REAL NOT NULL DEFAULT 0,
+            gross_amount REAL NOT NULL DEFAULT 0,
+            tax_amount REAL NOT NULL DEFAULT 0,
+            net_amount REAL NOT NULL DEFAULT 0,
+            affects_budget INTEGER NOT NULL DEFAULT 0,
+            linked_transaction_id INTEGER,
+            notes TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            UNIQUE (account_id, rule_type, effective_date),
+            FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE,
+            FOREIGN KEY (linked_transaction_id) REFERENCES transactions(id) ON DELETE SET NULL
+        );
+        """
+    )
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_automation_logs_account_date
+        ON account_automation_logs (account_id, effective_date);
+        """
+    )
+
+    # 4. Tabel template transaksi rutin & log bulanan (1-klik catat / lewati)
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS recurring_transactions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            tx_type TEXT NOT NULL CHECK (tx_type IN ('pengeluaran', 'pemasukan', 'pos_terkunci')),
+            amount REAL NOT NULL CHECK (amount > 0),
+            category_id INTEGER,
+            account_id INTEGER,
+            locked_pocket_id INTEGER,
+            due_day INTEGER NOT NULL CHECK (due_day BETWEEN 1 AND 31),
+            income_source TEXT NOT NULL DEFAULT 'Lainnya',
+            notes TEXT NOT NULL DEFAULT '',
+            is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            FOREIGN KEY (category_id) REFERENCES categories(id) ON DELETE SET NULL,
+            FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE SET NULL,
+            FOREIGN KEY (locked_pocket_id) REFERENCES locked_pockets(id) ON DELETE SET NULL
+        );
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS recurring_occurrences (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            template_id INTEGER NOT NULL,
+            year INTEGER NOT NULL,
+            month INTEGER NOT NULL CHECK (month BETWEEN 1 AND 12),
+            status TEXT NOT NULL CHECK (status IN ('recorded', 'skipped')),
+            action_date TEXT,
+            linked_transaction_id INTEGER,
+            linked_income_id INTEGER,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            UNIQUE (template_id, year, month),
+            FOREIGN KEY (template_id) REFERENCES recurring_transactions(id) ON DELETE CASCADE,
+            FOREIGN KEY (linked_transaction_id) REFERENCES transactions(id) ON DELETE SET NULL,
+            FOREIGN KEY (linked_income_id) REFERENCES income_entries(id) ON DELETE SET NULL
+        );
+        """
+    )
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_recurring_occurrences_ym
+        ON recurring_occurrences (year, month);
+        """
+    )
+
+
 PYTHON_MIGRATIONS: tuple[tuple[str, str, object], ...] = (
     ("002", "add_period_closing_fields", _apply_migration_002_period_closing),
     ("003", "add_phase2_ledger_and_automation", _apply_migration_003_phase2_ledger),
@@ -1181,6 +1326,7 @@ PYTHON_MIGRATIONS: tuple[tuple[str, str, object], ...] = (
     ("005", "upgrade_decimal_precision_and_financial_goals", _apply_migration_005_decimal_and_financial_goals),
     ("006", "precision_fintech_upgrade", _apply_migration_006_precision_fintech_upgrade),
     ("007", "person_profiles_and_netting", _apply_migration_007_person_profiles_and_netting),
+    ("008", "automation_recurring_and_recon_fix", _apply_migration_008_automation_recurring_and_recon_fix),
 )
 
 

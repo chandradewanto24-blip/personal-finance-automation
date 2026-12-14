@@ -32,6 +32,7 @@ from config.settings import (
 from database.bootstrap import ensure_clean_database_ready
 from models.domain import (
     Account,
+    AccountAutomationLog,
     AccountTransfer,
     BalanceReconciliation,
     BudgetPeriod,
@@ -46,6 +47,8 @@ from models.domain import (
     LockedPocket,
     NetWorthSnapshot,
     ProjectionInsights,
+    RecurringOccurrence,
+    RecurringTransaction,
     ReimbursementEntry,
     ReimbursementPayment,
     SplitBill,
@@ -56,6 +59,7 @@ from models.domain import (
     WealthLiability,
 )
 from models.validators import ValidationError, validate_rupiah_amount
+from services.account_automation import estimate_daily_interest_summary
 from services.budget_service import BudgetControlService
 from services.receipt_scanner import format_split_bill_share_text
 from utils.date_utils import get_today_wib
@@ -391,6 +395,7 @@ def serialize_locked_pocket(pocket: LockedPocket) -> dict[str, Any]:
 def serialize_account(acc: Account) -> dict[str, Any]:
     init_bal = to_money_number(acc.initial_balance)
     curr_bal = to_money_number(acc.current_balance)
+    admin_fee_val = to_money_number(acc.monthly_admin_fee)
     return {
         "id": acc.id,
         "name": acc.name,
@@ -401,6 +406,108 @@ def serialize_account(acc: Account) -> dict[str, Any]:
         "current_balance": curr_bal,
         "current_balance_formatted": format_rupiah(curr_bal),
         "is_active": bool(acc.is_active),
+        "interest_enabled": bool(acc.interest_enabled),
+        "interest_rate_pa": float(acc.interest_rate_pa or 0),
+        "interest_frequency": acc.interest_frequency or "daily",
+        "interest_day": int(acc.interest_day or 1),
+        "interest_day_count": int(acc.interest_day_count or 365),
+        "interest_rounding": acc.interest_rounding or "floor_rupiah",
+        "interest_start_date": acc.interest_start_date.isoformat() if acc.interest_start_date else None,
+        "interest_tax_mode": acc.interest_tax_mode or "auto_id_7_5m",
+        "interest_tax_rate": float(acc.interest_tax_rate or 0),
+        "admin_fee_enabled": bool(acc.admin_fee_enabled),
+        "monthly_admin_fee": admin_fee_val,
+        "monthly_admin_fee_formatted": format_rupiah(admin_fee_val),
+        "admin_fee_day": int(acc.admin_fee_day or 1),
+        "admin_fee_affects_budget": bool(acc.admin_fee_affects_budget),
+        "interest_summary": estimate_daily_interest_summary(acc),
+    }
+
+
+def serialize_automation_log(log: AccountAutomationLog) -> dict[str, Any]:
+    gross = to_money_number(log.gross_amount)
+    tax = to_money_number(log.tax_amount)
+    net = to_money_number(log.net_amount)
+    base_b = to_money_number(log.base_balance)
+    return {
+        "id": log.id,
+        "account_id": log.account_id,
+        "account_name": sanitize_copy(log.account_name or f"Akun #{log.account_id}"),
+        "rule_type": log.rule_type,
+        "rule_type_label": "Bunga Otomatis" if log.rule_type == "interest" else "Biaya Admin Bulanan",
+        "effective_date": log.effective_date.isoformat(),
+        "date_label": format_indonesian_date(log.effective_date),
+        "status": log.status,
+        "base_balance": base_b,
+        "base_balance_formatted": format_rupiah(base_b),
+        "gross_amount": gross,
+        "gross_amount_formatted": format_rupiah(gross),
+        "tax_amount": tax,
+        "tax_amount_formatted": format_rupiah(tax),
+        "net_amount": net,
+        "net_amount_formatted": format_signed_rupiah(net),
+        "affects_budget": bool(log.affects_budget),
+        "linked_transaction_id": log.linked_transaction_id,
+        "notes": sanitize_copy(log.notes or ""),
+    }
+
+
+def serialize_recurring_template(tpl: RecurringTransaction) -> dict[str, Any]:
+    amt = to_money_number(tpl.amount)
+    type_labels = {
+        "pengeluaran": "Pengeluaran",
+        "pemasukan": "Pemasukan",
+        "pos_terkunci": "Pos Terkunci",
+    }
+    return {
+        "id": tpl.id,
+        "name": sanitize_copy(tpl.name),
+        "tx_type": tpl.tx_type,
+        "tx_type_label": type_labels.get(tpl.tx_type, tpl.tx_type),
+        "amount": amt,
+        "amount_formatted": format_rupiah(amt),
+        "category_id": tpl.category_id,
+        "category_name": sanitize_copy(tpl.category_name or ""),
+        "account_id": tpl.account_id,
+        "account_name": sanitize_copy(tpl.account_name or ""),
+        "locked_pocket_id": tpl.locked_pocket_id,
+        "locked_pocket_name": sanitize_copy(tpl.locked_pocket_name or ""),
+        "due_day": int(tpl.due_day),
+        "income_source": sanitize_copy(tpl.income_source or "Lainnya"),
+        "notes": sanitize_copy(tpl.notes or ""),
+        "is_active": bool(tpl.is_active),
+    }
+
+
+def serialize_recurring_status_item(item: dict[str, Any]) -> dict[str, Any]:
+    tpl = item["template"]
+    occ: RecurringOccurrence | None = item.get("occurrence")
+    status_labels = {
+        "pending": "Belum Dicatat",
+        "recorded": "Tercatat",
+        "skipped": "Dilewati",
+    }
+    urgency_labels = {
+        "overdue": "Terlambat",
+        "due_today": "Jatuh Tempo Hari Ini",
+        "due_soon": "Segera Jatuh Tempo",
+        "normal": "Terjadwal",
+    }
+    return {
+        "template": serialize_recurring_template(tpl),
+        "year": int(item["year"]),
+        "month": int(item["month"]),
+        "due_date": item["due_date"].isoformat(),
+        "due_date_label": format_indonesian_date(item["due_date"]),
+        "days_until_due": int(item["days_until_due"]),
+        "status": item["status"],
+        "status_label": status_labels.get(item["status"], item["status"]),
+        "urgency": item["urgency"],
+        "urgency_label": urgency_labels.get(item["urgency"], "Terjadwal"),
+        "is_due_or_soon": bool(item["is_due_or_soon"]),
+        "action_date": occ.action_date.isoformat() if occ and occ.action_date else None,
+        "linked_transaction_id": occ.linked_transaction_id if occ else None,
+        "linked_income_id": occ.linked_income_id if occ else None,
     }
 
 
@@ -1086,6 +1193,9 @@ def build_meta_payload(service: BudgetControlService, *, as_of_date: date | None
             "open_reimbursements_count": int(person_summary["net_active_person_count"]),
             "active_people_count": int(person_summary["active_person_count"]),
             "even_people_count": int(person_summary["even_person_count"]),
+            "recurring_reminders_count": int(
+                service.get_recurring_status(today.year, today.month, as_of_date=today).get("pending_count", 0)
+            ),
             "known_people": [
                 {
                     "person_key": p["person_key"],

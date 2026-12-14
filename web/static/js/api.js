@@ -247,8 +247,49 @@ export const api = {
   createTransfer(body) {
     return request("POST", "/api/wallets/transfers", body);
   },
+  deleteTransfer(id) {
+    return request("DELETE", `/api/wallets/transfers/${id}`);
+  },
   createReconciliation(body) {
     return request("POST", "/api/wallets/reconciliations", body);
+  },
+  deleteReconciliation(id) {
+    return request("DELETE", `/api/wallets/reconciliations/${id}`);
+  },
+  updateAccountAutomation(accountId, body) {
+    return request("PUT", `/api/wallets/accounts/${accountId}/automation`, body);
+  },
+  runAccountAutomation(body = {}) {
+    return request("POST", "/api/wallets/automation/run", body);
+  },
+  updateAutomationLog(logId, body) {
+    return request("PUT", `/api/wallets/automation-logs/${logId}`, body);
+  },
+  deleteAutomationLog(logId) {
+    return request("DELETE", `/api/wallets/automation-logs/${logId}`);
+  },
+  deleteReimbursementPayment(reimbId, paymentId) {
+    return request("DELETE", `/api/reimbursements/${reimbId}/payments/${paymentId}`);
+  },
+
+  /* Transaksi Rutin Bulanan */
+  getRecurring(params) {
+    return request("GET", `/api/recurring${buildQuery(params)}`);
+  },
+  createRecurring(body) {
+    return request("POST", "/api/recurring", body);
+  },
+  updateRecurring(id, body) {
+    return request("PUT", `/api/recurring/${id}`, body);
+  },
+  deleteRecurring(id) {
+    return request("DELETE", `/api/recurring/${id}`);
+  },
+  recordRecurring(id, body = {}) {
+    return request("POST", `/api/recurring/${id}/record`, body);
+  },
+  skipRecurring(id, body = {}) {
+    return request("POST", `/api/recurring/${id}/skip`, body);
   },
 
   /* Mode Kekayaan, Arus Kas, Target Finansial & Financial Checkup */
@@ -285,6 +326,9 @@ export const api = {
   deleteWealthAsset(id) {
     return request("DELETE", `/api/wealth/assets/${id}`);
   },
+  deleteWealthAssetMovement(movementId) {
+    return request("DELETE", `/api/wealth/asset-movements/${movementId}`);
+  },
   createWealthLiability(body) {
     return request("POST", "/api/wealth/liabilities", body);
   },
@@ -305,6 +349,9 @@ export const api = {
   },
   deleteFinancialGoal(id) {
     return request("DELETE", `/api/wealth/goals/${id}`);
+  },
+  deleteGoalContribution(contributionId) {
+    return request("DELETE", `/api/wealth/goal-contributions/${contributionId}`);
   },
   saveWealthSettings(body) {
     return request("PUT", "/api/wealth/settings", body);

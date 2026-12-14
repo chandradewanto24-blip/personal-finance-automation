@@ -35,6 +35,7 @@ from web.deps import (
     serialize_locked_pocket,
     serialize_period,
     serialize_projection,
+    serialize_recurring_status_item,
     trigger_sheets_sync_after_write,
 )
 from web.schemas import ClosePeriodRequest, DisburseRequest
@@ -514,6 +515,8 @@ def get_dashboard(
             }
         )
 
+    rec_status = service.get_recurring_status(y, m, as_of_date=ref_date)
+
     return sanitize_payload(
         {
             "period": serialize_period(bp, exists=period_exists),
@@ -525,6 +528,11 @@ def get_dashboard(
                 "has_period": len(all_periods) > 0,
                 "has_accounts": len(all_accounts) > 0,
                 "has_transactions": int(ms.active_transaction_count) > 0,
+            },
+            "recurring": {
+                "pending_count": int(rec_status["pending_count"]),
+                "reminders": [serialize_recurring_status_item(r) for r in rec_status["reminders"]],
+                "items": [serialize_recurring_status_item(r) for r in rec_status["items"]],
             },
             "hero": {
                 "focus_date": focus.target_date.isoformat() if focus else ref_date.isoformat(),

@@ -28,6 +28,7 @@ from database.connection import SQLiteConnectionManager
 from database.migrations import initialize_database
 from models.domain import (
     Account,
+    AccountAutomationLog,
     AccountTransfer,
     ApplicationSetting,
     BalanceReconciliation,
@@ -45,6 +46,8 @@ from models.domain import (
     NetWorthSnapshot,
     PersonProfile,
     ProjectionInsights,
+    RecurringOccurrence,
+    RecurringTransaction,
     ReimbursementEntry,
     ReimbursementPayment,
     RewardDisbursementResult,
@@ -58,6 +61,7 @@ from models.domain import (
 )
 from models.validators import (
     ValidationError,
+    validate_account_automation_rules,
     validate_account_input,
     validate_allocation_percentages,
     validate_budget_period_input,
@@ -71,6 +75,7 @@ from models.validators import (
     validate_net_worth_snapshot_input,
     validate_person_profile_input,
     validate_reconciliation_input,
+    validate_recurring_transaction_input,
     validate_reimbursement_input,
     validate_reimbursement_payment_input,
     validate_rupiah_amount,
@@ -81,6 +86,7 @@ from models.validators import (
     validate_wealth_liability_input,
 )
 from repositories.interfaces import (
+    AccountAutomationRepository,
     AccountRepository,
     BudgetPeriodRepository,
     BudgetPlannerRepository,
@@ -89,6 +95,7 @@ from repositories.interfaces import (
     LockedPocketRepository,
     PersonProfileRepository,
     ReconciliationRepository,
+    RecurringTransactionRepository,
     ReimbursementRepository,
     SettingsRepository,
     SplitBillRepository,
@@ -97,6 +104,7 @@ from repositories.interfaces import (
     WealthRepository,
 )
 from repositories.sqlite_repositories import (
+    SQLiteAccountAutomationRepository,
     SQLiteAccountRepository,
     SQLiteBudgetPeriodRepository,
     SQLiteBudgetPlannerRepository,
@@ -105,12 +113,17 @@ from repositories.sqlite_repositories import (
     SQLiteLockedPocketRepository,
     SQLitePersonProfileRepository,
     SQLiteReconciliationRepository,
+    SQLiteRecurringTransactionRepository,
     SQLiteReimbursementRepository,
     SQLiteSettingsRepository,
     SQLiteSplitBillRepository,
     SQLiteTransactionRepository,
     SQLiteTransferRepository,
     SQLiteWealthRepository,
+)
+from services.account_automation import (
+    estimate_daily_interest_summary,
+    process_account_automation,
 )
 from services.budget_engine import (
     build_allocation_presets,
@@ -151,6 +164,8 @@ from utils.date_utils import (
 )
 from utils.formatting import (
     format_month_year,
+    format_rupiah,
+    format_signed_rupiah,
     parse_nominal_decimal,
     sum_money,
     to_money_decimal,
@@ -179,6 +194,8 @@ class BudgetControlService:
         locked_pocket_repo: LockedPocketRepository | None = None,
         split_bill_repo: SplitBillRepository | None = None,
         person_profile_repo: PersonProfileRepository | None = None,
+        automation_repo: AccountAutomationRepository | None = None,
+        recurring_repo: RecurringTransactionRepository | None = None,
     ) -> None:
         self.period_repo = period_repo
         self.category_repo = category_repo
@@ -194,6 +211,8 @@ class BudgetControlService:
         self.locked_pocket_repo = locked_pocket_repo
         self.split_bill_repo = split_bill_repo
         self.person_profile_repo = person_profile_repo
+        self.automation_repo = automation_repo
+        self.recurring_repo = recurring_repo
 
     @classmethod
     def from_sqlite(cls, db_path: str | Path | None = None) -> BudgetControlService:
@@ -215,12 +234,15 @@ class BudgetControlService:
             locked_pocket_repo=SQLiteLockedPocketRepository(cm),
             split_bill_repo=SQLiteSplitBillRepository(cm),
             person_profile_repo=SQLitePersonProfileRepository(cm),
+            automation_repo=SQLiteAccountAutomationRepository(cm),
+            recurring_repo=SQLiteRecurringTransactionRepository(cm),
         )
 
     @classmethod
     def from_database_url(cls, database_url: str) -> BudgetControlService:
         """Composition root untuk backend PostgreSQL / Supabase menggunakan `DATABASE_URL`."""
         from repositories.postgres_repositories import (
+            PostgresAccountAutomationRepository,
             PostgresAccountRepository,
             PostgresBudgetPeriodRepository,
             PostgresBudgetPlannerRepository,
@@ -230,6 +252,7 @@ class BudgetControlService:
             PostgresLockedPocketRepository,
             PostgresPersonProfileRepository,
             PostgresReconciliationRepository,
+            PostgresRecurringTransactionRepository,
             PostgresReimbursementRepository,
             PostgresSettingsRepository,
             PostgresSplitBillRepository,
@@ -254,6 +277,8 @@ class BudgetControlService:
             locked_pocket_repo=PostgresLockedPocketRepository(cm),
             split_bill_repo=PostgresSplitBillRepository(cm),
             person_profile_repo=PostgresPersonProfileRepository(cm),
+            automation_repo=PostgresAccountAutomationRepository(cm),
+            recurring_repo=PostgresRecurringTransactionRepository(cm),
         )
 
 
@@ -1472,6 +1497,181 @@ class BudgetControlService:
             return []
         return self.reconciliation_repo.list_all(account_id=account_id)
 
+    def delete_transfer(self, transfer_id: int) -> bool:
+        """Menghapus catatan transfer antar-akun beserta transaksi biaya admin tertaut dan menghitung ulang saldo."""
+        _, _, transfer_repo, _ = self._require_ledger_repos()
+        existing = transfer_repo.get_by_id(transfer_id)
+        if existing is None:
+            return False
+        if existing.fee_transaction_id is not None:
+            fee_tx = self.transaction_repo.get_by_id(existing.fee_transaction_id, include_deleted=False)
+            if fee_tx is not None:
+                self._assert_period_is_open(
+                    fee_tx.transaction_date.year,
+                    fee_tx.transaction_date.month,
+                    "menghapus biaya admin transfer",
+                )
+                self.transaction_repo.soft_delete(existing.fee_transaction_id)
+        deleted = transfer_repo.delete(transfer_id)
+        if deleted:
+            self._recalculate_accounts(existing.from_account_id, existing.to_account_id)
+        return deleted
+
+    def delete_reconciliation(self, reconciliation_id: int) -> bool:
+        """Menghapus satu entri Cocokkan Saldo dan menghitung ulang saldo rekening secara bersih."""
+        _, _, _, recon_repo = self._require_ledger_repos()
+        existing = recon_repo.get_by_id(reconciliation_id)
+        if existing is None:
+            return False
+        deleted = recon_repo.delete(reconciliation_id)
+        if deleted:
+            self._recalculate_accounts(existing.account_id)
+        return deleted
+
+    def _require_automation_repo(self) -> AccountAutomationRepository:
+        if self.automation_repo is None:
+            raise RuntimeError("Repository otomatisasi rekening belum dikonfigurasi pada BudgetControlService.")
+        return self.automation_repo
+
+    def _require_recurring_repo(self) -> RecurringTransactionRepository:
+        if self.recurring_repo is None:
+            raise RuntimeError("Repository transaksi rutin belum dikonfigurasi pada BudgetControlService.")
+        return self.recurring_repo
+
+    def update_account_automation_rules(
+        self,
+        account_id: int,
+        *,
+        interest_enabled: bool = False,
+        interest_rate_pa: Any = 0,
+        interest_frequency: str = "daily",
+        interest_day: int = 1,
+        interest_day_count: int = 365,
+        interest_rounding: str = "floor_rupiah",
+        interest_start_date: date | str | None = None,
+        interest_tax_mode: str = "auto_id_7_5m",
+        interest_tax_rate: Any = 0,
+        admin_fee_enabled: bool = False,
+        monthly_admin_fee: MoneyAmount = 0,
+        admin_fee_day: int = 1,
+        admin_fee_affects_budget: bool = False,
+    ) -> Account:
+        """Menyimpan aturan dinamis bunga otomatis & biaya admin bulanan untuk satu akun."""
+        account_repo, _, _, _ = self._require_ledger_repos()
+        existing = account_repo.get_by_id(account_id)
+        if existing is None:
+            raise LookupError("Akun tidak ditemukan.")
+        validated = validate_account_automation_rules(
+            interest_enabled=interest_enabled,
+            interest_rate_pa=interest_rate_pa,
+            interest_frequency=interest_frequency,
+            interest_day=interest_day,
+            interest_day_count=interest_day_count,
+            interest_rounding=interest_rounding,
+            interest_start_date=interest_start_date,
+            interest_tax_mode=interest_tax_mode,
+            interest_tax_rate=interest_tax_rate,
+            admin_fee_enabled=admin_fee_enabled,
+            monthly_admin_fee=monthly_admin_fee,
+            admin_fee_day=admin_fee_day,
+            admin_fee_affects_budget=admin_fee_affects_budget,
+        )
+        return account_repo.update_automation_rules(account_id, **validated)
+
+    def run_account_automation(
+        self,
+        *,
+        as_of_date: date | None = None,
+        account_id: int | None = None,
+    ) -> dict[str, Any]:
+        """Menjalankan mesin bunga harian/bulanan & biaya admin bulanan secara idempoten (WIB)."""
+        return process_account_automation(self, as_of_date=as_of_date, account_id=account_id)
+
+    def list_account_automation_logs(
+        self,
+        *,
+        account_id: int | None = None,
+        rule_type: str | None = None,
+        include_skipped: bool = False,
+    ) -> list[AccountAutomationLog]:
+        if self.automation_repo is None:
+            return []
+        return self.automation_repo.list_logs(
+            account_id=account_id,
+            rule_type=rule_type,
+            include_skipped=include_skipped,
+        )
+
+    def update_account_automation_log(
+        self,
+        log_id: int,
+        *,
+        amount: MoneyAmount,
+        tax_amount: MoneyAmount = 0,
+        notes: str = "",
+    ) -> AccountAutomationLog:
+        """Memperbarui nominal/catatan log bunga atau biaya admin lalu menghitung ulang saldo."""
+        auto_repo = self._require_automation_repo()
+        existing = auto_repo.get_log(log_id)
+        if existing is None:
+            raise LookupError("Riwayat otomatisasi rekening tidak ditemukan.")
+
+        clean_amt = validate_rupiah_amount(amount, "Nominal riwayat otomatis", allow_zero=False)
+        clean_tax = validate_rupiah_amount(tax_amount, "Pajak bunga", allow_zero=True)
+        clean_notes = validate_description(notes) or existing.notes
+
+        if existing.rule_type == "admin_fee":
+            net_d = -to_money_decimal(clean_amt)
+            gross_d = to_money_decimal(clean_amt)
+            tax_d = Decimal("0.00")
+            if existing.linked_transaction_id is not None:
+                tx = self.transaction_repo.get_by_id(existing.linked_transaction_id, include_deleted=False)
+                if tx is not None:
+                    self.transaction_repo.update(
+                        Transaction(
+                            id=tx.id,
+                            transaction_date=tx.transaction_date,
+                            amount=to_money_number(gross_d),
+                            category_id=tx.category_id,
+                            description=clean_notes or tx.description,
+                            transaction_type=tx.transaction_type,
+                            is_reward=tx.is_reward,
+                            account_id=tx.account_id,
+                            locked_pocket_id=tx.locked_pocket_id,
+                        )
+                    )
+        else:
+            net_d = to_money_decimal(clean_amt)
+            tax_d = to_money_decimal(clean_tax)
+            gross_d = net_d + tax_d
+
+        updated = auto_repo.update_log(
+            log_id,
+            gross_amount=to_money_number(gross_d),
+            tax_amount=to_money_number(tax_d),
+            net_amount=to_money_number(net_d),
+            notes=clean_notes,
+            status="applied",
+        )
+        self._recalculate_accounts(existing.account_id)
+        return updated
+
+    def delete_account_automation_log(self, log_id: int) -> bool:
+        """Menghapus entri bunga/biaya otomatis dengan rollback saldo dan penanda skip agar tidak digenerate ulang."""
+        auto_repo = self._require_automation_repo()
+        existing = auto_repo.get_log(log_id)
+        if existing is None:
+            return False
+        if existing.linked_transaction_id is not None:
+            tx = self.transaction_repo.get_by_id(existing.linked_transaction_id, include_deleted=False)
+            if tx is not None:
+                self.transaction_repo.soft_delete(existing.linked_transaction_id)
+        marked = auto_repo.mark_skipped(log_id)
+        if marked is not None:
+            self._recalculate_accounts(existing.account_id)
+            return True
+        return False
+
     def disburse_period_reward_and_savings(
         self,
         year: int,
@@ -2681,6 +2881,25 @@ class BudgetControlService:
             raise ValidationError(str(exc)) from exc
         return updated
 
+    def delete_reimbursement_payment(
+        self, reimb_id: int, payment_id: int
+    ) -> ReimbursementEntry:
+        """Menghapus satu riwayat cicilan/pelunasan dan mengembalikan saldo dompet terkait."""
+        reimb_repo = self._require_reimbursement_repo()
+        existing = reimb_repo.get_by_id(reimb_id)
+        if existing is None:
+            raise LookupError("Catatan utang/piutang tidak ditemukan.")
+        try:
+            updated, deleted_pay = reimb_repo.delete_payment(
+                reimb_id, payment_id, settled_at=datetime.now(timezone.utc)
+            )
+        except LookupError:
+            raise
+        except ValueError as exc:
+            raise ValidationError(str(exc)) from exc
+        self._recalculate_accounts(existing.account_id, deleted_pay.account_id)
+        return updated
+
     def settle_reimbursement(
         self,
         reimb_id: int,
@@ -3655,6 +3874,35 @@ class BudgetControlService:
             return []
         return self.wealth_repo.list_asset_movements(asset_id=asset_id)
 
+    def delete_wealth_asset_movement(self, movement_id: int) -> WealthAssetMovement:
+        """Menghapus satu riwayat mutasi aset (topup/tarik/revaluasi) beserta rollback nilai aset & dompet."""
+        wealth_repo = self._require_wealth_repo()
+        mv = wealth_repo.delete_asset_movement(movement_id)
+        if mv is None:
+            raise LookupError("Riwayat mutasi aset tidak ditemukan.")
+        asset = wealth_repo.get_asset(mv.asset_id)
+        if asset is not None:
+            delta_d = to_money_decimal(mv.delta_value)
+            next_val_d = max(Decimal("0.00"), to_money_decimal(asset.current_value) - delta_d)
+            next_acq_d = to_money_decimal(asset.acquisition_value)
+            if mv.movement_type == "topup":
+                next_acq_d = max(Decimal("0.00"), next_acq_d - max(Decimal("0.00"), delta_d))
+            wealth_repo.update_asset(
+                WealthAsset(
+                    id=asset.id,
+                    asset_group=asset.asset_group,
+                    category=asset.category,
+                    name=asset.name,
+                    current_value=to_money_number(next_val_d),
+                    acquisition_value=to_money_number(next_acq_d),
+                    updated_date=get_today_wib(),
+                    notes=asset.notes,
+                )
+            )
+        if mv.account_id is not None:
+            self._recalculate_accounts(mv.account_id)
+        return mv
+
     def topup_wealth_asset(
         self,
         asset_id: int,
@@ -4136,6 +4384,16 @@ class BudgetControlService:
         updated_goal = wealth_repo.get_goal(goal_id)
         return {"goal": updated_goal, "contribution": contribution}
 
+    def delete_goal_contribution(self, contribution_id: int) -> FinancialGoalContribution:
+        """Menghapus riwayat setoran target finansial beserta rollback saldo target dan dompet."""
+        wealth_repo = self._require_wealth_repo()
+        contrib = wealth_repo.delete_goal_contribution(contribution_id)
+        if contrib is None:
+            raise LookupError("Riwayat setoran target tidak ditemukan.")
+        if contrib.account_id is not None:
+            self._recalculate_accounts(contrib.account_id)
+        return contrib
+
     def get_checkup_assumptions(self) -> dict[str, MoneyAmount | None]:
         """Membaca override asumsi Financial Checkup (Dana Darurat, Pendapatan, Tabungan/Investasi, Biaya Hidup)."""
         smap = self._get_settings_map()
@@ -4322,6 +4580,23 @@ class BudgetControlService:
         person_ledger = self.get_person_ledger(reimbursements=reimbs, profiles=person_profiles)
         ledger_summary = person_ledger["summary"]
 
+        daily_sync_accounts = [
+            {
+                "id": int(a.id),
+                "name": a.name,
+                "account_type": a.account_type,
+                "current_balance": to_money_number(a.current_balance),
+                "current_balance_formatted": format_rupiah(a.current_balance),
+                "read_only": True,
+                "sync_label": "Tersinkron dari Mode Harian",
+            }
+            for a in ledger.accounts
+            if a.id is not None
+        ]
+        net_debt_pos = to_money_number(
+            to_money_decimal(nw["active_receivables"]) - to_money_decimal(nw["active_payables"])
+        )
+
         return {
             "year": year,
             "month": month,
@@ -4353,6 +4628,22 @@ class BudgetControlService:
                 "total": nw["active_payables"],
                 "included": integ["include_payables"],
             },
+            "daily_sync": {
+                "sync_label": "Tersinkron dari Mode Harian",
+                "read_only": True,
+                "wallet_cash": to_money_number(ledger.total_net_worth),
+                "wallet_cash_formatted": format_rupiah(ledger.total_net_worth),
+                "liquid_balance": to_money_number(ledger.liquid_balance),
+                "savings_balance": to_money_number(ledger.savings_balance),
+                "reward_balance": to_money_number(ledger.reward_wallet_balance),
+                "accounts": daily_sync_accounts,
+                "receivable_total": to_money_number(nw["active_receivables"]),
+                "payable_total": to_money_number(nw["active_payables"]),
+                "net_debt_position": net_debt_pos,
+                "net_debt_position_formatted": format_signed_rupiah(net_debt_pos),
+                "include_receivables": integ["include_receivables"],
+                "include_payables": integ["include_payables"],
+            },
             "snapshots": growth_series,
             "assumptions": assumptions,
             "auto_values": {
@@ -4365,4 +4656,302 @@ class BudgetControlService:
             },
             "checkup": checkup,
         }
+
+    # ------------------------------------------------------------------
+    # Template & Pengingat Transaksi Rutin Bulanan
+    # ------------------------------------------------------------------
+    def list_recurring_templates(self, *, active_only: bool = False) -> list[RecurringTransaction]:
+        if self.recurring_repo is None:
+            return []
+        return self.recurring_repo.list_templates(active_only=active_only)
+
+    def create_recurring_template(
+        self,
+        *,
+        name: str,
+        tx_type: str = "pengeluaran",
+        amount: MoneyAmount,
+        category_id: int | None = None,
+        account_id: int | None = None,
+        locked_pocket_id: int | None = None,
+        due_day: int = 1,
+        income_source: str = "Lainnya",
+        notes: str = "",
+        is_active: bool = True,
+    ) -> RecurringTransaction:
+        repo = self._require_recurring_repo()
+        validated = validate_recurring_transaction_input(
+            name=name,
+            tx_type=tx_type,
+            amount=amount,
+            category_id=category_id,
+            account_id=account_id,
+            locked_pocket_id=locked_pocket_id,
+            due_day=due_day,
+            income_source=income_source,
+            notes=notes,
+            is_active=is_active,
+        )
+        if validated["category_id"] is not None:
+            if self.category_repo.get_by_id(validated["category_id"]) is None:
+                raise ValidationError("Kategori tidak ditemukan.")
+        if validated["account_id"] is not None and self.account_repo is not None:
+            if self.account_repo.get_by_id(validated["account_id"]) is None:
+                raise ValidationError("Dompet tidak ditemukan.")
+        if validated["locked_pocket_id"] is not None and self.locked_pocket_repo is not None:
+            if self.locked_pocket_repo.get_by_id(validated["locked_pocket_id"]) is None:
+                raise ValidationError("Pos Terkunci tidak ditemukan.")
+        return repo.create_template(RecurringTransaction(id=None, **validated))
+
+    def update_recurring_template(
+        self,
+        template_id: int,
+        *,
+        name: str,
+        tx_type: str = "pengeluaran",
+        amount: MoneyAmount,
+        category_id: int | None = None,
+        account_id: int | None = None,
+        locked_pocket_id: int | None = None,
+        due_day: int = 1,
+        income_source: str = "Lainnya",
+        notes: str = "",
+        is_active: bool = True,
+    ) -> RecurringTransaction:
+        repo = self._require_recurring_repo()
+        existing = repo.get_template(template_id)
+        if existing is None:
+            raise LookupError("Template transaksi rutin tidak ditemukan.")
+        validated = validate_recurring_transaction_input(
+            name=name,
+            tx_type=tx_type,
+            amount=amount,
+            category_id=category_id,
+            account_id=account_id,
+            locked_pocket_id=locked_pocket_id,
+            due_day=due_day,
+            income_source=income_source,
+            notes=notes,
+            is_active=is_active,
+        )
+        return repo.update_template(RecurringTransaction(id=template_id, **validated))
+
+    def delete_recurring_template(self, template_id: int) -> bool:
+        return self._require_recurring_repo().delete_template(template_id)
+
+    def list_recurring_occurrences(
+        self,
+        *,
+        year: int | None = None,
+        month: int | None = None,
+        template_id: int | None = None,
+    ) -> list[RecurringOccurrence]:
+        if self.recurring_repo is None:
+            return []
+        return self.recurring_repo.list_occurrences(
+            year=year, month=month, template_id=template_id
+        )
+
+    def upsert_recurring_occurrence_raw(self, occ: RecurringOccurrence) -> RecurringOccurrence:
+        return self._require_recurring_repo().upsert_occurrence(occ)
+
+    def get_recurring_status(
+        self,
+        year: int | None = None,
+        month: int | None = None,
+        *,
+        as_of_date: date | None = None,
+        reminder_window_days: int = 5,
+    ) -> dict[str, Any]:
+        """Mengembalikan daftar template transaksi rutin beserta status & pengingat bulan berjalan."""
+        import calendar
+
+        ref_date = as_of_date or get_today_wib()
+        y = int(year or ref_date.year)
+        m = int(month or ref_date.month)
+        if self.recurring_repo is None:
+            return {"year": y, "month": m, "items": [], "reminders": [], "pending_count": 0}
+
+        templates = self.recurring_repo.list_templates(active_only=False)
+        occurrences = self.recurring_repo.list_occurrences(year=y, month=m)
+        occ_by_tpl = {int(o.template_id): o for o in occurrences}
+        max_day = calendar.monthrange(y, m)[1]
+
+        items: list[dict[str, Any]] = []
+        reminders: list[dict[str, Any]] = []
+        for tpl in templates:
+            assert tpl.id is not None
+            due_day_eff = min(max(1, int(tpl.due_day)), max_day)
+            due_date = date(y, m, due_day_eff)
+            occ = occ_by_tpl.get(int(tpl.id))
+
+            # Cek apakah transaksi/pemasukan tertaut masih aktif
+            status = "pending"
+            if occ is not None:
+                if occ.status == "skipped":
+                    status = "skipped"
+                elif occ.status == "recorded":
+                    still_exists = True
+                    if occ.linked_transaction_id is not None:
+                        tx = self.transaction_repo.get_by_id(occ.linked_transaction_id, include_deleted=False)
+                        still_exists = tx is not None
+                    elif occ.linked_income_id is not None and self.income_repo is not None:
+                        inc = self.income_repo.get_by_id(occ.linked_income_id, include_deleted=False)
+                        still_exists = inc is not None
+                    status = "recorded" if still_exists else "pending"
+
+            days_until_due = (due_date - ref_date).days
+            is_due_or_soon = bool(
+                tpl.is_active and status == "pending" and days_until_due <= reminder_window_days
+            )
+            urgency = "normal"
+            if status == "pending" and tpl.is_active:
+                if days_until_due < 0:
+                    urgency = "overdue"
+                elif days_until_due == 0:
+                    urgency = "due_today"
+                elif days_until_due <= reminder_window_days:
+                    urgency = "due_soon"
+
+            item_dict = {
+                "template": tpl,
+                "year": y,
+                "month": m,
+                "due_date": due_date,
+                "days_until_due": days_until_due,
+                "status": status,
+                "urgency": urgency,
+                "is_due_or_soon": is_due_or_soon,
+                "occurrence": occ,
+            }
+            items.append(item_dict)
+            if is_due_or_soon:
+                reminders.append(item_dict)
+
+        return {
+            "year": y,
+            "month": m,
+            "reference_date": ref_date,
+            "items": items,
+            "reminders": reminders,
+            "pending_count": len(reminders),
+        }
+
+    def record_recurring_for_month(
+        self,
+        template_id: int,
+        *,
+        year: int | None = None,
+        month: int | None = None,
+        action_date: date | str | None = None,
+    ) -> dict[str, Any]:
+        """Mencatat 1-klik transaksi rutin untuk bulan tertentu tanpa duplikasi ganda."""
+        import calendar
+
+        repo = self._require_recurring_repo()
+        tpl = repo.get_template(template_id)
+        if tpl is None:
+            raise LookupError("Template transaksi rutin tidak ditemukan.")
+
+        ref_date = get_today_wib()
+        if action_date is not None and str(action_date).strip():
+            clean_date = validate_date_value(action_date, "Tanggal pencatatan rutin")
+            y = int(year or clean_date.year)
+            m = int(month or clean_date.month)
+        else:
+            y = int(year or ref_date.year)
+            m = int(month or ref_date.month)
+            max_day = calendar.monthrange(y, m)[1]
+            clean_date = date(y, m, min(max(1, int(tpl.due_day)), max_day))
+
+        existing_occs = repo.list_occurrences(year=y, month=m, template_id=template_id)
+        existing_occ = existing_occs[0] if existing_occs else None
+        if existing_occ is not None and existing_occ.status == "recorded":
+            linked_ok = False
+            if existing_occ.linked_transaction_id is not None:
+                linked_ok = self.transaction_repo.get_by_id(existing_occ.linked_transaction_id, include_deleted=False) is not None
+            elif existing_occ.linked_income_id is not None and self.income_repo is not None:
+                linked_ok = self.income_repo.get_by_id(existing_occ.linked_income_id, include_deleted=False) is not None
+            if linked_ok:
+                raise ValidationError(
+                    f"Transaksi rutin '{tpl.name}' sudah tercatat pada bulan {format_month_year(y, m)}."
+                )
+
+        linked_tx_id: int | None = None
+        linked_inc_id: int | None = None
+        note_desc = f"{tpl.name}" + (f" ({tpl.notes})" if tpl.notes else "")
+
+        if tpl.tx_type == "pemasukan":
+            if tpl.account_id is None:
+                raise ValidationError("Pilih dompet tujuan pada template pemasukan rutin dulu.")
+            inc = self.record_income(
+                account_id=tpl.account_id,
+                entry_date=clean_date,
+                amount=tpl.amount,
+                source=tpl.income_source or "Lainnya",
+                notes=note_desc[:200],
+            )
+            linked_inc_id = inc.id
+        else:
+            if tpl.category_id is None:
+                raise ValidationError("Pilih kategori pada template pengeluaran rutin dulu.")
+            pocket_id = tpl.locked_pocket_id if tpl.tx_type == "pos_terkunci" else None
+            tx = self.record_expense(
+                transaction_date=clean_date,
+                amount=tpl.amount,
+                category_id=tpl.category_id,
+                description=note_desc[:200],
+                is_reward=False,
+                account_id=tpl.account_id,
+                locked_pocket_id=pocket_id,
+            )
+            linked_tx_id = tx.id
+
+        occ = repo.upsert_occurrence(
+            RecurringOccurrence(
+                id=None,
+                template_id=template_id,
+                year=y,
+                month=m,
+                status="recorded",
+                action_date=clean_date,
+                linked_transaction_id=linked_tx_id,
+                linked_income_id=linked_inc_id,
+            )
+        )
+        return {"template": tpl, "occurrence": occ, "action_date": clean_date}
+
+    def skip_recurring_for_month(
+        self,
+        template_id: int,
+        *,
+        year: int | None = None,
+        month: int | None = None,
+        action_date: date | str | None = None,
+    ) -> RecurringOccurrence:
+        """Menandai transaksi rutin dilewati untuk bulan tertentu agar pengingat tidak muncul lagi."""
+        repo = self._require_recurring_repo()
+        tpl = repo.get_template(template_id)
+        if tpl is None:
+            raise LookupError("Template transaksi rutin tidak ditemukan.")
+        ref_date = (
+            validate_date_value(action_date, "Tanggal lewati rutin")
+            if action_date is not None and str(action_date).strip()
+            else get_today_wib()
+        )
+        y = int(year or ref_date.year)
+        m = int(month or ref_date.month)
+        return repo.upsert_occurrence(
+            RecurringOccurrence(
+                id=None,
+                template_id=template_id,
+                year=y,
+                month=m,
+                status="skipped",
+                action_date=ref_date,
+                linked_transaction_id=None,
+                linked_income_id=None,
+            )
+        )
+
 

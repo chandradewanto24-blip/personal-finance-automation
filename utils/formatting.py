@@ -195,6 +195,15 @@ def parse_nominal_decimal(
                         raise ValueError(
                             f"{field_label} hanya mendukung maksimal 2 angka di belakang koma (contoh: 745.142,89)."
                         )
+                elif (
+                    len(parts) > 2
+                    and parts[-1].isdigit()
+                    and len(parts[-1]) in (1, 2)
+                ):
+                    clean_int = _validate_thousand_groups(",".join(parts[:-1]), ",")
+                    if clean_int is None:
+                        raise ValueError(f"{field_label} tidak valid (contoh: 100.000 atau 745.142,89).")
+                    parsed = Decimal(f"{clean_int}.{parts[-1]}").quantize(MONEY_QUANT, rounding=ROUND_HALF_UP)
                 else:
                     clean_int = _validate_thousand_groups(text, ",")
                     if clean_int is None:
@@ -219,6 +228,15 @@ def parse_nominal_decimal(
                         raise ValueError(
                             f"{field_label} tidak valid. Gunakan titik untuk ribuan atau koma untuk 2 angka sen (contoh: 745.142,89)."
                         )
+                elif (
+                    len(parts) > 2
+                    and parts[-1].isdigit()
+                    and (len(parts[-1]) in (1, 2) or (round_extra_decimals and len(parts[-1]) > 3))
+                ):
+                    clean_int = _validate_thousand_groups(".".join(parts[:-1]), ".")
+                    if clean_int is None:
+                        raise ValueError(f"{field_label} tidak valid (contoh: 3.000.000 atau 745.142,89).")
+                    parsed = Decimal(f"{clean_int}.{parts[-1]}").quantize(MONEY_QUANT, rounding=ROUND_HALF_UP)
                 else:
                     clean_int = _validate_thousand_groups(text, ".")
                     if clean_int is None:

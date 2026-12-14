@@ -2,7 +2,7 @@
 
 import { api } from "../api.js";
 import { openTransactionEditor } from "../components/editors.js";
-import { badgeClass, escapeHtml, openDrawer, parseNominal, showToast } from "../utils.js";
+import { badgeClass, confirmDialog, escapeHtml, openDrawer, parseNominal, showToast } from "../utils.js";
 
 export async function renderCalendarView(container, app) {
   const { state } = app;
@@ -316,6 +316,13 @@ async function openCalendarDayDrawer(dateStr, calContainer, app) {
       bodyEl.querySelectorAll("[data-del-tx]").forEach((btn) => {
         btn.addEventListener("click", async () => {
           const txId = Number(btn.dataset.delTx);
+          const ok = await confirmDialog({
+            title: "Hapus transaksi ini?",
+            message: "Saldo dompet dan sisa budget harian akan dikembalikan otomatis.",
+            okLabel: "Hapus",
+            danger: true,
+          });
+          if (!ok) return;
           try {
             const res = await api.deleteTransaction(txId);
             showToast(res.message, {

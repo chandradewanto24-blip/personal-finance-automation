@@ -411,3 +411,51 @@ class WealthSettingsSaveRequest(BaseModel):
     include_receivables: bool = True
     include_payables: bool = True
 
+
+class AccountAutomationRulesRequest(BaseModel):
+    interest_enabled: bool = False
+    interest_rate_pa: int | float | str = 0
+    interest_frequency: str = "daily"
+    interest_day: int = 1
+    interest_day_count: int = 365
+    interest_rounding: str = "floor_rupiah"
+    interest_start_date: str | None = None
+    interest_tax_mode: str = "auto_id_7_5m"
+    interest_tax_rate: int | float | str = 0
+    admin_fee_enabled: bool = False
+    monthly_admin_fee: int | float | str = 0
+    admin_fee_day: int = 1
+    admin_fee_affects_budget: bool = False
+    run_immediately: bool = False
+
+
+class AccountAutomationRunRequest(BaseModel):
+    as_of_date: str | None = None
+    account_id: int | None = None
+
+
+class AccountAutomationLogUpdateRequest(BaseModel):
+    amount: int | float | str
+    tax_amount: int | float | str = 0
+    notes: str = ""
+
+
+class RecurringTransactionSaveRequest(BaseModel):
+    name: str
+    tx_type: str = "pengeluaran"
+    amount: int | float | str
+    category_id: int | None = None
+    account_id: int | None = None
+    locked_pocket_id: int | None = None
+    due_day: int = 1
+    income_source: str = "Lainnya"
+    notes: str = ""
+    is_active: bool = True
+
+
+class RecurringActionRequest(BaseModel):
+    year: int | None = None
+    month: int | None = None
+    action_date: str | None = None
+
+

@@ -222,6 +222,8 @@ function renderAccountsSubTab(slot, data, pockets, walletFilter, rootContainer, 
     }
   }
 
+  const automationLogs = Array.isArray(data.automation_logs) ? data.automation_logs : [];
+
   slot.innerHTML = `
     <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
       <div class="tabs-bar" role="group" aria-label="Filter jenis akun">
@@ -230,7 +232,10 @@ function renderAccountsSubTab(slot, data, pockets, walletFilter, rootContainer, 
         <button type="button" class="tab-btn ${walletFilter === "savings" ? "is-active" : ""}" data-af="savings">Tabungan</button>
         <button type="button" class="tab-btn ${walletFilter === "reward" ? "is-active" : ""}" data-af="reward">Reward</button>
       </div>
-      <button type="button" class="btn btn-subtle btn-xs" id="btn-empty-add-acc">+ Tambah Akun</button>
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        <button type="button" class="btn btn-subtle btn-xs" id="btn-run-automation">Proses Bunga/Biaya Sekarang</button>
+        <button type="button" class="btn btn-subtle btn-xs" id="btn-empty-add-acc">+ Tambah Akun</button>
+      </div>
     </div>
     ${
       filtered.length
@@ -238,6 +243,9 @@ function renderAccountsSubTab(slot, data, pockets, walletFilter, rootContainer, 
             ${filtered
               .map((acc) => {
                 const lockedOnAcc = bufferByAccId.get(acc.id) || 0;
+                const intSum = acc.interest_summary || {};
+                const hasInterest = Boolean(acc.interest_enabled && intSum.badge_text);
+                const hasAdminFee = Boolean(acc.admin_fee_enabled && Number(acc.monthly_admin_fee || 0) > 0);
                 return `
               <article class="wallet-card type-${escapeHtml(acc.account_type)} ${acc.is_active ? "" : "is-inactive"}" data-account-card="${acc.id}">
                 <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
@@ -259,8 +267,29 @@ function renderAccountsSubTab(slot, data, pockets, walletFilter, rootContainer, 
                     Saldo awal ${escapeHtml(acc.initial_balance_formatted)}
                     ${acc.reference_count > 0 ? ` | ${acc.reference_count} catatan` : ""}
                   </div>
+                  ${
+                    hasInterest || hasAdminFee
+                      ? `<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;">
+                          ${
+                            hasInterest
+                              ? `<span class="wallet-rule-badge">${escapeHtml(intSum.badge_text)}${
+                                  intSum.estimated_daily_net_formatted
+                                    ? ` | Est. ${escapeHtml(intSum.estimated_daily_net_formatted)}/hr`
+                                    : ""
+                                }</span>`
+                              : ""
+                          }
+                          ${
+                            hasAdminFee
+                              ? `<span class="wallet-rule-badge">Admin ${escapeHtml(acc.monthly_admin_fee_formatted)}/bln (Tgl ${acc.admin_fee_day})</span>`
+                              : ""
+                          }
+                        </div>`
+                      : ""
+                  }
                 </div>
                 <div class="wallet-actions">
+                  <button type="button" class="btn btn-subtle btn-xs" data-auto-acc="${acc.id}">Atur Bunga/Admin</button>
                   <button type="button" class="btn btn-subtle btn-xs" data-edit-acc="${acc.id}">Edit</button>
                   <button type="button" class="btn btn-danger-soft btn-xs" data-del-acc="${acc.id}">Hapus</button>
                 </div>
@@ -274,16 +303,84 @@ function renderAccountsSubTab(slot, data, pockets, walletFilter, rootContainer, 
             <p>Ubah filter di atas atau tambahkan rekening / e-wallet baru.</p>
           </div>`
     }
+    <div style="margin-top:20px;padding-top:16px;border-top:1px solid var(--border);">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+        <div>
+          <h3 style="margin-bottom:2px;">Riwayat Bunga & Biaya Otomatis</h3>
+          <p class="text-muted" style="font-size:0.78rem;">Bunga menambah saldo rekening tanpa mengganggu budget harian. Entri yang dihapus ditandai skip agar tidak muncul lagi.</p>
+        </div>
+      </div>
+      ${
+        automationLogs.length
+          ? `<div class="list-stack">
+              ${automationLogs
+                .slice(0, 30)
+                .map((log) => {
+                  const isApplied = log.status === "applied";
+                  const netNeg = Number(log.net_amount || 0) < 0;
+                  return `
+                <div class="list-row" style="padding:10px 12px;gap:10px;flex-wrap:wrap;" data-auto-log-row="${log.id}">
+                  <div class="list-row-main">
+                    <div class="list-row-title">
+                      ${escapeHtml(log.rule_type_label || log.rule_type)} | ${escapeHtml(log.account_name || "-")}
+                      <span class="badge ${isApplied ? "badge-green" : "badge-neutral"}" style="margin-left:6px;">
+                        ${isApplied ? "Diterapkan" : "Dilewati"}
+                      </span>
+                    </div>
+                    <div class="list-row-sub">
+                      ${escapeHtml(log.date_label)} | Basis ${escapeHtml(log.base_balance_formatted)}
+                      ${Number(log.tax_amount || 0) > 0 ? ` | Pajak ${escapeHtml(log.tax_amount_formatted)}` : ""}
+                      ${log.notes ? ` | ${escapeHtml(log.notes)}` : ""}
+                    </div>
+                  </div>
+                  <div style="display:flex;align-items:center;gap:8px;">
+                    <span class="tx-amount ${netNeg ? "text-neg" : "text-pos"}">${escapeHtml(log.net_amount_formatted)}</span>
+                    ${
+                      isApplied
+                        ? `<button type="button" class="btn btn-subtle btn-xs" data-edit-auto-log="${log.id}">Edit</button>`
+                        : ""
+                    }
+                    <button type="button" class="btn btn-danger-soft btn-xs" data-del-auto-log="${log.id}">Hapus</button>
+                  </div>
+                </div>
+              `;
+                })
+                .join("")}
+            </div>`
+          : `<p class="text-muted" style="font-size:0.84rem;">Belum ada riwayat bunga atau biaya admin otomatis.</p>`
+      }
+    </div>
   `;
 
   slot.querySelector("#btn-empty-add-acc")?.addEventListener("click", () => {
     openAccountEditor(null, { state, onSaved: () => app.refreshAll() });
   });
 
+  slot.querySelector("#btn-run-automation")?.addEventListener("click", async (ev) => {
+    const btn = ev.currentTarget;
+    btn.disabled = true;
+    try {
+      const res = await api.runAccountAutomation({});
+      showToast(res.message, { type: "success" });
+      await app.refreshAll();
+    } catch (err) {
+      showToast(err.message, { type: "error" });
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
   slot.querySelectorAll("[data-af]").forEach((btn) => {
     btn.addEventListener("click", () => {
       state.walletFilter = btn.dataset.af;
       renderWalletsView(rootContainer, app);
+    });
+  });
+
+  slot.querySelectorAll("[data-auto-acc]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const acc = data.accounts.find((a) => a.id === Number(btn.dataset.autoAcc));
+      if (acc) openAccountAutomationDrawer(acc, { onSaved: () => app.refreshAll() });
     });
   });
 
@@ -316,6 +413,244 @@ function renderAccountsSubTab(slot, data, pockets, walletFilter, rootContainer, 
         showToast(err.message, { type: "error" });
       }
     });
+  });
+
+  slot.querySelectorAll("[data-edit-auto-log]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const log = automationLogs.find((item) => item.id === Number(btn.dataset.editAutoLog));
+      if (log) openEditAutomationLogDrawer(log, { onSaved: () => app.refreshAll() });
+    });
+  });
+
+  slot.querySelectorAll("[data-del-auto-log]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const logId = Number(btn.dataset.delAutoLog);
+      const log = automationLogs.find((item) => item.id === logId);
+      const ok = await confirmDialog({
+        title: `Hapus entri ${log ? log.rule_type_label : "otomatisasi"}?`,
+        message: "Saldo rekening akan dikembalikan dan tanggal ini ditandai skip agar tidak dihitung ulang otomatis.",
+        okLabel: "Hapus & Rollback",
+        danger: true,
+      });
+      if (!ok) return;
+      try {
+        const res = await api.deleteAutomationLog(logId);
+        showToast(res.message, { type: "success" });
+        await app.refreshAll();
+      } catch (err) {
+        showToast(err.message, { type: "error" });
+      }
+    });
+  });
+}
+
+function openAccountAutomationDrawer(acc, { onSaved }) {
+  const todayIso = getLocalTodayIso();
+  openDrawer({
+    title: `Aturan Bunga & Admin: ${acc.name}`,
+    html: `
+      <div style="margin-bottom:14px;">
+        <div class="metric-label" style="margin-bottom:6px;">Preset Cepat (Bisa Diedit Bebas)</div>
+        <div style="display:flex;flex-wrap:wrap;gap:6px;">
+          <button type="button" class="btn btn-subtle btn-xs" data-preset="digital_daily">Bank Digital Bunga Harian</button>
+          <button type="button" class="btn btn-subtle btn-xs" data-preset="bank_admin">Bank Konvensional Admin Bulanan</button>
+          <button type="button" class="btn btn-danger-soft btn-xs" data-preset="off">Matikan Semua</button>
+        </div>
+      </div>
+      <form id="acc-auto-form">
+        <div class="form-grid">
+          <div class="field field-full">
+            <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+              <input type="checkbox" name="interest_enabled" id="auto-int-enabled" ${acc.interest_enabled ? "checked" : ""} />
+              <span>Aktifkan Bunga Rekening Otomatis</span>
+            </label>
+          </div>
+          <div class="field">
+            <label for="auto-rate">Suku Bunga (% p.a.)</label>
+            <input id="auto-rate" name="interest_rate_pa" type="number" step="0.01" min="0" max="100" class="input num" value="${escapeHtml(String(acc.interest_rate_pa ?? 0))}" />
+          </div>
+          <div class="field">
+            <label for="auto-freq">Frekuensi Pencairan</label>
+            <select id="auto-freq" name="interest_frequency" class="select">
+              <option value="daily" ${acc.interest_frequency === "daily" ? "selected" : ""}>Harian (Compounding)</option>
+              <option value="monthly" ${acc.interest_frequency === "monthly" ? "selected" : ""}>Bulanan</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="auto-int-day">Tanggal Bunga Bulanan (1-31)</label>
+            <input id="auto-int-day" name="interest_day" type="number" min="1" max="31" class="input num" value="${escapeHtml(String(acc.interest_day ?? 1))}" />
+          </div>
+          <div class="field">
+            <label for="auto-day-count">Basis Hari Tahunan</label>
+            <input id="auto-day-count" name="interest_day_count" type="number" min="360" max="366" class="input num" value="${escapeHtml(String(acc.interest_day_count ?? 365))}" />
+          </div>
+          <div class="field">
+            <label for="auto-rounding">Pembulatan Bunga</label>
+            <select id="auto-rounding" name="interest_rounding" class="select">
+              <option value="floor_rupiah" ${acc.interest_rounding === "floor_rupiah" ? "selected" : ""}>Bulatkan ke bawah (Rp penuh)</option>
+              <option value="two_decimals" ${acc.interest_rounding === "two_decimals" ? "selected" : ""}>Presisi 2 desimal (Rp0,01)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="auto-start-date">Mulai Berlaku (WIB)</label>
+            <input id="auto-start-date" name="interest_start_date" type="date" class="input" value="${escapeHtml(acc.interest_start_date || todayIso)}" />
+          </div>
+          <div class="field">
+            <label for="auto-tax-mode">Aturan Pajak Bunga</label>
+            <select id="auto-tax-mode" name="interest_tax_mode" class="select">
+              <option value="auto_id_7_5m" ${acc.interest_tax_mode === "auto_id_7_5m" ? "selected" : ""}>Otomatis RI (20% jika saldo > Rp7,5jt)</option>
+              <option value="custom_rate" ${acc.interest_tax_mode === "custom_rate" ? "selected" : ""}>Tarif Pajak Custom (%)</option>
+              <option value="none" ${acc.interest_tax_mode === "none" ? "selected" : ""}>Bebas Pajak (0%)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="auto-tax-rate">Tarif Pajak Custom (%)</label>
+            <input id="auto-tax-rate" name="interest_tax_rate" type="number" step="0.01" min="0" max="100" class="input num" value="${escapeHtml(String(acc.interest_tax_rate ?? 0))}" />
+          </div>
+          <div class="field field-full" style="border-top:1px solid var(--border);padding-top:12px;margin-top:4px;">
+            <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+              <input type="checkbox" name="admin_fee_enabled" id="auto-fee-enabled" ${acc.admin_fee_enabled ? "checked" : ""} />
+              <span>Aktifkan Biaya Admin Bulanan Otomatis</span>
+            </label>
+          </div>
+          <div class="field">
+            <label for="auto-fee-amt">Biaya Admin Bulanan (Rp)</label>
+            <input id="auto-fee-amt" name="monthly_admin_fee" type="text" class="input num" inputmode="decimal" data-nominal value="${escapeHtml(formatNominalInputValue(acc.monthly_admin_fee || 0))}" />
+          </div>
+          <div class="field">
+            <label for="auto-fee-day">Tanggal Potong Admin (1-31)</label>
+            <input id="auto-fee-day" name="admin_fee_day" type="number" min="1" max="31" class="input num" value="${escapeHtml(String(acc.admin_fee_day ?? 1))}" />
+          </div>
+          <div class="field field-full">
+            <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+              <input type="checkbox" name="admin_fee_affects_budget" id="auto-fee-budget" ${acc.admin_fee_affects_budget ? "checked" : ""} />
+              <span>Kurangi sisa budget harian saat biaya admin dipotong (default nonaktif)</span>
+            </label>
+          </div>
+        </div>
+        <div class="form-actions" style="margin-top:14px;">
+          <button type="submit" class="btn btn-primary btn-sm">Simpan Aturan Rekening</button>
+          <button type="button" class="btn btn-subtle btn-sm" id="auto-cancel-btn">Batal</button>
+        </div>
+      </form>
+    `,
+    onMount: (panel) => {
+      const form = panel.querySelector("#acc-auto-form");
+      const applyPreset = (preset) => {
+        if (preset === "digital_daily") {
+          form.querySelector("#auto-int-enabled").checked = true;
+          form.querySelector("#auto-rate").value = "3.5";
+          form.querySelector("#auto-freq").value = "daily";
+          form.querySelector("#auto-day-count").value = "365";
+          form.querySelector("#auto-rounding").value = "floor_rupiah";
+          form.querySelector("#auto-tax-mode").value = "auto_id_7_5m";
+          form.querySelector("#auto-fee-enabled").checked = false;
+          if (!form.querySelector("#auto-start-date").value) {
+            form.querySelector("#auto-start-date").value = todayIso;
+          }
+        } else if (preset === "bank_admin") {
+          form.querySelector("#auto-int-enabled").checked = false;
+          form.querySelector("#auto-fee-enabled").checked = true;
+          form.querySelector("#auto-fee-amt").value = "15.000";
+          form.querySelector("#auto-fee-day").value = "1";
+          form.querySelector("#auto-fee-budget").checked = false;
+        } else if (preset === "off") {
+          form.querySelector("#auto-int-enabled").checked = false;
+          form.querySelector("#auto-fee-enabled").checked = false;
+        }
+      };
+
+      panel.querySelectorAll("[data-preset]").forEach((btn) => {
+        btn.addEventListener("click", () => applyPreset(btn.dataset.preset));
+      });
+      panel.querySelector("#auto-cancel-btn")?.addEventListener("click", closeDrawer);
+
+      form?.addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        const fd = new FormData(form);
+        const btn = form.querySelector('button[type="submit"]');
+        btn.disabled = true;
+        try {
+          const res = await api.updateAccountAutomation(acc.id, {
+            interest_enabled: form.querySelector("#auto-int-enabled").checked,
+            interest_rate_pa: Number(fd.get("interest_rate_pa") || 0),
+            interest_frequency: String(fd.get("interest_frequency") || "daily"),
+            interest_day: Number(fd.get("interest_day") || 1),
+            interest_day_count: Number(fd.get("interest_day_count") || 365),
+            interest_rounding: String(fd.get("interest_rounding") || "floor_rupiah"),
+            interest_start_date: String(fd.get("interest_start_date") || "") || null,
+            interest_tax_mode: String(fd.get("interest_tax_mode") || "auto_id_7_5m"),
+            interest_tax_rate: Number(fd.get("interest_tax_rate") || 0),
+            admin_fee_enabled: form.querySelector("#auto-fee-enabled").checked,
+            monthly_admin_fee: parseNominal(fd.get("monthly_admin_fee") || "0"),
+            admin_fee_day: Number(fd.get("admin_fee_day") || 1),
+            admin_fee_affects_budget: form.querySelector("#auto-fee-budget").checked,
+          });
+          showToast(res.message, { type: "success" });
+          closeDrawer();
+          if (onSaved) await onSaved();
+        } catch (err) {
+          showToast(err.message, { type: "error" });
+          btn.disabled = false;
+        }
+      });
+    },
+  });
+}
+
+function openEditAutomationLogDrawer(log, { onSaved }) {
+  const initialGross = log.rule_type === "admin_fee" ? Math.abs(Number(log.gross_amount || 0)) : Number(log.gross_amount || 0);
+  openDrawer({
+    title: `Edit ${log.rule_type_label || "Entri Otomatis"}`,
+    html: `
+      <form id="edit-auto-log-form">
+        <div class="form-grid">
+          <div class="field field-full">
+            <div class="text-muted" style="font-size:0.82rem;">
+              ${escapeHtml(log.account_name || "-")} | Tanggal ${escapeHtml(log.date_label)}
+            </div>
+          </div>
+          <div class="field">
+            <label for="eal-amt">Nominal Kotor (Rp)</label>
+            <input id="eal-amt" name="amount" type="text" class="input num" inputmode="decimal" data-nominal value="${escapeHtml(formatNominalInputValue(initialGross))}" required />
+          </div>
+          <div class="field">
+            <label for="eal-tax">Pajak (Rp)</label>
+            <input id="eal-tax" name="tax_amount" type="text" class="input num" inputmode="decimal" data-nominal value="${escapeHtml(formatNominalInputValue(log.tax_amount || 0))}" />
+          </div>
+          <div class="field field-full">
+            <label for="eal-notes">Catatan</label>
+            <input id="eal-notes" name="notes" type="text" class="input" value="${escapeHtml(log.notes || "")}" />
+          </div>
+        </div>
+        <div class="form-actions" style="margin-top:14px;">
+          <button type="submit" class="btn btn-primary btn-sm">Simpan Perubahan</button>
+          <button type="button" class="btn btn-subtle btn-sm" id="eal-cancel-btn">Batal</button>
+        </div>
+      </form>
+    `,
+    onMount: (panel) => {
+      panel.querySelector("#eal-cancel-btn")?.addEventListener("click", closeDrawer);
+      panel.querySelector("#edit-auto-log-form")?.addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        const fd = new FormData(ev.currentTarget);
+        const btn = ev.currentTarget.querySelector('button[type="submit"]');
+        btn.disabled = true;
+        try {
+          const res = await api.updateAutomationLog(log.id, {
+            amount: String(fd.get("amount") || "0"),
+            tax_amount: String(fd.get("tax_amount") || "0"),
+            notes: String(fd.get("notes") || ""),
+          });
+          showToast(res.message, { type: "success" });
+          closeDrawer();
+          if (onSaved) await onSaved();
+        } catch (err) {
+          showToast(err.message, { type: "error" });
+          btn.disabled = false;
+        }
+      });
+    },
   });
 }
 
@@ -793,7 +1128,7 @@ function renderTransfersSubTab(slot, data, activeAccounts, app) {
                 ${data.transfers
                   .map(
                     (tr) => `
-                  <div class="list-row" style="padding:10px 12px;">
+                  <div class="list-row" style="padding:10px 12px;gap:10px;flex-wrap:wrap;" data-transfer-row="${tr.id}">
                     <div class="list-row-main">
                       <div class="list-row-title">${escapeHtml(tr.from_account_name)} -> ${escapeHtml(tr.to_account_name)}</div>
                       <div class="list-row-sub">
@@ -802,7 +1137,10 @@ function renderTransfersSubTab(slot, data, activeAccounts, app) {
                         ${tr.notes ? ` | ${escapeHtml(tr.notes)}` : ""}
                       </div>
                     </div>
-                    <span class="tx-amount">${escapeHtml(tr.amount_formatted)}</span>
+                    <div style="display:flex;align-items:center;gap:8px;">
+                      <span class="tx-amount">${escapeHtml(tr.amount_formatted)}</span>
+                      <button type="button" class="btn btn-danger-soft btn-xs" data-del-transfer="${tr.id}">Hapus</button>
+                    </div>
                   </div>
                 `
                   )
@@ -813,6 +1151,26 @@ function renderTransfersSubTab(slot, data, activeAccounts, app) {
       </div>
     </div>
   `;
+
+  slot.querySelectorAll("[data-del-transfer]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const id = Number(btn.dataset.delTransfer);
+      const ok = await confirmDialog({
+        title: "Hapus riwayat transfer ini?",
+        message: "Saldo dompet asal dan tujuan (termasuk biaya admin jika ada) akan dikembalikan.",
+        okLabel: "Hapus Transfer",
+        danger: true,
+      });
+      if (!ok) return;
+      try {
+        const res = await api.deleteTransfer(id);
+        showToast(res.message, { type: "success" });
+        await app.refreshAll();
+      } catch (err) {
+        showToast(err.message, { type: "error" });
+      }
+    });
+  });
 
   slot.querySelector("#wallet-transfer-form")?.addEventListener("submit", async (ev) => {
     ev.preventDefault();
@@ -893,7 +1251,7 @@ function renderReconcileSubTab(slot, data, activeAccounts, app) {
                 ${data.reconciliations
                   .map(
                     (rec) => `
-                  <div class="list-row" style="padding:10px 12px;">
+                  <div class="list-row" style="padding:10px 12px;gap:10px;flex-wrap:wrap;" data-recon-row="${rec.id}">
                     <div class="list-row-main">
                       <div class="list-row-title">${escapeHtml(rec.account_name)}</div>
                       <div class="list-row-sub">
@@ -901,9 +1259,12 @@ function renderReconcileSubTab(slot, data, activeAccounts, app) {
                         ${rec.notes ? ` | ${escapeHtml(rec.notes)}` : ""}
                       </div>
                     </div>
-                    <span class="tx-amount ${rec.discrepancy_amount < 0 ? "text-neg" : rec.discrepancy_amount > 0 ? "text-pos" : ""}">
-                      ${escapeHtml(rec.discrepancy_formatted)}
-                    </span>
+                    <div style="display:flex;align-items:center;gap:8px;">
+                      <span class="tx-amount ${rec.discrepancy_amount < 0 ? "text-neg" : rec.discrepancy_amount > 0 ? "text-pos" : ""}">
+                        ${escapeHtml(rec.discrepancy_formatted)}
+                      </span>
+                      <button type="button" class="btn btn-danger-soft btn-xs" data-del-recon="${rec.id}">Hapus</button>
+                    </div>
                   </div>
                 `
                   )
@@ -914,6 +1275,26 @@ function renderReconcileSubTab(slot, data, activeAccounts, app) {
       </div>
     </div>
   `;
+
+  slot.querySelectorAll("[data-del-recon]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const id = Number(btn.dataset.delRecon);
+      const ok = await confirmDialog({
+        title: "Hapus entri cocokkan saldo ini?",
+        message: "Saldo rekening akan dihitung ulang secara bersih tanpa merusak transaksi asli.",
+        okLabel: "Hapus & Hitung Ulang",
+        danger: true,
+      });
+      if (!ok) return;
+      try {
+        const res = await api.deleteReconciliation(id);
+        showToast(res.message, { type: "success" });
+        await app.refreshAll();
+      } catch (err) {
+        showToast(err.message, { type: "error" });
+      }
+    });
+  });
 
   slot.querySelector("#wallet-recon-form")?.addEventListener("submit", async (ev) => {
     ev.preventDefault();

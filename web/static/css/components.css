@@ -3434,8 +3434,19 @@ button.wallet-kpi-card.is-selected {
 
   .icon-btn,
   .icon-btn-xs,
-  .toast-close {
+  .toast-close,
+  .btn,
+  .btn-sm,
+  .btn-xs,
+  .tab-btn,
+  .person-details-toggle {
+    min-height: 44px;
     min-width: 44px;
+  }
+
+  .icon-btn,
+  .icon-btn-xs,
+  .toast-close {
     height: auto;
   }
 
@@ -3445,3 +3456,72 @@ button.wallet-kpi-card.is-selected {
     font-size: 16px;
   }
 }
+
+/* Badge Aturan Bunga & Biaya Rekening */
+.wallet-rule-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 0.76rem;
+  font-weight: 600;
+  background: var(--brand-soft);
+  color: var(--brand-accent);
+  border: 1px solid var(--border-subtle);
+}
+
+/* Pengingat Transaksi Rutin */
+.recurring-reminder-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-left: 4px solid var(--brand-accent);
+}
+
+.recurring-reminder-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface-soft);
+  border: 1px solid var(--border-subtle);
+  flex-wrap: wrap;
+}
+
+/* Panel Sinkronisasi Mode Harian -> Mode Kekayaan (Read-Only) */
+.daily-sync-panel {
+  border-left: 4px solid var(--brand-accent);
+}
+
+.daily-sync-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.daily-sync-item {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface-soft);
+  border: 1px solid var(--border-subtle);
+}
+
+/* Baris Riwayat Pembayaran Cicilan dengan Tombol Hapus */
+.debt-pay-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 0;
+  flex-wrap: wrap;
+}
+

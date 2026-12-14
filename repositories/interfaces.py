@@ -11,6 +11,7 @@ from datetime import date, datetime
 
 from models.domain import (
     Account,
+    AccountAutomationLog,
     AccountTransfer,
     ApplicationSetting,
     BalanceReconciliation,
@@ -25,6 +26,8 @@ from models.domain import (
     MoneyAmount,
     NetWorthSnapshot,
     PersonProfile,
+    RecurringOccurrence,
+    RecurringTransaction,
     ReimbursementEntry,
     ReimbursementPayment,
     SplitBill,
@@ -223,6 +226,27 @@ class AccountRepository(ABC):
         """Memperbarui nama, tipe, saldo awal, dan status aktif akun lalu menghitung ulang saldo."""
 
     @abstractmethod
+    def update_automation_rules(
+        self,
+        account_id: int,
+        *,
+        interest_enabled: bool,
+        interest_rate_pa: float,
+        interest_frequency: str,
+        interest_day: int,
+        interest_day_count: int,
+        interest_rounding: str,
+        interest_start_date: date | None,
+        interest_tax_mode: str,
+        interest_tax_rate: float,
+        admin_fee_enabled: bool,
+        monthly_admin_fee: MoneyAmount,
+        admin_fee_day: int,
+        admin_fee_affects_budget: bool,
+    ) -> Account:
+        """Memperbarui aturan bunga otomatis & biaya admin bulanan per akun."""
+
+    @abstractmethod
     def count_references(self, account_id: int) -> dict[str, int]:
         """Menghitung referensi akun pada transaksi, pemasukan, transfer, dan rekonsiliasi."""
 
@@ -285,6 +309,10 @@ class TransferRepository(ABC):
         """Menyimpan catatan transfer antar-akun baru."""
 
     @abstractmethod
+    def get_by_id(self, transfer_id: int) -> AccountTransfer | None:
+        """Mengambil satu catatan transfer berdasarkan ID."""
+
+    @abstractmethod
     def list_all(
         self,
         *,
@@ -292,6 +320,10 @@ class TransferRepository(ABC):
         end_date: date | None = None,
     ) -> list[AccountTransfer]:
         """Mengambil daftar transfer antar-akun dengan filter rentang tanggal opsional."""
+
+    @abstractmethod
+    def delete(self, transfer_id: int) -> bool:
+        """Menghapus catatan transfer antar-akun permanen berdasarkan ID."""
 
 
 class ReconciliationRepository(ABC):
@@ -302,8 +334,16 @@ class ReconciliationRepository(ABC):
         """Menyimpan catatan rekonsiliasi saldo akun."""
 
     @abstractmethod
+    def get_by_id(self, reconciliation_id: int) -> BalanceReconciliation | None:
+        """Mengambil satu catatan rekonsiliasi saldo berdasarkan ID."""
+
+    @abstractmethod
     def list_all(self, *, account_id: int | None = None) -> list[BalanceReconciliation]:
         """Mengambil daftar riwayat rekonsiliasi saldo."""
+
+    @abstractmethod
+    def delete(self, reconciliation_id: int) -> bool:
+        """Menghapus entri riwayat rekonsiliasi saldo berdasarkan ID."""
 
 
 class BudgetPlannerRepository(ABC):
@@ -385,6 +425,10 @@ class ReimbursementRepository(ABC):
     @abstractmethod
     def list_payments(self, reimb_id: int) -> list[ReimbursementPayment]:
         """Mengambil riwayat cicilan untuk satu item utang/piutang."""
+
+    @abstractmethod
+    def delete_payment(self, reimb_id: int, payment_id: int, *, settled_at: datetime | None = None) -> tuple[ReimbursementEntry, ReimbursementPayment]:
+        """Menghapus satu riwayat pembayaran/cicilan dan menghitung ulang paid_amount/status item."""
 
     @abstractmethod
     def mark_settled(
@@ -499,6 +543,14 @@ class WealthRepository(ABC):
         """Mengambil riwayat pergerakan aset."""
 
     @abstractmethod
+    def get_asset_movement(self, movement_id: int) -> WealthAssetMovement | None:
+        """Mengambil satu entri riwayat pergerakan aset."""
+
+    @abstractmethod
+    def delete_asset_movement(self, movement_id: int) -> WealthAssetMovement | None:
+        """Menghapus riwayat pergerakan aset dan mengembalikan nilainya untuk rollback."""
+
+    @abstractmethod
     def list_custom_categories(self, *, entity_type: str | None = None) -> list[WealthCustomCategory]:
         """Mengambil daftar kategori custom untuk aset, utang, atau target finansial."""
 
@@ -577,3 +629,101 @@ class WealthRepository(ABC):
     @abstractmethod
     def list_goal_contributions(self, *, goal_id: int | None = None) -> list[FinancialGoalContribution]:
         """Mengambil riwayat setoran Target Finansial."""
+
+    @abstractmethod
+    def delete_goal_contribution(self, contribution_id: int) -> FinancialGoalContribution | None:
+        """Menghapus riwayat setoran Target Finansial serta mengurangi dana terkumpul target."""
+
+
+class AccountAutomationRepository(ABC):
+    """Kontrak akses data untuk riwayat bunga otomatis dan biaya admin bulanan per rekening."""
+
+    @abstractmethod
+    def list_logs(
+        self,
+        *,
+        account_id: int | None = None,
+        rule_type: str | None = None,
+        include_skipped: bool = False,
+    ) -> list[AccountAutomationLog]:
+        """Mengambil daftar log otomatisasi akun terurut dari tanggal terbaru."""
+
+    @abstractmethod
+    def get_log(self, log_id: int) -> AccountAutomationLog | None:
+        """Mengambil satu log otomatisasi berdasarkan ID."""
+
+    @abstractmethod
+    def get_by_key(
+        self,
+        account_id: int,
+        rule_type: str,
+        effective_date: date,
+    ) -> AccountAutomationLog | None:
+        """Mengambil log berdasarkan kunci unik (account_id, rule_type, effective_date)."""
+
+    @abstractmethod
+    def upsert_log(self, log: AccountAutomationLog) -> AccountAutomationLog:
+        """Menyimpan atau memperbarui log otomatisasi akun secara idempoten."""
+
+    @abstractmethod
+    def update_log(
+        self,
+        log_id: int,
+        *,
+        gross_amount: MoneyAmount,
+        tax_amount: MoneyAmount,
+        net_amount: MoneyAmount,
+        notes: str,
+        status: str = "applied",
+    ) -> AccountAutomationLog:
+        """Memperbarui nominal atau status entri log otomatisasi."""
+
+    @abstractmethod
+    def mark_skipped(self, log_id: int) -> AccountAutomationLog | None:
+        """Menandai entri log sebagai skipped agar tidak digenerate ulang pada tanggal tersebut."""
+
+    @abstractmethod
+    def delete_log(self, log_id: int) -> bool:
+        """Menghapus entri log secara fisik (mis. saat rollback/sync bersih)."""
+
+
+class RecurringTransactionRepository(ABC):
+    """Kontrak akses data untuk template & log bulanan transaksi rutin."""
+
+    @abstractmethod
+    def list_templates(self, *, active_only: bool = False) -> list[RecurringTransaction]:
+        """Mengambil daftar seluruh template transaksi rutin."""
+
+    @abstractmethod
+    def get_template(self, template_id: int) -> RecurringTransaction | None:
+        """Mengambil satu template transaksi rutin berdasarkan ID."""
+
+    @abstractmethod
+    def create_template(self, template: RecurringTransaction) -> RecurringTransaction:
+        """Menyimpan template transaksi rutin baru."""
+
+    @abstractmethod
+    def update_template(self, template: RecurringTransaction) -> RecurringTransaction:
+        """Memperbarui template transaksi rutin."""
+
+    @abstractmethod
+    def delete_template(self, template_id: int) -> bool:
+        """Menghapus template transaksi rutin beserta log bulannya."""
+
+    @abstractmethod
+    def list_occurrences(
+        self,
+        *,
+        year: int | None = None,
+        month: int | None = None,
+        template_id: int | None = None,
+    ) -> list[RecurringOccurrence]:
+        """Mengambil status pencatatan/skip transaksi rutin per bulan."""
+
+    @abstractmethod
+    def upsert_occurrence(self, occ: RecurringOccurrence) -> RecurringOccurrence:
+        """Mencatat atau melewati transaksi rutin untuk (template_id, year, month)."""
+
+    @abstractmethod
+    def delete_occurrence(self, occurrence_id: int) -> bool:
+        """Menghapus log status bulan tertentu."""

@@ -931,15 +931,18 @@ function renderChronologicalItemHtml(item, accounts = []) {
                   ${payments
                     .map(
                       (pay) => `
-                        <div>
-                          ${escapeHtml(pay.date_label)} |
-                          <strong class="num">${escapeHtml(pay.amount_formatted)}</strong>
-                          ${
-                            pay.is_offset
-                              ? '<span class="badge badge-neutral">Impas/Kompensasi</span>'
-                              : `via ${escapeHtml(pay.account_name || "-")}`
-                          }
-                          ${pay.notes ? ` (${escapeHtml(pay.notes)})` : ""}
+                        <div class="debt-pay-row">
+                          <span>
+                            ${escapeHtml(pay.date_label)} |
+                            <strong class="num">${escapeHtml(pay.amount_formatted)}</strong>
+                            ${
+                              pay.is_offset
+                                ? '<span class="badge badge-neutral">Impas/Kompensasi</span>'
+                                : `via ${escapeHtml(pay.account_name || "-")}`
+                            }
+                            ${pay.notes ? ` (${escapeHtml(pay.notes)})` : ""}
+                          </span>
+                          <button type="button" class="btn btn-danger-soft btn-xs" data-del-pay-reimb="${item.id}" data-del-pay-id="${pay.id}">Hapus</button>
                         </div>
                       `
                     )
@@ -1011,15 +1014,18 @@ function renderFlatItemCardHtml(item, accounts = []) {
                   ${payments
                     .map(
                       (pay) => `
-                        <div>
-                          ${escapeHtml(pay.date_label)} |
-                          <strong class="num">${escapeHtml(pay.amount_formatted)}</strong>
-                          ${
-                            pay.is_offset
-                              ? '<span class="badge badge-neutral">Impas/Kompensasi</span>'
-                              : `via ${escapeHtml(pay.account_name || "-")}`
-                          }
-                          ${pay.notes ? ` (${escapeHtml(pay.notes)})` : ""}
+                        <div class="debt-pay-row">
+                          <span>
+                            ${escapeHtml(pay.date_label)} |
+                            <strong class="num">${escapeHtml(pay.amount_formatted)}</strong>
+                            ${
+                              pay.is_offset
+                                ? '<span class="badge badge-neutral">Impas/Kompensasi</span>'
+                                : `via ${escapeHtml(pay.account_name || "-")}`
+                            }
+                            ${pay.notes ? ` (${escapeHtml(pay.notes)})` : ""}
+                          </span>
+                          <button type="button" class="btn btn-danger-soft btn-xs" data-del-pay-reimb="${item.id}" data-del-pay-id="${pay.id}">Hapus</button>
                         </div>
                       `
                     )
@@ -1482,6 +1488,27 @@ export function renderDebtLedgerSection(
         if (!ok) return;
         try {
           const res = await api.deleteReimbursement(id);
+          showToast(res.message, { type: "success" });
+          await app.refreshAll();
+        } catch (err) {
+          showToast(err.message, { type: "error" });
+        }
+      });
+    });
+
+    listSlot.querySelectorAll("[data-del-pay-id]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const reimbId = Number(btn.dataset.delPayReimb);
+        const paymentId = Number(btn.dataset.delPayId);
+        const ok = await confirmDialog({
+          title: "Batalkan & hapus cicilan/pelunasan ini?",
+          message: "Sisa utang/piutang akan dibuka kembali dan saldo dompet terkait akan dikembalikan.",
+          okLabel: "Hapus Pembayaran",
+          danger: true,
+        });
+        if (!ok) return;
+        try {
+          const res = await api.deleteReimbursementPayment(reimbId, paymentId);
           showToast(res.message, { type: "success" });
           await app.refreshAll();
         } catch (err) {

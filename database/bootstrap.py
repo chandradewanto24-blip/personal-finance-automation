@@ -162,20 +162,38 @@ def reset_to_clean_zero(db_path: str | Path | None = None) -> dict[str, int | st
     initialize_database(resolved, seed_defaults=True)
     cm = SQLiteConnectionManager(resolved)
     with cm.connection() as conn:
-        conn.execute("DELETE FROM financial_goals;")
-        conn.execute("DELETE FROM net_worth_snapshots;")
-        conn.execute("DELETE FROM wealth_liabilities;")
-        conn.execute("DELETE FROM wealth_assets;")
-        conn.execute("DELETE FROM person_profiles;")
-        conn.execute("DELETE FROM reimbursements;")
-        conn.execute("DELETE FROM budget_funding_sources;")
-        conn.execute("DELETE FROM budget_allocations;")
-        conn.execute("DELETE FROM balance_reconciliations;")
-        conn.execute("DELETE FROM account_transfers;")
-        conn.execute("DELETE FROM income_entries;")
-        conn.execute("DELETE FROM transactions;")
-        conn.execute("DELETE FROM accounts;")
-        conn.execute("DELETE FROM budget_periods;")
+        for tbl in (
+            "financial_goal_contributions",
+            "wealth_asset_movements",
+            "wealth_custom_categories",
+            "financial_goals",
+            "net_worth_snapshots",
+            "wealth_liabilities",
+            "wealth_assets",
+            "recurring_occurrences",
+            "recurring_transactions",
+            "account_automation_logs",
+            "reimbursement_payments",
+            "reimbursements",
+            "split_bill_items",
+            "split_bills",
+            "person_profiles",
+            "locked_pockets",
+            "budget_funding_sources",
+            "budget_allocations",
+            "balance_reconciliations",
+            "account_transfers",
+            "income_entries",
+            "transactions",
+            "accounts",
+            "budget_periods",
+        ):
+            exists = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name = ?;",
+                (tbl,),
+            ).fetchone()
+            if exists:
+                conn.execute(f"DELETE FROM {tbl};")
         conn.execute("DELETE FROM application_settings WHERE key LIKE 'checkup_%';")
 
 

@@ -117,6 +117,12 @@ export function parseNominal(raw) {
       }
     } else if (/^\d{1,3}(\.\d{3})+$/.test(text)) {
       normalized = text.replace(/\./g, "");
+    } else if (
+      parts.length > 2 &&
+      /^\d{1,2}$/.test(parts[parts.length - 1]) &&
+      /^\d{1,3}(\.\d{3})+$/.test(parts.slice(0, -1).join("."))
+    ) {
+      normalized = `${parts.slice(0, -1).join("")}.${parts[parts.length - 1]}`;
     } else {
       return null;
     }
@@ -197,10 +203,11 @@ export function formatLiveNominalInput(rawStr, { allowNegative = false } = {}) {
   const str = String(rawStr || "");
   if (!str.trim()) return "";
 
-  const compact = str.replace(/\s+/g, "").replace(/^idr/i, "").replace(/^rp\.?/i, "");
-  // Deteksi format m-Banking / copy-paste / autofill: 745142.89 atau 745,142.89 atau 3,000,000.00
+  const compact = str.replace(/\s+/g, "").replace(/^([+-]?)(?:idr|rp\.?)([+-]?)/i, "$1$2");
+  // Deteksi format m-Banking / copy-paste / titik ribuan + titik desimal: 745142.89, 745,142.89, 114.942.89
   const looksLikeBankDotDecimal =
     /^[+-]?\d{1,3}(,\d{3})+\.\d{1,2}$/.test(compact) ||
+    /^[+-]?\d{1,3}(\.\d{3})+\.\d{1,2}$/.test(compact) ||
     /^[+-]?\d{4,}\.\d{1,2}$/.test(compact) ||
     /^[+-]?\d{1,3}\.\d{1,2}$/.test(compact);
   if (looksLikeBankDotDecimal) {

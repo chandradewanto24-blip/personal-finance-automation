@@ -18,6 +18,7 @@ from typing import Any
 
 from models.domain import (
     Account,
+    AccountAutomationLog,
     AccountTransfer,
     ApplicationSetting,
     BalanceReconciliation,
@@ -32,6 +33,8 @@ from models.domain import (
     MoneyAmount,
     NetWorthSnapshot,
     PersonProfile,
+    RecurringOccurrence,
+    RecurringTransaction,
     ReimbursementEntry,
     ReimbursementPayment,
     SplitBill,
@@ -43,6 +46,7 @@ from models.domain import (
     WealthLiability,
 )
 from repositories.interfaces import (
+    AccountAutomationRepository,
     AccountRepository,
     BudgetPeriodRepository,
     BudgetPlannerRepository,
@@ -51,6 +55,7 @@ from repositories.interfaces import (
     LockedPocketRepository,
     PersonProfileRepository,
     ReconciliationRepository,
+    RecurringTransactionRepository,
     ReimbursementRepository,
     SettingsRepository,
     SplitBillRepository,
@@ -786,6 +791,7 @@ class PostgresAccountRepository(AccountRepository):
 
     @staticmethod
     def _row_to_model(row: dict[str, Any]) -> Account:
+        raw_start = row.get("interest_start_date")
         return Account(
             id=int(row["id"]),
             name=str(row["name"]),
@@ -793,6 +799,19 @@ class PostgresAccountRepository(AccountRepository):
             initial_balance=to_money_number(row["initial_balance"]),
             current_balance=to_money_number(row["current_balance"]),
             is_active=bool(row["is_active"]),
+            interest_enabled=bool(row.get("interest_enabled", False)),
+            interest_rate_pa=float(row.get("interest_rate_pa") or 0),
+            interest_frequency=str(row.get("interest_frequency") or "daily"),
+            interest_day=int(row.get("interest_day") or 1),
+            interest_day_count=int(row.get("interest_day_count") or 365),
+            interest_rounding=str(row.get("interest_rounding") or "floor_rupiah"),
+            interest_start_date=_as_date(raw_start) if raw_start is not None else None,
+            interest_tax_mode=str(row.get("interest_tax_mode") or "auto_id_7_5m"),
+            interest_tax_rate=float(row.get("interest_tax_rate") or 0),
+            admin_fee_enabled=bool(row.get("admin_fee_enabled", False)),
+            monthly_admin_fee=to_money_number(row.get("monthly_admin_fee") or 0),
+            admin_fee_day=int(row.get("admin_fee_day") or 1),
+            admin_fee_affects_budget=bool(row.get("admin_fee_affects_budget", False)),
             created_at=_as_dt(row.get("created_at")),
             updated_at=_as_dt(row.get("updated_at")),
         )
@@ -829,10 +848,14 @@ class PostgresAccountRepository(AccountRepository):
             cur.execute(
                 """
                 INSERT INTO public.accounts (
-                    name, account_type, initial_balance, current_balance,
-                    is_active, created_at, updated_at
+                    name, account_type, initial_balance, current_balance, is_active,
+                    interest_enabled, interest_rate_pa, interest_frequency, interest_day,
+                    interest_day_count, interest_rounding, interest_start_date,
+                    interest_tax_mode, interest_tax_rate,
+                    admin_fee_enabled, monthly_admin_fee, admin_fee_day, admin_fee_affects_budget,
+                    created_at, updated_at
                 )
-                VALUES (%s, %s, %s, %s, %s, %s, %s)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 RETURNING *;
                 """,
                 (
@@ -841,6 +864,19 @@ class PostgresAccountRepository(AccountRepository):
                     init_bal,
                     init_bal,
                     account.is_active,
+                    bool(account.interest_enabled),
+                    float(account.interest_rate_pa or 0),
+                    account.interest_frequency or "daily",
+                    int(account.interest_day or 1),
+                    int(account.interest_day_count or 365),
+                    account.interest_rounding or "floor_rupiah",
+                    account.interest_start_date,
+                    account.interest_tax_mode or "auto_id_7_5m",
+                    float(account.interest_tax_rate or 0),
+                    bool(account.admin_fee_enabled),
+                    to_money_number(account.monthly_admin_fee or 0),
+                    int(account.admin_fee_day or 1),
+                    bool(account.admin_fee_affects_budget),
                     now,
                     now,
                 ),
@@ -872,6 +908,68 @@ class PostgresAccountRepository(AccountRepository):
         if row is None:
             raise LookupError(f"Akun ID {account_id} tidak ditemukan.")
         return self.recalculate_balance(account_id)
+
+    def update_automation_rules(
+        self,
+        account_id: int,
+        *,
+        interest_enabled: bool,
+        interest_rate_pa: float,
+        interest_frequency: str,
+        interest_day: int,
+        interest_day_count: int,
+        interest_rounding: str,
+        interest_start_date: date | None,
+        interest_tax_mode: str,
+        interest_tax_rate: float,
+        admin_fee_enabled: bool,
+        monthly_admin_fee: MoneyAmount,
+        admin_fee_day: int,
+        admin_fee_affects_budget: bool,
+    ) -> Account:
+        with self._cm.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE public.accounts
+                SET interest_enabled = %s,
+                    interest_rate_pa = %s,
+                    interest_frequency = %s,
+                    interest_day = %s,
+                    interest_day_count = %s,
+                    interest_rounding = %s,
+                    interest_start_date = %s,
+                    interest_tax_mode = %s,
+                    interest_tax_rate = %s,
+                    admin_fee_enabled = %s,
+                    monthly_admin_fee = %s,
+                    admin_fee_day = %s,
+                    admin_fee_affects_budget = %s,
+                    updated_at = %s
+                WHERE id = %s
+                RETURNING *;
+                """,
+                (
+                    bool(interest_enabled),
+                    float(interest_rate_pa or 0),
+                    interest_frequency,
+                    int(interest_day),
+                    int(interest_day_count),
+                    interest_rounding,
+                    interest_start_date,
+                    interest_tax_mode,
+                    float(interest_tax_rate or 0),
+                    bool(admin_fee_enabled),
+                    to_money_number(monthly_admin_fee or 0),
+                    int(admin_fee_day),
+                    bool(admin_fee_affects_budget),
+                    _utc_now(),
+                    account_id,
+                ),
+            )
+            row = cur.fetchone()
+        if row is None:
+            raise LookupError(f"Akun ID {account_id} tidak ditemukan.")
+        return self._row_to_model(row)
 
     def count_references(self, account_id: int) -> dict[str, int]:
         with self._cm.cursor() as cur:
@@ -949,7 +1047,9 @@ class PostgresAccountRepository(AccountRepository):
                     - COALESCE((SELECT SUM(amount) FROM public.transactions WHERE account_id = a.id AND deleted_at IS NULL AND transaction_type = 'expense'), 0)
                     - COALESCE((SELECT SUM(amount) FROM public.account_transfers WHERE from_account_id = a.id), 0)
                     + COALESCE((SELECT SUM(amount) FROM public.account_transfers WHERE to_account_id = a.id), 0)
+                    - COALESCE((SELECT SUM(fee_amount) FROM public.account_transfers WHERE from_account_id = a.id AND fee_transaction_id IS NULL), 0)
                     + COALESCE((SELECT SUM(discrepancy_amount) FROM public.balance_reconciliations WHERE account_id = a.id), 0)
+                    + COALESCE((SELECT SUM(net_amount) FROM public.account_automation_logs WHERE account_id = a.id AND status = 'applied' AND linked_transaction_id IS NULL), 0)
                     - COALESCE((SELECT SUM(reimbursable_amount) FROM public.reimbursements WHERE account_id = a.id AND direction = 'receivable' AND deleted_at IS NULL), 0)
                     + COALESCE((
                         SELECT SUM(rp.amount)
@@ -1159,6 +1259,12 @@ class PostgresTransferRepository(TransferRepository):
         assert row is not None
         return self._row_to_model(row)
 
+    def get_by_id(self, transfer_id: int) -> AccountTransfer | None:
+        with self._cm.cursor() as cur:
+            cur.execute(f"{self._BASE_SELECT} WHERE tr.id = %s;", (transfer_id,))
+            row = cur.fetchone()
+        return self._row_to_model(row) if row is not None else None
+
     def list_all(
         self,
         *,
@@ -1181,6 +1287,11 @@ class PostgresTransferRepository(TransferRepository):
             cur.execute(sql, tuple(params))
             rows = cur.fetchall()
         return [self._row_to_model(r) for r in rows]
+
+    def delete(self, transfer_id: int) -> bool:
+        with self._cm.cursor() as cur:
+            cur.execute("DELETE FROM public.account_transfers WHERE id = %s;", (transfer_id,))
+            return bool(cur.rowcount > 0)
 
 
 class PostgresReconciliationRepository(ReconciliationRepository):
@@ -1236,6 +1347,12 @@ class PostgresReconciliationRepository(ReconciliationRepository):
         assert row is not None
         return self._row_to_model(row)
 
+    def get_by_id(self, reconciliation_id: int) -> BalanceReconciliation | None:
+        with self._cm.cursor() as cur:
+            cur.execute(f"{self._BASE_SELECT} WHERE r.id = %s;", (reconciliation_id,))
+            row = cur.fetchone()
+        return self._row_to_model(row) if row is not None else None
+
     def list_all(self, *, account_id: int | None = None) -> list[BalanceReconciliation]:
         sql = self._BASE_SELECT
         params: tuple[Any, ...] = ()
@@ -1247,6 +1364,11 @@ class PostgresReconciliationRepository(ReconciliationRepository):
             cur.execute(sql, params)
             rows = cur.fetchall()
         return [self._row_to_model(r) for r in rows]
+
+    def delete(self, reconciliation_id: int) -> bool:
+        with self._cm.cursor() as cur:
+            cur.execute("DELETE FROM public.balance_reconciliations WHERE id = %s;", (reconciliation_id,))
+            return bool(cur.rowcount > 0)
 
 
 class PostgresBudgetPlannerRepository(BudgetPlannerRepository):
@@ -1770,6 +1892,107 @@ class PostgresReimbursementRepository(ReimbursementRepository):
             )
             rows = cur.fetchall()
         return [self._row_to_payment(r) for r in rows]
+
+    def delete_payment(
+        self,
+        reimb_id: int,
+        payment_id: int,
+        *,
+        settled_at: datetime | None = None,
+    ) -> tuple[ReimbursementEntry, ReimbursementPayment]:
+        now = _utc_now()
+        with self._cm.cursor() as cur:
+            cur.execute(
+                "SELECT id, reimbursable_amount, settled_at FROM public.reimbursements WHERE id = %s AND deleted_at IS NULL FOR UPDATE;",
+                (reimb_id,),
+            )
+            existing_reimb = cur.fetchone()
+            if existing_reimb is None:
+                raise LookupError(f"Catatan utang/piutang ID {reimb_id} tidak ditemukan.")
+
+            cur.execute(
+                """
+                SELECT rp.*, a.name AS account_name
+                FROM public.reimbursement_payments rp
+                LEFT JOIN public.accounts a ON a.id = rp.account_id
+                WHERE rp.id = %s AND rp.reimbursement_id = %s;
+                """,
+                (payment_id, reimb_id),
+            )
+            pay_row = cur.fetchone()
+            if pay_row is None:
+                raise LookupError(f"Riwayat pembayaran ID {payment_id} tidak ditemukan.")
+            deleted_payment = self._row_to_payment(pay_row)
+
+            cur.execute(
+                "DELETE FROM public.reimbursement_payments WHERE id = %s AND reimbursement_id = %s;",
+                (payment_id, reimb_id),
+            )
+            cur.execute(
+                "SELECT COALESCE(SUM(amount), 0) AS total_paid FROM public.reimbursement_payments WHERE reimbursement_id = %s;",
+                (reimb_id,),
+            )
+            agg_row = cur.fetchone()
+            cur.execute(
+                """
+                SELECT account_id, payment_date
+                FROM public.reimbursement_payments
+                WHERE reimbursement_id = %s
+                ORDER BY payment_date DESC, id DESC
+                LIMIT 1;
+                """,
+                (reimb_id,),
+            )
+            latest_row = cur.fetchone()
+
+            reimb_d = to_money_decimal(existing_reimb["reimbursable_amount"])
+            paid_d = to_money_decimal(agg_row["total_paid"] if agg_row else 0)
+            if paid_d <= Decimal("0.00"):
+                next_status = "open"
+                next_paid_d = Decimal("0.00")
+                next_settled_at = None
+            elif paid_d >= reimb_d - Decimal("0.005"):
+                next_status = "settled"
+                next_paid_d = reimb_d
+                next_settled_at = existing_reimb.get("settled_at") or settled_at or now
+            else:
+                next_status = "partial"
+                next_paid_d = paid_d
+                next_settled_at = None
+
+            next_settle_acc = (
+                int(latest_row["account_id"])
+                if latest_row is not None and latest_row.get("account_id") is not None
+                else None
+            )
+            next_settle_date = latest_row["payment_date"] if latest_row is not None else None
+
+            cur.execute(
+                """
+                UPDATE public.reimbursements
+                SET paid_amount = %s,
+                    status = %s,
+                    settlement_account_id = %s,
+                    settlement_date = %s,
+                    settled_at = %s,
+                    updated_at = %s
+                WHERE id = %s AND deleted_at IS NULL;
+                """,
+                (
+                    to_money_number(next_paid_d),
+                    next_status,
+                    next_settle_acc,
+                    next_settle_date,
+                    next_settled_at,
+                    now,
+                    reimb_id,
+                ),
+            )
+            cur.execute(f"{self._BASE_SELECT} WHERE r.id = %s;", (reimb_id,))
+            row = cur.fetchone()
+            payments_map = self._fetch_payments_map(cur, [reimb_id])
+        assert row is not None
+        return self._row_to_model(row, payments_map.get(reimb_id, [])), deleted_payment
 
     def mark_settled(
         self,
@@ -2545,6 +2768,38 @@ class PostgresWealthRepository(WealthRepository):
             rows = cur.fetchall()
         return [self._row_to_asset_movement(r) for r in rows]
 
+    def get_asset_movement(self, movement_id: int) -> WealthAssetMovement | None:
+        with self._cm.cursor() as cur:
+            cur.execute(
+                """
+                SELECT m.*, a.name AS account_name
+                FROM public.wealth_asset_movements m
+                LEFT JOIN public.accounts a ON a.id = m.account_id
+                WHERE m.id = %s;
+                """,
+                (movement_id,),
+            )
+            row = cur.fetchone()
+        return self._row_to_asset_movement(row) if row is not None else None
+
+    def delete_asset_movement(self, movement_id: int) -> WealthAssetMovement | None:
+        with self._cm.cursor() as cur:
+            cur.execute(
+                """
+                SELECT m.*, a.name AS account_name
+                FROM public.wealth_asset_movements m
+                LEFT JOIN public.accounts a ON a.id = m.account_id
+                WHERE m.id = %s;
+                """,
+                (movement_id,),
+            )
+            row = cur.fetchone()
+            if row is None:
+                return None
+            mv = self._row_to_asset_movement(row)
+            cur.execute("DELETE FROM public.wealth_asset_movements WHERE id = %s;", (movement_id,))
+        return mv
+
     def list_custom_categories(self, *, entity_type: str | None = None) -> list[WealthCustomCategory]:
         sql = "SELECT * FROM public.wealth_custom_categories"
         params: tuple[Any, ...] = ()
@@ -2844,5 +3099,460 @@ class PostgresWealthRepository(WealthRepository):
             cur.execute(sql, params)
             rows = cur.fetchall()
         return [self._row_to_goal_contribution(r) for r in rows]
+
+    def delete_goal_contribution(self, contribution_id: int) -> FinancialGoalContribution | None:
+        now = _utc_now()
+        with self._cm.cursor() as cur:
+            cur.execute(
+                """
+                SELECT c.*, a.name AS account_name
+                FROM public.financial_goal_contributions c
+                LEFT JOIN public.accounts a ON a.id = c.account_id
+                WHERE c.id = %s;
+                """,
+                (contribution_id,),
+            )
+            row = cur.fetchone()
+            if row is None:
+                return None
+            contrib = self._row_to_goal_contribution(row)
+            cur.execute(
+                "SELECT id, current_amount FROM public.financial_goals WHERE id = %s;",
+                (contrib.goal_id,),
+            )
+            goal_row = cur.fetchone()
+            cur.execute("DELETE FROM public.financial_goal_contributions WHERE id = %s;", (contribution_id,))
+            if goal_row is not None:
+                new_curr = max(
+                    Decimal("0.00"),
+                    to_money_decimal(goal_row["current_amount"]) - to_money_decimal(contrib.amount),
+                )
+                cur.execute(
+                    """
+                    UPDATE public.financial_goals
+                    SET current_amount = %s, updated_at = %s
+                    WHERE id = %s;
+                    """,
+                    (to_money_number(new_curr), now, contrib.goal_id),
+                )
+        return contrib
+
+
+class PostgresAccountAutomationRepository(AccountAutomationRepository):
+    """Implementasi PostgreSQL / Supabase untuk `public.account_automation_logs`."""
+
+    _BASE_SELECT = """
+        SELECT l.*, a.name AS account_name
+        FROM public.account_automation_logs l
+        LEFT JOIN public.accounts a ON a.id = l.account_id
+    """
+
+    def __init__(self, cm: PostgresConnectionManager) -> None:
+        self._cm = cm
+
+    @staticmethod
+    def _row_to_model(row: dict[str, Any]) -> AccountAutomationLog:
+        return AccountAutomationLog(
+            id=int(row["id"]),
+            account_id=int(row["account_id"]),
+            rule_type=str(row["rule_type"]),
+            effective_date=_as_date(row["effective_date"]),
+            status=str(row["status"]),
+            base_balance=to_money_number(row["base_balance"]),
+            gross_amount=to_money_number(row["gross_amount"]),
+            tax_amount=to_money_number(row["tax_amount"]),
+            net_amount=to_money_number(row["net_amount"]),
+            affects_budget=bool(row.get("affects_budget", False)),
+            linked_transaction_id=(
+                int(row["linked_transaction_id"]) if row.get("linked_transaction_id") is not None else None
+            ),
+            notes=str(row.get("notes") or ""),
+            created_at=_as_dt(row.get("created_at")),
+            updated_at=_as_dt(row.get("updated_at")),
+            account_name=str(row["account_name"]) if row.get("account_name") is not None else None,
+        )
+
+    def list_logs(
+        self,
+        *,
+        account_id: int | None = None,
+        rule_type: str | None = None,
+        include_skipped: bool = False,
+    ) -> list[AccountAutomationLog]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if account_id is not None:
+            clauses.append("l.account_id = %s")
+            params.append(account_id)
+        if rule_type is not None:
+            clauses.append("l.rule_type = %s")
+            params.append(rule_type)
+        if not include_skipped:
+            clauses.append("l.status = 'applied'")
+        sql = self._BASE_SELECT
+        if clauses:
+            sql += " WHERE " + " AND ".join(clauses)
+        sql += " ORDER BY l.effective_date DESC, l.id DESC;"
+        with self._cm.cursor() as cur:
+            cur.execute(sql, tuple(params))
+            rows = cur.fetchall()
+        return [self._row_to_model(r) for r in rows]
+
+    def get_log(self, log_id: int) -> AccountAutomationLog | None:
+        with self._cm.cursor() as cur:
+            cur.execute(f"{self._BASE_SELECT} WHERE l.id = %s;", (log_id,))
+            row = cur.fetchone()
+        return self._row_to_model(row) if row is not None else None
+
+    def get_by_key(
+        self,
+        account_id: int,
+        rule_type: str,
+        effective_date: date,
+    ) -> AccountAutomationLog | None:
+        with self._cm.cursor() as cur:
+            cur.execute(
+                f"{self._BASE_SELECT} WHERE l.account_id = %s AND l.rule_type = %s AND l.effective_date = %s;",
+                (account_id, rule_type, effective_date),
+            )
+            row = cur.fetchone()
+        return self._row_to_model(row) if row is not None else None
+
+    def upsert_log(self, log: AccountAutomationLog) -> AccountAutomationLog:
+        now = _utc_now()
+        with self._cm.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO public.account_automation_logs (
+                    account_id, rule_type, effective_date, status,
+                    base_balance, gross_amount, tax_amount, net_amount,
+                    affects_budget, linked_transaction_id, notes, created_at, updated_at
+                )
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                ON CONFLICT (user_id, account_id, rule_type, effective_date)
+                DO UPDATE SET
+                    status = EXCLUDED.status,
+                    base_balance = EXCLUDED.base_balance,
+                    gross_amount = EXCLUDED.gross_amount,
+                    tax_amount = EXCLUDED.tax_amount,
+                    net_amount = EXCLUDED.net_amount,
+                    affects_budget = EXCLUDED.affects_budget,
+                    linked_transaction_id = EXCLUDED.linked_transaction_id,
+                    notes = EXCLUDED.notes,
+                    updated_at = EXCLUDED.updated_at;
+                """,
+                (
+                    log.account_id,
+                    log.rule_type,
+                    log.effective_date,
+                    log.status,
+                    to_money_number(log.base_balance),
+                    to_money_number(log.gross_amount),
+                    to_money_number(log.tax_amount),
+                    to_money_number(log.net_amount),
+                    bool(log.affects_budget),
+                    log.linked_transaction_id,
+                    log.notes,
+                    now,
+                    now,
+                ),
+            )
+            cur.execute(
+                f"{self._BASE_SELECT} WHERE l.account_id = %s AND l.rule_type = %s AND l.effective_date = %s;",
+                (log.account_id, log.rule_type, log.effective_date),
+            )
+            row = cur.fetchone()
+        assert row is not None
+        return self._row_to_model(row)
+
+    def update_log(
+        self,
+        log_id: int,
+        *,
+        gross_amount: MoneyAmount,
+        tax_amount: MoneyAmount,
+        net_amount: MoneyAmount,
+        notes: str,
+        status: str = "applied",
+    ) -> AccountAutomationLog:
+        now = _utc_now()
+        with self._cm.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE public.account_automation_logs
+                SET gross_amount = %s, tax_amount = %s, net_amount = %s,
+                    notes = %s, status = %s, updated_at = %s
+                WHERE id = %s
+                RETURNING id;
+                """,
+                (
+                    to_money_number(gross_amount),
+                    to_money_number(tax_amount),
+                    to_money_number(net_amount),
+                    notes,
+                    status,
+                    now,
+                    log_id,
+                ),
+            )
+            res = cur.fetchone()
+            if res is None:
+                raise LookupError(f"Log otomatisasi ID {log_id} tidak ditemukan.")
+            cur.execute(f"{self._BASE_SELECT} WHERE l.id = %s;", (log_id,))
+            row = cur.fetchone()
+        assert row is not None
+        return self._row_to_model(row)
+
+    def mark_skipped(self, log_id: int) -> AccountAutomationLog | None:
+        now = _utc_now()
+        with self._cm.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE public.account_automation_logs
+                SET status = 'skipped',
+                    gross_amount = 0,
+                    tax_amount = 0,
+                    net_amount = 0,
+                    linked_transaction_id = NULL,
+                    updated_at = %s
+                WHERE id = %s
+                RETURNING id;
+                """,
+                (now, log_id),
+            )
+            res = cur.fetchone()
+            if res is None:
+                return None
+            cur.execute(f"{self._BASE_SELECT} WHERE l.id = %s;", (log_id,))
+            row = cur.fetchone()
+        return self._row_to_model(row) if row is not None else None
+
+    def delete_log(self, log_id: int) -> bool:
+        with self._cm.cursor() as cur:
+            cur.execute("DELETE FROM public.account_automation_logs WHERE id = %s;", (log_id,))
+            return bool(cur.rowcount > 0)
+
+
+class PostgresRecurringTransactionRepository(RecurringTransactionRepository):
+    """Implementasi PostgreSQL / Supabase untuk `recurring_transactions` dan `recurring_occurrences`."""
+
+    _BASE_TEMPLATE_SELECT = """
+        SELECT
+            rt.*,
+            c.name AS category_name,
+            a.name AS account_name,
+            lp.name AS locked_pocket_name
+        FROM public.recurring_transactions rt
+        LEFT JOIN public.categories c ON c.id = rt.category_id
+        LEFT JOIN public.accounts a ON a.id = rt.account_id
+        LEFT JOIN public.locked_pockets lp ON lp.id = rt.locked_pocket_id
+    """
+
+    def __init__(self, cm: PostgresConnectionManager) -> None:
+        self._cm = cm
+
+    @staticmethod
+    def _row_to_template(row: dict[str, Any]) -> RecurringTransaction:
+        return RecurringTransaction(
+            id=int(row["id"]),
+            name=str(row["name"]),
+            tx_type=str(row["tx_type"]),
+            amount=to_money_number(row["amount"]),
+            category_id=int(row["category_id"]) if row.get("category_id") is not None else None,
+            account_id=int(row["account_id"]) if row.get("account_id") is not None else None,
+            locked_pocket_id=(
+                int(row["locked_pocket_id"]) if row.get("locked_pocket_id") is not None else None
+            ),
+            due_day=int(row["due_day"]),
+            income_source=str(row.get("income_source") or "Lainnya"),
+            notes=str(row.get("notes") or ""),
+            is_active=bool(row.get("is_active", True)),
+            created_at=_as_dt(row.get("created_at")),
+            updated_at=_as_dt(row.get("updated_at")),
+            category_name=str(row["category_name"]) if row.get("category_name") is not None else None,
+            account_name=str(row["account_name"]) if row.get("account_name") is not None else None,
+            locked_pocket_name=(
+                str(row["locked_pocket_name"]) if row.get("locked_pocket_name") is not None else None
+            ),
+        )
+
+    @staticmethod
+    def _row_to_occurrence(row: dict[str, Any]) -> RecurringOccurrence:
+        raw_dt = row.get("action_date")
+        return RecurringOccurrence(
+            id=int(row["id"]),
+            template_id=int(row["template_id"]),
+            year=int(row["year"]),
+            month=int(row["month"]),
+            status=str(row["status"]),
+            action_date=_as_date(raw_dt) if raw_dt is not None else None,
+            linked_transaction_id=(
+                int(row["linked_transaction_id"]) if row.get("linked_transaction_id") is not None else None
+            ),
+            linked_income_id=(
+                int(row["linked_income_id"]) if row.get("linked_income_id") is not None else None
+            ),
+            created_at=_as_dt(row.get("created_at")),
+            updated_at=_as_dt(row.get("updated_at")),
+        )
+
+    def list_templates(self, *, active_only: bool = False) -> list[RecurringTransaction]:
+        sql = self._BASE_TEMPLATE_SELECT
+        if active_only:
+            sql += " WHERE rt.is_active = TRUE"
+        sql += " ORDER BY rt.due_day ASC, rt.id ASC;"
+        with self._cm.cursor() as cur:
+            cur.execute(sql)
+            rows = cur.fetchall()
+        return [self._row_to_template(r) for r in rows]
+
+    def get_template(self, template_id: int) -> RecurringTransaction | None:
+        with self._cm.cursor() as cur:
+            cur.execute(f"{self._BASE_TEMPLATE_SELECT} WHERE rt.id = %s;", (template_id,))
+            row = cur.fetchone()
+        return self._row_to_template(row) if row is not None else None
+
+    def create_template(self, template: RecurringTransaction) -> RecurringTransaction:
+        now = _utc_now()
+        with self._cm.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO public.recurring_transactions (
+                    name, tx_type, amount, category_id, account_id, locked_pocket_id,
+                    due_day, income_source, notes, is_active, created_at, updated_at
+                )
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                RETURNING id;
+                """,
+                (
+                    template.name,
+                    template.tx_type,
+                    to_money_number(template.amount),
+                    template.category_id,
+                    template.account_id,
+                    template.locked_pocket_id,
+                    int(template.due_day),
+                    template.income_source or "Lainnya",
+                    template.notes,
+                    bool(template.is_active),
+                    now,
+                    now,
+                ),
+            )
+            new_id = int(cur.fetchone()["id"])
+            cur.execute(f"{self._BASE_TEMPLATE_SELECT} WHERE rt.id = %s;", (new_id,))
+            row = cur.fetchone()
+        assert row is not None
+        return self._row_to_template(row)
+
+    def update_template(self, template: RecurringTransaction) -> RecurringTransaction:
+        if template.id is None:
+            raise ValueError("ID transaksi rutin wajib diisi.")
+        now = _utc_now()
+        with self._cm.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE public.recurring_transactions
+                SET name = %s, tx_type = %s, amount = %s, category_id = %s, account_id = %s,
+                    locked_pocket_id = %s, due_day = %s, income_source = %s, notes = %s,
+                    is_active = %s, updated_at = %s
+                WHERE id = %s
+                RETURNING id;
+                """,
+                (
+                    template.name,
+                    template.tx_type,
+                    to_money_number(template.amount),
+                    template.category_id,
+                    template.account_id,
+                    template.locked_pocket_id,
+                    int(template.due_day),
+                    template.income_source or "Lainnya",
+                    template.notes,
+                    bool(template.is_active),
+                    now,
+                    template.id,
+                ),
+            )
+            res = cur.fetchone()
+            if res is None:
+                raise LookupError(f"Template transaksi rutin ID {template.id} tidak ditemukan.")
+            cur.execute(f"{self._BASE_TEMPLATE_SELECT} WHERE rt.id = %s;", (template.id,))
+            row = cur.fetchone()
+        assert row is not None
+        return self._row_to_template(row)
+
+    def delete_template(self, template_id: int) -> bool:
+        with self._cm.cursor() as cur:
+            cur.execute("DELETE FROM public.recurring_transactions WHERE id = %s;", (template_id,))
+            return bool(cur.rowcount > 0)
+
+    def list_occurrences(
+        self,
+        *,
+        year: int | None = None,
+        month: int | None = None,
+        template_id: int | None = None,
+    ) -> list[RecurringOccurrence]:
+        clauses: list[str] = []
+        params: list[int] = []
+        if year is not None:
+            clauses.append("year = %s")
+            params.append(int(year))
+        if month is not None:
+            clauses.append("month = %s")
+            params.append(int(month))
+        if template_id is not None:
+            clauses.append("template_id = %s")
+            params.append(int(template_id))
+        sql = "SELECT * FROM public.recurring_occurrences"
+        if clauses:
+            sql += " WHERE " + " AND ".join(clauses)
+        sql += " ORDER BY year DESC, month DESC, id DESC;"
+        with self._cm.cursor() as cur:
+            cur.execute(sql, tuple(params))
+            rows = cur.fetchall()
+        return [self._row_to_occurrence(r) for r in rows]
+
+    def upsert_occurrence(self, occ: RecurringOccurrence) -> RecurringOccurrence:
+        now = _utc_now()
+        with self._cm.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO public.recurring_occurrences (
+                    template_id, year, month, status, action_date,
+                    linked_transaction_id, linked_income_id, created_at, updated_at
+                )
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                ON CONFLICT (user_id, template_id, year, month)
+                DO UPDATE SET
+                    status = EXCLUDED.status,
+                    action_date = EXCLUDED.action_date,
+                    linked_transaction_id = EXCLUDED.linked_transaction_id,
+                    linked_income_id = EXCLUDED.linked_income_id,
+                    updated_at = EXCLUDED.updated_at
+                RETURNING *;
+                """,
+                (
+                    occ.template_id,
+                    int(occ.year),
+                    int(occ.month),
+                    occ.status,
+                    occ.action_date,
+                    occ.linked_transaction_id,
+                    occ.linked_income_id,
+                    now,
+                    now,
+                ),
+            )
+            row = cur.fetchone()
+        assert row is not None
+        return self._row_to_occurrence(row)
+
+    def delete_occurrence(self, occurrence_id: int) -> bool:
+        with self._cm.cursor() as cur:
+            cur.execute("DELETE FROM public.recurring_occurrences WHERE id = %s;", (occurrence_id,))
+            return bool(cur.rowcount > 0)
+
 
 

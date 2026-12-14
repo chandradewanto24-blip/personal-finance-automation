@@ -120,7 +120,7 @@ function renderGoalsList(goals, contributions, data) {
         if (g.linked_account_id && accMap.has(g.linked_account_id)) linkedLabels.push(`Dompet: ${accMap.get(g.linked_account_id)}`);
         if (g.linked_pocket_id && pocketMap.has(g.linked_pocket_id)) linkedLabels.push(`Pos: ${pocketMap.get(g.linked_pocket_id)}`);
         if (g.linked_asset_id && assetMap.has(g.linked_asset_id)) linkedLabels.push(`Aset: ${assetMap.get(g.linked_asset_id)}`);
-        const recentContribs = (contributions || []).filter((c) => c.goal_id === g.id).slice(0, 2);
+        const recentContribs = (contributions || []).filter((c) => c.goal_id === g.id).slice(0, 5);
 
         return `
         <article class="goal-card ${g.is_completed ? "is-done" : ""}" data-goal-row="${g.id}">
@@ -147,7 +147,16 @@ function renderGoalsList(goals, contributions, data) {
           ${
             recentContribs.length
               ? `<div class="debt-payment-history" style="margin-top:4px;">
-                  ${recentContribs.map((c) => `<div>${escapeHtml(c.date_label)} | +<strong class="num">${escapeHtml(c.amount_formatted)}</strong>${c.account_name ? ` (${escapeHtml(c.account_name)})` : ""}</div>`).join("")}
+                  ${recentContribs
+                    .map(
+                      (c) => `
+                        <div class="debt-pay-row">
+                          <span>${escapeHtml(c.date_label)} | +<strong class="num">${escapeHtml(c.amount_formatted)}</strong>${c.account_name ? ` (${escapeHtml(c.account_name)})` : ""}</span>
+                          <button type="button" class="btn btn-danger-soft btn-xs" data-del-goal-contrib="${c.id}">Hapus</button>
+                        </div>
+                      `
+                    )
+                    .join("")}
                 </div>`
               : ""
           }
@@ -253,7 +262,7 @@ function renderNetWorthTab(body, data, app) {
       ? `<div class="list-stack">
           ${items
             .map((a) => {
-              const assetMoves = movements.filter((m) => m.asset_id === a.id).slice(0, 2);
+              const assetMoves = movements.filter((m) => m.asset_id === a.id).slice(0, 5);
               return `
             <div class="list-row" style="padding:11px 13px;align-items:flex-start;" data-asset-row="${a.id}">
               <div class="list-row-main">
@@ -269,7 +278,16 @@ function renderNetWorthTab(body, data, app) {
                 ${
                   assetMoves.length
                     ? `<div class="debt-payment-history">
-                        ${assetMoves.map((mv) => `<div>${escapeHtml(mv.date_label)} | ${escapeHtml(mv.movement_type_label)}: <strong class="num">${escapeHtml(mv.delta_value_formatted)}</strong>${mv.account_name ? ` (${escapeHtml(mv.account_name)})` : ""}</div>`).join("")}
+                        ${assetMoves
+                          .map(
+                            (mv) => `
+                              <div class="debt-pay-row">
+                                <span>${escapeHtml(mv.date_label)} | ${escapeHtml(mv.movement_type_label)}: <strong class="num">${escapeHtml(mv.delta_value_formatted)}</strong>${mv.account_name ? ` (${escapeHtml(mv.account_name)})` : ""}</span>
+                                <button type="button" class="btn btn-danger-soft btn-xs" data-del-movement="${mv.id}">Hapus</button>
+                              </div>
+                            `
+                          )
+                          .join("")}
                       </div>`
                     : ""
                 }
@@ -384,22 +402,26 @@ function renderNetWorthTab(body, data, app) {
     </section>
 
     <!-- 1. Integrasi Dompet + Buku Utang/Piutang ke Net Worth -->
-    <section class="section-block card">
+    <section class="section-block card daily-sync-panel" id="wealth-daily-sync-panel">
       <div class="card-title-row">
         <div>
-          <h2>Kas Likuid, Piutang & Utang Otomatis</h2>
-          <p class="text-muted" style="font-size:0.78rem;margin-top:2px;">
-            Ditarik otomatis dari Dompet dan Buku Utang/Piutang tanpa perlu catat ulang.
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <h2>Kas Likuid, Piutang & Utang Otomatis</h2>
+            <span class="badge badge-teal">${escapeHtml(data.daily_sync?.sync_label || "Tersinkron dari Mode Harian")}</span>
+            <span class="badge badge-neutral">Read-only</span>
+          </div>
+          <p class="text-muted" style="font-size:0.78rem;margin-top:4px;">
+            Saldo rekening Mode Harian & posisi bersih Utang/Piutang aktif otomatis masuk ke Net Worth & 6 rasio Checkup. Tidak perlu input ulang atau duplikat di aset manual (saham/reksa dana/emas tetap di Aset Investasi).
           </p>
         </div>
         <strong class="num" style="font-size:1.05rem;">${escapeHtml(nw.cash_assets_formatted)}</strong>
       </div>
       <div class="grid-3" style="margin-bottom:12px;">
         <div class="compact-stat-box">
-          <div class="compact-stat-label">Saldo Dompet (${data.cash_accounts.length} akun)</div>
+          <div class="compact-stat-label">Saldo Dompet Cair (${data.cash_accounts.length} akun)</div>
           <div class="compact-stat-value">${escapeHtml(nw.wallet_cash_formatted)}</div>
           <div style="margin-top:6px;">
-            <button type="button" class="btn btn-subtle btn-xs" id="btn-wealth-go-wallets">Kelola Dompet</button>
+            <button type="button" class="btn btn-subtle btn-xs" id="btn-wealth-go-wallets">Kelola di Mode Harian</button>
           </div>
         </div>
         <div class="compact-stat-box">
@@ -419,6 +441,34 @@ function renderNetWorthTab(body, data, app) {
           </label>
         </div>
       </div>
+      ${
+        Array.isArray(data.daily_sync?.accounts) && data.daily_sync.accounts.length
+          ? `<div class="daily-sync-grid" style="margin-bottom:12px;">
+              ${data.daily_sync.accounts
+                .map(
+                  (acc) => `
+                <div class="daily-sync-item">
+                  <div style="min-width:0;">
+                    <div style="font-weight:600;font-size:0.84rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(acc.name)}</div>
+                    <div class="text-muted" style="font-size:0.72rem;">${escapeHtml(acc.sync_label || "Tersinkron dari Mode Harian")}</div>
+                  </div>
+                  <strong class="num" style="font-size:0.86rem;">${escapeHtml(acc.current_balance_formatted)}</strong>
+                </div>
+              `
+                )
+                .join("")}
+              <div class="daily-sync-item">
+                <div style="min-width:0;">
+                  <div style="font-weight:600;font-size:0.84rem;">Posisi Bersih Utang/Piutang</div>
+                  <div class="text-muted" style="font-size:0.72rem;">Piutang - Utang aktif</div>
+                </div>
+                <strong class="num ${Number(data.daily_sync.net_debt_position || 0) < 0 ? "text-neg" : "text-pos"}" style="font-size:0.86rem;">
+                  ${escapeHtml(data.daily_sync.net_debt_position_formatted || "Rp0")}
+                </strong>
+              </div>
+            </div>`
+          : ""
+      }
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding-top:10px;border-top:1px solid var(--border-subtle);">
         <span class="text-muted" style="font-size:0.78rem;">Aset Kas Manual tambahan (${(data.liquid_assets || []).length} item):</span>
         <div style="display:flex;gap:8px;">
@@ -544,6 +594,26 @@ function renderNetWorthTab(body, data, app) {
     });
   });
 
+  body.querySelectorAll("[data-del-goal-contrib]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const id = Number(btn.dataset.delGoalContrib);
+      const ok = await confirmDialog({
+        title: "Hapus riwayat setoran target ini?",
+        message: "Progress target dan saldo dompet terkait (jika ditautkan) akan dikembalikan.",
+        okLabel: "Hapus Setoran",
+        danger: true,
+      });
+      if (!ok) return;
+      try {
+        const res = await api.deleteGoalContribution(id);
+        showToast(res.message, { type: "success" });
+        await app.refreshAll();
+      } catch (err) {
+        showToast(err.message, { type: "error" });
+      }
+    });
+  });
+
   body.querySelector("#btn-wealth-go-wallets")?.addEventListener("click", () => {
     app.setAppMode("daily", "wallets");
   });
@@ -619,6 +689,26 @@ function renderNetWorthTab(body, data, app) {
       if (!ok) return;
       try {
         const res = await api.deleteWealthAsset(id);
+        showToast(res.message, { type: "success" });
+        await app.refreshAll();
+      } catch (err) {
+        showToast(err.message, { type: "error" });
+      }
+    });
+  });
+
+  body.querySelectorAll("[data-del-movement]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const id = Number(btn.dataset.delMovement);
+      const ok = await confirmDialog({
+        title: "Hapus riwayat mutasi/revaluasi aset ini?",
+        message: "Nilai aset dan saldo dompet terkait (jika ditautkan) akan dikembalikan.",
+        okLabel: "Hapus Mutasi",
+        danger: true,
+      });
+      if (!ok) return;
+      try {
+        const res = await api.deleteWealthAssetMovement(id);
         showToast(res.message, { type: "success" });
         await app.refreshAll();
       } catch (err) {

@@ -19,6 +19,7 @@ from web.routers import (
     dashboard,
     locked_pockets,
     planner,
+    recurring,
     reimbursements,
     settings,
     split_bills,
@@ -34,8 +35,15 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     from services.google_sheets_sync import flush_pending_sheets_sync
+    from web.deps import get_service
 
     ensure_web_database_ready()
+    try:
+        svc = get_service()
+        if any(a.interest_enabled or a.admin_fee_enabled for a in svc.list_accounts(active_only=True)):
+            svc.run_account_automation()
+    except Exception:
+        pass
     yield
     flush_pending_sheets_sync(timeout=5.0)
 
@@ -74,6 +82,7 @@ def create_app() -> FastAPI:
     application.include_router(settings.router)
     application.include_router(sync.router)
     application.include_router(planner.router)
+    application.include_router(recurring.router)
     application.include_router(reimbursements.router)
     application.include_router(split_bills.router)
     application.include_router(wealth.router)

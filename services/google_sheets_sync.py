@@ -40,11 +40,19 @@ from config.settings import (
     LOCKED_POCKET_TYPE_LABELS,
     get_database_backend,
     get_database_path,
+    get_database_url,
 )
 from database.bootstrap import SANDBOX_MODE_CLEAN, SANDBOX_MODE_DEMO, set_sandbox_mode
 from database.connection import SQLiteConnectionManager
 from database.migrations import initialize_database
-from models.domain import BudgetAllocation, BudgetFundingSource, WealthAssetMovement
+from models.domain import (
+    AccountAutomationLog,
+    BalanceReconciliation,
+    BudgetAllocation,
+    BudgetFundingSource,
+    RecurringOccurrence,
+    WealthAssetMovement,
+)
 from services.budget_service import BudgetControlService
 from utils.budget_calendar import classify_calendar_day_status
 from utils.date_utils import INDONESIAN_MONTHS, INDONESIAN_WEEKDAYS, get_today_wib
@@ -246,6 +254,11 @@ SECTION_GOAL_CONTRIBUTIONS_MARKER = "SETORAN_TARGET"
 
 SECTION_CATEGORIES_MARKER = "DAFTAR_KATEGORI"
 SECTION_META_MARKER = "PENGATURAN_SISTEM"
+SECTION_ACCOUNT_RULES_MARKER = "ATURAN_OTOMATISASI_AKUN"
+SECTION_RECONCILIATIONS_MARKER = "RIWAYAT_COCOKKAN_SALDO"
+SECTION_AUTOMATION_LOGS_MARKER = "RIWAYAT_OTOMATISASI_AKUN"
+SECTION_RECURRING_TEMPLATES_MARKER = "TRANSAKSI_RUTIN"
+SECTION_RECURRING_OCCURRENCES_MARKER = "STATUS_TRANSAKSI_RUTIN"
 
 _SHEET_URL_RE = re.compile(r"/spreadsheets/d/([a-zA-Z0-9-_]+)")
 _SHEETS_SCOPES = (
@@ -307,6 +320,9 @@ REASON_TABS_MAP: dict[str, tuple[str, ...]] = {
     "update_account": (TAB_ACCOUNTS,),
     "delete_account": (TAB_ACCOUNTS,),
     "create_reconciliation": (TAB_ACCOUNTS, TAB_TRANSACTIONS),
+    "delete_reconciliation": (TAB_ACCOUNTS, TAB_TRANSACTIONS),
+    "account_automation": (TAB_ACCOUNTS, TAB_TRANSACTIONS, TAB_SUMMARY, TAB_CALENDAR),
+    "delete_automation_log": (TAB_ACCOUNTS, TAB_TRANSACTIONS, TAB_SUMMARY, TAB_CALENDAR),
     "create_transaction": (TAB_SUMMARY, TAB_CALENDAR, TAB_TRANSACTIONS, TAB_ACCOUNTS),
     "update_transaction": (TAB_SUMMARY, TAB_CALENDAR, TAB_TRANSACTIONS, TAB_ACCOUNTS),
     "delete_transaction": (TAB_SUMMARY, TAB_CALENDAR, TAB_TRANSACTIONS, TAB_ACCOUNTS),
@@ -319,6 +335,7 @@ REASON_TABS_MAP: dict[str, tuple[str, ...]] = {
     "delete_income": (TAB_SUMMARY, TAB_CALENDAR, TAB_TRANSACTIONS, TAB_ACCOUNTS),
     "restore_income": (TAB_SUMMARY, TAB_CALENDAR, TAB_TRANSACTIONS, TAB_ACCOUNTS),
     "create_transfer": (TAB_SUMMARY, TAB_CALENDAR, TAB_TRANSACTIONS, TAB_ACCOUNTS),
+    "delete_transfer": (TAB_SUMMARY, TAB_CALENDAR, TAB_TRANSACTIONS, TAB_ACCOUNTS),
     "disburse_reward": (TAB_SUMMARY, TAB_CALENDAR, TAB_TRANSACTIONS, TAB_ACCOUNTS),
     "save_budget_period": (TAB_SUMMARY, TAB_CALENDAR, TAB_SETTINGS),
     "delete_budget_period": (TAB_SUMMARY, TAB_CALENDAR, TAB_SETTINGS),
@@ -329,6 +346,8 @@ REASON_TABS_MAP: dict[str, tuple[str, ...]] = {
     "ai_config": (TAB_SETTINGS,),
     "save_checkup_assumptions": (TAB_SETTINGS,),
     "save_wealth_settings": (TAB_SETTINGS, TAB_WEALTH),
+    "recurring_transaction": (TAB_SETTINGS,),
+    "recurring_record": (TAB_SUMMARY, TAB_CALENDAR, TAB_TRANSACTIONS, TAB_ACCOUNTS, TAB_SETTINGS, TAB_LOCKED_POCKETS),
     "create_category": (TAB_SETTINGS,),
     "update_category": (TAB_SETTINGS, TAB_TRANSACTIONS),
     "delete_category": (TAB_SETTINGS,),
@@ -336,6 +355,7 @@ REASON_TABS_MAP: dict[str, tuple[str, ...]] = {
     "create_reimbursement": (TAB_SUMMARY, TAB_CALENDAR, TAB_TRANSACTIONS, TAB_ACCOUNTS, TAB_REIMBURSEMENTS),
     "update_reimbursement": (TAB_SUMMARY, TAB_CALENDAR, TAB_TRANSACTIONS, TAB_ACCOUNTS, TAB_REIMBURSEMENTS),
     "reimbursement_payment": (TAB_SUMMARY, TAB_CALENDAR, TAB_TRANSACTIONS, TAB_ACCOUNTS, TAB_REIMBURSEMENTS),
+    "delete_reimbursement_payment": (TAB_SUMMARY, TAB_CALENDAR, TAB_TRANSACTIONS, TAB_ACCOUNTS, TAB_REIMBURSEMENTS),
     "settle_reimbursement": (TAB_SUMMARY, TAB_CALENDAR, TAB_TRANSACTIONS, TAB_ACCOUNTS, TAB_REIMBURSEMENTS),
     "unsettle_reimbursement": (TAB_SUMMARY, TAB_CALENDAR, TAB_TRANSACTIONS, TAB_ACCOUNTS, TAB_REIMBURSEMENTS),
     "delete_reimbursement": (TAB_SUMMARY, TAB_CALENDAR, TAB_TRANSACTIONS, TAB_ACCOUNTS, TAB_REIMBURSEMENTS),
@@ -345,6 +365,7 @@ REASON_TABS_MAP: dict[str, tuple[str, ...]] = {
     "split_bill": (TAB_SUMMARY, TAB_CALENDAR, TAB_TRANSACTIONS, TAB_ACCOUNTS, TAB_REIMBURSEMENTS, TAB_SPLIT_BILLS),
     "save_wealth_asset": (TAB_WEALTH,),
     "asset_movement": (TAB_ACCOUNTS, TAB_WEALTH),
+    "delete_asset_movement": (TAB_ACCOUNTS, TAB_WEALTH),
     "delete_wealth_asset": (TAB_WEALTH,),
     "save_wealth_liability": (TAB_WEALTH,),
     "delete_wealth_liability": (TAB_WEALTH,),
@@ -354,6 +375,7 @@ REASON_TABS_MAP: dict[str, tuple[str, ...]] = {
     "delete_net_worth_snapshot": (TAB_WEALTH,),
     "save_financial_goal": (TAB_WEALTH,),
     "contribute_financial_goal": (TAB_ACCOUNTS, TAB_WEALTH),
+    "delete_goal_contribution": (TAB_ACCOUNTS, TAB_WEALTH),
     "delete_financial_goal": (TAB_WEALTH,),
     "reset_zero": ALL_TABS,
     "load_demo": ALL_TABS,
@@ -1049,6 +1071,104 @@ def _build_sheet_payloads(
                     "Aktif" if acc.is_active else "Nonaktif",
                 ]
             )
+
+        configured_rules = [
+            acc for acc in accounts if acc.interest_enabled or acc.admin_fee_enabled
+        ]
+        if configured_rules:
+            acc_rows.append([])
+            acc_rows.append([SECTION_ACCOUNT_RULES_MARKER])
+            acc_rows.append(
+                [
+                    "Akun",
+                    "Bunga Aktif",
+                    "Bunga % p.a.",
+                    "Frekuensi",
+                    "Tgl Bunga",
+                    "Basis Hari",
+                    "Pembulatan",
+                    "Tgl Mulai Bunga",
+                    "Mode Pajak",
+                    "Pajak Custom %",
+                    "Admin Aktif",
+                    "Biaya Admin",
+                    "Tgl Admin",
+                    "Admin Pengaruhi Budget",
+                ]
+            )
+            for acc in configured_rules:
+                acc_rows.append(
+                    [
+                        _clean_text(acc.name),
+                        "Ya" if acc.interest_enabled else "Tidak",
+                        float(acc.interest_rate_pa or 0),
+                        acc.interest_frequency,
+                        int(acc.interest_day),
+                        int(acc.interest_day_count),
+                        acc.interest_rounding,
+                        acc.interest_start_date.isoformat() if acc.interest_start_date else "",
+                        acc.interest_tax_mode,
+                        float(acc.interest_tax_rate or 0),
+                        "Ya" if acc.admin_fee_enabled else "Tidak",
+                        to_money_number(acc.monthly_admin_fee),
+                        int(acc.admin_fee_day),
+                        "Ya" if acc.admin_fee_affects_budget else "Tidak",
+                    ]
+                )
+
+        all_recons_sec = service.list_reconciliations()
+        if all_recons_sec:
+            acc_rows.append([])
+            acc_rows.append([SECTION_RECONCILIATIONS_MARKER])
+            acc_rows.append(
+                ["Akun", "Tanggal", "Saldo Catatan", "Saldo Aktual", "Selisih", "Catatan"]
+            )
+            for rec in all_recons_sec:
+                acc_rows.append(
+                    [
+                        _clean_text(rec.account_name or ""),
+                        rec.reconciliation_date.isoformat(),
+                        to_money_number(rec.system_balance),
+                        to_money_number(rec.actual_balance),
+                        to_money_number(rec.discrepancy_amount),
+                        _clean_text(rec.notes),
+                    ]
+                )
+
+        all_auto_logs = service.list_account_automation_logs(include_skipped=True)
+        if all_auto_logs:
+            acc_rows.append([])
+            acc_rows.append([SECTION_AUTOMATION_LOGS_MARKER])
+            acc_rows.append(
+                [
+                    "Akun",
+                    "Tipe",
+                    "Tanggal",
+                    "Status",
+                    "Basis Saldo",
+                    "Bruto",
+                    "Pajak",
+                    "Netto",
+                    "Pengaruhi Budget",
+                    "Catatan",
+                ]
+            )
+            for lg in all_auto_logs:
+                acc_rows.append(
+                    [
+                        _clean_text(lg.account_name or ""),
+                        lg.rule_type,
+                        lg.effective_date.isoformat(),
+                        lg.status,
+                        to_money_number(lg.base_balance),
+                        to_money_number(lg.gross_amount),
+                        to_money_number(lg.tax_amount),
+                        to_money_number(lg.net_amount),
+                        "Ya" if lg.affects_budget else "Tidak",
+                        _clean_text(lg.notes),
+                    ]
+                )
+
         result[TAB_ACCOUNTS] = acc_rows
 
     # ------------------------------------------------------------------
@@ -1108,6 +1228,61 @@ def _build_sheet_payloads(
             if a_val is not None:
                 settings_rows.append([a_key, str(a_val)])
         settings_rows.append(["terakhir_sinkron", now_str])
+
+        rec_templates = service.list_recurring_templates(active_only=False)
+        if rec_templates:
+            settings_rows.append([])
+            settings_rows.append([SECTION_RECURRING_TEMPLATES_MARKER])
+            settings_rows.append(
+                [
+                    "Nama",
+                    "Tipe",
+                    "Nominal",
+                    "Kategori",
+                    "Dompet",
+                    "Pos Terkunci",
+                    "Tgl Jatuh Tempo",
+                    "Sumber Pemasukan",
+                    "Catatan",
+                    "Status",
+                ]
+            )
+            for tpl in rec_templates:
+                settings_rows.append(
+                    [
+                        _clean_text(tpl.name),
+                        tpl.tx_type,
+                        to_money_number(tpl.amount),
+                        _clean_text(tpl.category_name or ""),
+                        _clean_text(tpl.account_name or ""),
+                        _clean_text(tpl.locked_pocket_name or ""),
+                        int(tpl.due_day),
+                        _clean_text(tpl.income_source or "Lainnya"),
+                        _clean_text(tpl.notes),
+                        "Aktif" if tpl.is_active else "Nonaktif",
+                    ]
+                )
+
+            tpl_name_by_id = {int(t.id): t.name for t in rec_templates if t.id is not None}
+            rec_occurrences = service.list_recurring_occurrences()
+            if rec_occurrences:
+                settings_rows.append([])
+                settings_rows.append([SECTION_RECURRING_OCCURRENCES_MARKER])
+                settings_rows.append(["Nama", "Tahun", "Bulan", "Status", "Tanggal Aksi"])
+                for occ in rec_occurrences:
+                    tname = tpl_name_by_id.get(int(occ.template_id))
+                    if not tname:
+                        continue
+                    settings_rows.append(
+                        [
+                            _clean_text(tname),
+                            int(occ.year),
+                            int(occ.month),
+                            occ.status,
+                            occ.action_date.isoformat() if occ.action_date else "",
+                        ]
+                    )
+
         result[TAB_SETTINGS] = settings_rows
 
     # ------------------------------------------------------------------
@@ -1230,7 +1405,7 @@ def _build_sheet_payloads(
     # ------------------------------------------------------------------
     if TAB_SPLIT_BILLS in requested:
         split_bills = service.list_split_bills()
-        sb_rows: list[list[Any]] = [SPLIT_BILL_HEADERS + ["ID Split Bill"]]
+        sb_rows: list[list[Any]] = [SPLIT_BILL_HEADERS]
         for sb in split_bills:
             items_payload = [
                 {
@@ -1453,12 +1628,20 @@ def _parse_settings_sheet(rows: list[list[str]]) -> tuple[list[dict[str, Any]], 
             section = "meta"
             skip_next_header = True
             continue
+        if first == SECTION_RECURRING_TEMPLATES_MARKER:
+            section = "recurring_templates"
+            skip_next_header = True
+            continue
+        if first == SECTION_RECURRING_OCCURRENCES_MARKER:
+            section = "recurring_occurrences"
+            skip_next_header = True
+            continue
 
         if idx == 0 and first.lower() == "bulan":
             continue
         if skip_next_header:
             skip_next_header = False
-            if first.lower() in ("nama kategori", "kunci"):
+            if first.lower() in ("nama kategori", "kunci", "nama"):
                 continue
 
         if section == "periods":
@@ -1519,6 +1702,83 @@ def _parse_settings_sheet(rows: list[list[str]]) -> tuple[list[dict[str, Any]], 
                 meta_map[key] = val
 
     return periods, categories, meta_map
+
+
+def _parse_recurring_from_settings(rows: list[list[str]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Mengurai blok TRANSAKSI_RUTIN dan STATUS_TRANSAKSI_RUTIN pada tab Pengaturan."""
+    templates: list[dict[str, Any]] = []
+    occurrences: list[dict[str, Any]] = []
+    section = ""
+    skip_next_header = False
+
+    for raw_row in rows:
+        row = [c.strip() for c in raw_row]
+        if not any(row):
+            continue
+        first = row[0]
+        if first == SECTION_RECURRING_TEMPLATES_MARKER:
+            section = "templates"
+            skip_next_header = True
+            continue
+        if first == SECTION_RECURRING_OCCURRENCES_MARKER:
+            section = "occurrences"
+            skip_next_header = True
+            continue
+        if first in (SECTION_CATEGORIES_MARKER, SECTION_META_MARKER):
+            section = ""
+            continue
+        if skip_next_header:
+            skip_next_header = False
+            if first.lower() == "nama":
+                continue
+
+        if section == "templates":
+            name = _clean_text(first)
+            if not name:
+                continue
+            tx_type = (row[1] if len(row) > 1 else "pengeluaran").strip().lower()
+            if tx_type not in ("pengeluaran", "pemasukan", "pos_terkunci"):
+                tx_type = "pengeluaran"
+            amount = _parse_amount_cell(row[2] if len(row) > 2 else "0", default=0)
+            if amount <= 0:
+                continue
+            due_day = min(31, max(1, _parse_int_cell(row[6] if len(row) > 6 else "1", default=1)))
+            status_raw = (row[9] if len(row) > 9 else "Aktif").lower()
+            is_active = status_raw not in ("nonaktif", "tidak aktif", "inactive", "false", "0")
+            templates.append(
+                {
+                    "name": name,
+                    "tx_type": tx_type,
+                    "amount": amount,
+                    "category_name": _clean_text(row[3] if len(row) > 3 else ""),
+                    "account_name": _clean_text(row[4] if len(row) > 4 else ""),
+                    "locked_pocket_name": _clean_text(row[5] if len(row) > 5 else ""),
+                    "due_day": due_day,
+                    "income_source": _clean_text(row[7] if len(row) > 7 else "Lainnya") or "Lainnya",
+                    "notes": _clean_text(row[8] if len(row) > 8 else ""),
+                    "is_active": is_active,
+                }
+            )
+        elif section == "occurrences":
+            name = _clean_text(first)
+            year = _parse_int_cell(row[1] if len(row) > 1 else "0", default=0)
+            month = _parse_int_cell(row[2] if len(row) > 2 else "0", default=0)
+            status = (row[3] if len(row) > 3 else "recorded").strip().lower()
+            if not name or not (2000 <= year <= 2100) or not (1 <= month <= 12):
+                continue
+            if status not in ("recorded", "skipped"):
+                status = "recorded"
+            occurrences.append(
+                {
+                    "template_name": name,
+                    "year": year,
+                    "month": month,
+                    "status": status,
+                    "action_date": _parse_date_cell(row[4] if len(row) > 4 else ""),
+                }
+            )
+
+    return templates, occurrences
 
 
 def _parse_budget_alloc_sheet(rows: list[list[str]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -2001,9 +2261,16 @@ def _parse_accounts_sheet(rows: list[list[str]]) -> list[dict[str, Any]]:
         row = [c.strip() for c in raw_row]
         if not any(row):
             continue
-        if idx == 0 and row[0].lower() in ("nama akun", "name", "akun"):
+        first = row[0]
+        if first in (
+            SECTION_ACCOUNT_RULES_MARKER,
+            SECTION_RECONCILIATIONS_MARKER,
+            SECTION_AUTOMATION_LOGS_MARKER,
+        ):
+            break
+        if idx == 0 and first.lower() in ("nama akun", "name", "akun"):
             continue
-        name = _clean_text(row[0])
+        name = _clean_text(first)
         if not name or name.lower() in seen:
             continue
         seen.add(name.lower())
@@ -2020,6 +2287,116 @@ def _parse_accounts_sheet(rows: list[list[str]]) -> list[dict[str, Any]]:
             }
         )
     return accounts
+
+
+def _parse_account_sections(
+    rows: list[list[str]],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], bool]:
+    """Mengurai sub-tabel aturan, riwayat Cocokkan Saldo, & log otomatisasi pada tab Dompet_Akun."""
+    rules: list[dict[str, Any]] = []
+    recons: list[dict[str, Any]] = []
+    logs: list[dict[str, Any]] = []
+    has_recon_section = False
+
+    section = ""
+    skip_next_header = False
+    for raw_row in rows:
+        row = [c.strip() for c in raw_row]
+        if not any(row):
+            continue
+        first = row[0]
+        if first == SECTION_ACCOUNT_RULES_MARKER:
+            section = "rules"
+            skip_next_header = True
+            continue
+        if first == SECTION_RECONCILIATIONS_MARKER:
+            section = "recons"
+            has_recon_section = True
+            skip_next_header = True
+            continue
+        if first == SECTION_AUTOMATION_LOGS_MARKER:
+            section = "logs"
+            skip_next_header = True
+            continue
+        if skip_next_header:
+            skip_next_header = False
+            if first.lower() == "akun":
+                continue
+
+        if section == "rules":
+            acc_name = _clean_text(first)
+            if not acc_name:
+                continue
+            try:
+                rate_pa = float(str(row[2] if len(row) > 2 else "0").replace(",", ".") or 0)
+            except ValueError:
+                rate_pa = 0.0
+            try:
+                tax_rate = float(str(row[9] if len(row) > 9 else "0").replace(",", ".") or 0)
+            except ValueError:
+                tax_rate = 0.0
+            rules.append(
+                {
+                    "account_name": acc_name,
+                    "interest_enabled": _parse_bool_cell(row[1] if len(row) > 1 else "Tidak"),
+                    "interest_rate_pa": max(0.0, rate_pa),
+                    "interest_frequency": (row[3] if len(row) > 3 else "daily").strip().lower() or "daily",
+                    "interest_day": min(31, max(1, _parse_int_cell(row[4] if len(row) > 4 else "1", default=1))),
+                    "interest_day_count": min(366, max(360, _parse_int_cell(row[5] if len(row) > 5 else "365", default=365))),
+                    "interest_rounding": (row[6] if len(row) > 6 else "floor_rupiah").strip().lower() or "floor_rupiah",
+                    "interest_start_date": _parse_date_cell(row[7] if len(row) > 7 else ""),
+                    "interest_tax_mode": (row[8] if len(row) > 8 else "auto_id_7_5m").strip().lower() or "auto_id_7_5m",
+                    "interest_tax_rate": max(0.0, tax_rate),
+                    "admin_fee_enabled": _parse_bool_cell(row[10] if len(row) > 10 else "Tidak"),
+                    "monthly_admin_fee": max(0, _parse_amount_cell(row[11] if len(row) > 11 else "0", default=0)),
+                    "admin_fee_day": min(31, max(1, _parse_int_cell(row[12] if len(row) > 12 else "1", default=1))),
+                    "admin_fee_affects_budget": _parse_bool_cell(row[13] if len(row) > 13 else "Tidak"),
+                }
+            )
+        elif section == "recons":
+            acc_name = _clean_text(first)
+            dt = _parse_date_cell(row[1] if len(row) > 1 else "")
+            if not acc_name or dt is None:
+                continue
+            sys_bal = _parse_amount_cell(row[2] if len(row) > 2 else "0", default=0)
+            act_bal = _parse_amount_cell(row[3] if len(row) > 3 else "0", default=0)
+            disc = _parse_amount_cell(row[4] if len(row) > 4 else "0", default=0)
+            notes = _clean_text(row[5] if len(row) > 5 else "")
+            recons.append(
+                {
+                    "account_name": acc_name,
+                    "reconciliation_date": dt,
+                    "system_balance": sys_bal,
+                    "actual_balance": act_bal,
+                    "discrepancy_amount": disc,
+                    "notes": notes,
+                }
+            )
+        elif section == "logs":
+            acc_name = _clean_text(first)
+            rule_type = (row[1] if len(row) > 1 else "interest").strip().lower()
+            dt = _parse_date_cell(row[2] if len(row) > 2 else "")
+            status = (row[3] if len(row) > 3 else "applied").strip().lower()
+            if not acc_name or dt is None or rule_type not in ("interest", "admin_fee"):
+                continue
+            if status not in ("applied", "skipped"):
+                status = "applied"
+            logs.append(
+                {
+                    "account_name": acc_name,
+                    "rule_type": rule_type,
+                    "effective_date": dt,
+                    "status": status,
+                    "base_balance": _parse_amount_cell(row[4] if len(row) > 4 else "0", default=0),
+                    "gross_amount": _parse_amount_cell(row[5] if len(row) > 5 else "0", default=0),
+                    "tax_amount": _parse_amount_cell(row[6] if len(row) > 6 else "0", default=0),
+                    "net_amount": _parse_amount_cell(row[7] if len(row) > 7 else "0", default=0),
+                    "affects_budget": _parse_bool_cell(row[8] if len(row) > 8 else "Tidak"),
+                    "notes": _clean_text(row[9] if len(row) > 9 else ""),
+                }
+            )
+
+    return rules, recons, logs, has_recon_section
 
 
 def _parse_transactions_sheet(rows: list[list[str]]) -> list[dict[str, Any]]:
@@ -2078,17 +2455,23 @@ def _is_spreadsheet_uninitialized(spreadsheet: Any) -> bool:
 def _clear_sqlite_operational_tables(db_path: Path) -> None:
     cm = SQLiteConnectionManager(db_path)
     with cm.connection() as conn:
-        conn.execute("DELETE FROM financial_goal_contributions;")
-        conn.execute("DELETE FROM wealth_asset_movements;")
-        conn.execute("DELETE FROM wealth_custom_categories;")
-        conn.execute("DELETE FROM financial_goals;")
-        conn.execute("DELETE FROM net_worth_snapshots;")
-        conn.execute("DELETE FROM wealth_liabilities;")
-        conn.execute("DELETE FROM wealth_assets;")
-        conn.execute("DELETE FROM person_profiles;")
-        conn.execute("DELETE FROM reimbursement_payments;")
-        conn.execute("DELETE FROM reimbursements;")
-        conn.execute("DELETE FROM split_bill_items;")
+        for tbl in (
+            "financial_goal_contributions",
+            "wealth_asset_movements",
+            "wealth_custom_categories",
+            "financial_goals",
+            "net_worth_snapshots",
+            "wealth_liabilities",
+            "wealth_assets",
+            "recurring_occurrences",
+            "recurring_transactions",
+            "account_automation_logs",
+            "person_profiles",
+            "reimbursement_payments",
+            "reimbursements",
+            "split_bill_items",
+        ):
+            conn.execute(f"DELETE FROM {tbl};")
         conn.execute("UPDATE split_bills SET linked_transaction_id = NULL;")
         conn.execute("UPDATE transactions SET split_bill_id = NULL;")
         conn.execute("DELETE FROM transactions;")
@@ -2103,6 +2486,48 @@ def _clear_sqlite_operational_tables(db_path: Path) -> None:
         conn.execute("DELETE FROM budget_periods;")
         conn.execute(
             "DELETE FROM application_settings WHERE key LIKE 'checkup_%' OR key LIKE 'wealth_%' OR key = 'gemini_model_override';"
+        )
+
+
+def _clear_postgres_operational_tables() -> None:
+    url = get_database_url()
+    if not url:
+        return
+    from repositories.postgres_repositories import PostgresConnectionManager
+
+    cm = PostgresConnectionManager(url)
+    with cm.cursor() as cur:
+        for tbl in (
+            "public.financial_goal_contributions",
+            "public.wealth_asset_movements",
+            "public.wealth_custom_categories",
+            "public.financial_goals",
+            "public.net_worth_snapshots",
+            "public.wealth_liabilities",
+            "public.wealth_assets",
+            "public.recurring_occurrences",
+            "public.recurring_transactions",
+            "public.account_automation_logs",
+            "public.person_profiles",
+            "public.reimbursement_payments",
+            "public.reimbursements",
+            "public.split_bill_items",
+        ):
+            cur.execute(f"DELETE FROM {tbl};")
+        cur.execute("UPDATE public.split_bills SET linked_transaction_id = NULL;")
+        cur.execute("UPDATE public.transactions SET split_bill_id = NULL;")
+        cur.execute("DELETE FROM public.transactions;")
+        cur.execute("DELETE FROM public.split_bills;")
+        cur.execute("DELETE FROM public.budget_funding_sources;")
+        cur.execute("DELETE FROM public.budget_allocations;")
+        cur.execute("DELETE FROM public.balance_reconciliations;")
+        cur.execute("DELETE FROM public.account_transfers;")
+        cur.execute("DELETE FROM public.income_entries;")
+        cur.execute("DELETE FROM public.locked_pockets;")
+        cur.execute("DELETE FROM public.accounts;")
+        cur.execute("DELETE FROM public.budget_periods;")
+        cur.execute(
+            "DELETE FROM public.application_settings WHERE key LIKE 'checkup_%' OR key LIKE 'wealth_%' OR key = 'gemini_model_override';"
         )
 
 
@@ -2276,10 +2701,16 @@ def pull_from_sheets(
             parsed_profiles = _parse_person_profiles_section(raw_reimbs)
             parsed_splits = _parse_split_bills_sheet(raw_splits)
             parsed_wealth = _parse_wealth_sheet_full(raw_wealth)
+            parsed_acc_rules, parsed_recons_sec, parsed_auto_logs, has_recon_section = (
+                _parse_account_sections(raw_accounts)
+            )
+            parsed_rec_templates, parsed_rec_occurrences = _parse_recurring_from_settings(raw_settings)
 
-            # Bersihkan tabel operasional SQLite sebelum menerapkan snapshot dari Sheets
+            # Bersihkan tabel operasional sebelum menerapkan snapshot dari Sheets
             if resolved_db is not None:
                 _clear_sqlite_operational_tables(resolved_db)
+            elif get_database_backend() == "postgres":
+                _clear_postgres_operational_tables()
 
             # 1. Sinkronisasi Kategori
             existing_cats = {c.name.lower(): c for c in svc.list_categories(active_only=False)}
@@ -2418,8 +2849,9 @@ def pull_from_sheets(
                 pocket_map[key] = int(created_p.id)
                 return pocket_map[key]
 
-            # 4. Sinkronisasi Transaksi (Pengeluaran, Pemasukan, Transfer, Penyesuaian Saldo)
+            # 4. Sinkronisasi Transaksi (Pengeluaran, Pemasukan, Transfer; rekonsiliasi ditunda ke akhir)
             tx_imported = 0
+            deferred_recons: list[dict[str, Any]] = []
             for entry in parsed_txs:
                 try:
                     kind = entry["kind"]
@@ -2455,13 +2887,14 @@ def pull_from_sheets(
                         acc_id = _ensure_account_id(entry["primary_account"], required=False)
                         if acc_id is None:
                             continue
-                        svc.reconcile_account_balance(
-                            account_id=acc_id,
-                            actual_balance=entry["amount"],
-                            reconciliation_date=entry["date"],
-                            notes=entry["description"],
+                        deferred_recons.append(
+                            {
+                                "account_id": acc_id,
+                                "actual_balance": entry["amount"],
+                                "reconciliation_date": entry["date"],
+                                "notes": entry["description"],
+                            }
                         )
-                        tx_imported += 1
                     else:
                         cat_id = _ensure_category_id(entry["category"])
                         acc_id = _ensure_account_id(entry["primary_account"], required=False)
@@ -2853,6 +3286,146 @@ def pull_from_sheets(
                         meta_map.get("wealth_include_payables", "true")
                     ),
                 )
+
+            # 4f. Sinkronisasi Aturan Akun, Log Otomatisasi, Cocokkan Saldo (Lossless), & Transaksi Rutin
+            for rule_info in parsed_acc_rules:
+                aid = _ensure_account_id(rule_info["account_name"], required=False)
+                if aid is None:
+                    continue
+                try:
+                    svc.update_account_automation_rules(
+                        aid,
+                        interest_enabled=rule_info["interest_enabled"],
+                        interest_rate_pa=rule_info["interest_rate_pa"],
+                        interest_frequency=rule_info["interest_frequency"],
+                        interest_day=rule_info["interest_day"],
+                        interest_day_count=rule_info["interest_day_count"],
+                        interest_rounding=rule_info["interest_rounding"],
+                        interest_start_date=rule_info["interest_start_date"],
+                        interest_tax_mode=rule_info["interest_tax_mode"],
+                        interest_tax_rate=rule_info["interest_tax_rate"],
+                        admin_fee_enabled=rule_info["admin_fee_enabled"],
+                        monthly_admin_fee=rule_info["monthly_admin_fee"],
+                        admin_fee_day=rule_info["admin_fee_day"],
+                        admin_fee_affects_budget=rule_info["admin_fee_affects_budget"],
+                    )
+                except Exception as row_exc:
+                    skipped_rows.append(f"Aturan {rule_info['account_name']}: {row_exc}")
+
+            if svc.automation_repo is not None:
+                for lg in parsed_auto_logs:
+                    aid = _ensure_account_id(lg["account_name"], required=False)
+                    if aid is None:
+                        continue
+                    try:
+                        svc.automation_repo.upsert_log(
+                            AccountAutomationLog(
+                                id=None,
+                                account_id=aid,
+                                rule_type=lg["rule_type"],
+                                effective_date=lg["effective_date"],
+                                status=lg["status"],
+                                base_balance=lg["base_balance"],
+                                gross_amount=lg["gross_amount"],
+                                tax_amount=lg["tax_amount"],
+                                net_amount=lg["net_amount"],
+                                affects_budget=lg["affects_budget"],
+                                linked_transaction_id=None,
+                                notes=lg["notes"],
+                            )
+                        )
+                    except Exception as row_exc:
+                        skipped_rows.append(f"Log otomatis {lg['account_name']}: {row_exc}")
+
+            if has_recon_section and svc.reconciliation_repo is not None:
+                for rec_info in parsed_recons_sec:
+                    aid = _ensure_account_id(rec_info["account_name"], required=False)
+                    if aid is None:
+                        continue
+                    try:
+                        svc.reconciliation_repo.create(
+                            BalanceReconciliation(
+                                id=None,
+                                account_id=aid,
+                                reconciliation_date=rec_info["reconciliation_date"],
+                                system_balance=rec_info["system_balance"],
+                                actual_balance=rec_info["actual_balance"],
+                                discrepancy_amount=rec_info["discrepancy_amount"],
+                                notes=rec_info["notes"],
+                            )
+                        )
+                        tx_imported += 1
+                    except Exception as row_exc:
+                        skipped_rows.append(f"Rekonsiliasi {rec_info['account_name']}: {row_exc}")
+            else:
+                for rec_item in deferred_recons:
+                    try:
+                        svc.reconcile_account_balance(
+                            account_id=rec_item["account_id"],
+                            actual_balance=rec_item["actual_balance"],
+                            reconciliation_date=rec_item["reconciliation_date"],
+                            notes=rec_item["notes"],
+                        )
+                        tx_imported += 1
+                    except Exception as row_exc:
+                        skipped_rows.append(f"Rekonsiliasi: {row_exc}")
+
+            if svc.recurring_repo is not None and parsed_rec_templates:
+                tpl_id_by_name: dict[str, int] = {}
+                for t_info in parsed_rec_templates:
+                    try:
+                        cat_id = (
+                            _ensure_category_id(t_info["category_name"])
+                            if t_info["category_name"]
+                            else None
+                        )
+                        acc_id = (
+                            _ensure_account_id(t_info["account_name"], required=False)
+                            if t_info["account_name"]
+                            else None
+                        )
+                        pocket_id = (
+                            _ensure_pocket_id(t_info["locked_pocket_name"])
+                            if t_info["locked_pocket_name"]
+                            else None
+                        )
+                        created_t = svc.create_recurring_template(
+                            name=t_info["name"],
+                            tx_type=t_info["tx_type"],
+                            amount=t_info["amount"],
+                            category_id=cat_id,
+                            account_id=acc_id,
+                            locked_pocket_id=pocket_id,
+                            due_day=t_info["due_day"],
+                            income_source=t_info["income_source"],
+                            notes=t_info["notes"],
+                            is_active=t_info["is_active"],
+                        )
+                        if created_t.id is not None:
+                            tpl_id_by_name[created_t.name.lower()] = int(created_t.id)
+                    except Exception as row_exc:
+                        skipped_rows.append(f"Rutin {t_info['name']}: {row_exc}")
+
+                for occ_info in parsed_rec_occurrences:
+                    tid = tpl_id_by_name.get(occ_info["template_name"].lower())
+                    if tid is None:
+                        continue
+                    try:
+                        svc.upsert_recurring_occurrence_raw(
+                            RecurringOccurrence(
+                                id=None,
+                                template_id=tid,
+                                year=occ_info["year"],
+                                month=occ_info["month"],
+                                status=occ_info["status"],
+                                action_date=occ_info["action_date"],
+                            )
+                        )
+                    except Exception:
+                        pass
+
+            if svc.account_repo is not None:
+                svc.account_repo.recalculate_all_balances()
 
             # 5. Kembalikan status nonaktif akun & status periode tertutup
             for acc_id in inactive_account_ids:

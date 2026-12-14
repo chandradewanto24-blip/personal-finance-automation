@@ -453,7 +453,7 @@ def validate_reconciliation_input(
             f"Tahun tanggal rekonsiliasi harus antara {VALIDATION_LIMITS.min_year} dan {VALIDATION_LIMITS.max_year}."
         )
 
-    clean_actual = validate_rupiah_amount(actual_balance, "Saldo aktual akun", allow_zero=True)
+    clean_actual = validate_rupiah_amount(actual_balance, "Saldo aktual akun", allow_zero=True, allow_negative=True)
     clean_notes = validate_description(notes)
 
     return {
@@ -907,6 +907,200 @@ def validate_person_profile_input(
         "canonical_name": clean_name,
         "aliases": clean_aliases,
         "notes": clean_notes,
+    }
+
+
+def validate_account_automation_rules(
+    *,
+    interest_enabled: Any = False,
+    interest_rate_pa: Any = 0,
+    interest_frequency: Any = "daily",
+    interest_day: Any = 1,
+    interest_day_count: Any = 365,
+    interest_rounding: Any = "floor_rupiah",
+    interest_start_date: Any = None,
+    interest_tax_mode: Any = "auto_id_7_5m",
+    interest_tax_rate: Any = 0,
+    admin_fee_enabled: Any = False,
+    monthly_admin_fee: Any = 0,
+    admin_fee_day: Any = 1,
+    admin_fee_affects_budget: Any = False,
+) -> dict[str, Any]:
+    """Memvalidasi konfigurasi aturan bunga otomatis dan biaya admin bulanan per rekening."""
+    int_en = bool(interest_enabled)
+    fee_en = bool(admin_fee_enabled)
+
+    try:
+        rate_dec = parse_nominal_decimal(
+            0 if interest_rate_pa is None or str(interest_rate_pa).strip() == "" else interest_rate_pa,
+            field_label="Suku bunga tahunan (% p.a.)",
+            allow_zero=True,
+            allow_negative=False,
+            round_extra_decimals=True,
+        )
+    except ValueError as exc:
+        raise ValidationError(str(exc)) from exc
+    if rate_dec > Decimal("100.00"):
+        raise ValidationError("Suku bunga tahunan maksimal 100% p.a.")
+    clean_rate = float(round(float(rate_dec), 4))
+
+    freq = str(interest_frequency or "daily").strip().lower()
+    if freq not in ("daily", "monthly"):
+        raise ValidationError("Frekuensi bunga harus 'daily' (harian) atau 'monthly' (bulanan).")
+
+    try:
+        clean_int_day = int(interest_day if interest_day is not None else 1)
+    except (TypeError, ValueError) as exc:
+        raise ValidationError("Tanggal jatuh tempo bunga harus angka 1-31.") from exc
+    if clean_int_day < 1 or clean_int_day > 31:
+        raise ValidationError("Tanggal jatuh tempo bunga harus antara 1 sampai 31.")
+
+    try:
+        clean_day_count = int(interest_day_count if interest_day_count is not None else 365)
+    except (TypeError, ValueError) as exc:
+        raise ValidationError("Basis jumlah hari per tahun harus angka (misal 365).") from exc
+    if clean_day_count < 360 or clean_day_count > 366:
+        raise ValidationError("Basis jumlah hari per tahun harus antara 360 sampai 366.")
+
+    rounding = str(interest_rounding or "floor_rupiah").strip().lower()
+    if rounding not in ("floor_rupiah", "two_decimals"):
+        raise ValidationError("Pembulatan bunga harus 'floor_rupiah' atau 'two_decimals'.")
+
+    clean_start_date: date | None = None
+    if interest_start_date is not None and str(interest_start_date).strip():
+        clean_start_date = validate_date_value(interest_start_date, "Tanggal mulai bunga")
+
+    tax_mode = str(interest_tax_mode or "auto_id_7_5m").strip().lower()
+    if tax_mode not in ("auto_id_7_5m", "custom_rate", "none"):
+        raise ValidationError("Mode pajak bunga harus 'auto_id_7_5m', 'custom_rate', atau 'none'.")
+
+    try:
+        tax_dec = parse_nominal_decimal(
+            0 if interest_tax_rate is None or str(interest_tax_rate).strip() == "" else interest_tax_rate,
+            field_label="Tarif pajak bunga (%)",
+            allow_zero=True,
+            allow_negative=False,
+            round_extra_decimals=True,
+        )
+    except ValueError as exc:
+        raise ValidationError(str(exc)) from exc
+    if tax_dec > Decimal("100.00"):
+        raise ValidationError("Tarif pajak bunga maksimal 100%.")
+    clean_tax_rate = float(round(float(tax_dec), 4))
+
+    clean_admin_fee = validate_rupiah_amount(
+        0 if monthly_admin_fee is None or str(monthly_admin_fee).strip() == "" else monthly_admin_fee,
+        "Biaya admin bulanan",
+        allow_zero=True,
+    )
+
+    try:
+        clean_fee_day = int(admin_fee_day if admin_fee_day is not None else 1)
+    except (TypeError, ValueError) as exc:
+        raise ValidationError("Tanggal potong biaya admin harus angka 1-31.") from exc
+    if clean_fee_day < 1 or clean_fee_day > 31:
+        raise ValidationError("Tanggal potong biaya admin harus antara 1 sampai 31.")
+
+    return {
+        "interest_enabled": int_en,
+        "interest_rate_pa": clean_rate,
+        "interest_frequency": freq,
+        "interest_day": clean_int_day,
+        "interest_day_count": clean_day_count,
+        "interest_rounding": rounding,
+        "interest_start_date": clean_start_date,
+        "interest_tax_mode": tax_mode,
+        "interest_tax_rate": clean_tax_rate,
+        "admin_fee_enabled": fee_en,
+        "monthly_admin_fee": clean_admin_fee,
+        "admin_fee_day": clean_fee_day,
+        "admin_fee_affects_budget": bool(admin_fee_affects_budget),
+    }
+
+
+def validate_recurring_transaction_input(
+    *,
+    name: Any,
+    tx_type: Any = "pengeluaran",
+    amount: Any,
+    category_id: Any = None,
+    account_id: Any = None,
+    locked_pocket_id: Any = None,
+    due_day: Any = 1,
+    income_source: Any = "Lainnya",
+    notes: Any = "",
+    is_active: Any = True,
+) -> dict[str, Any]:
+    """Memvalidasi template transaksi rutin bulanan."""
+    if not isinstance(name, str) or not name.strip():
+        raise ValidationError("Nama transaksi rutin wajib diisi.")
+    clean_name = name.strip()
+    if len(clean_name) > 80:
+        raise ValidationError("Nama transaksi rutin maksimal 80 karakter.")
+
+    clean_type = str(tx_type or "pengeluaran").strip().lower()
+    if clean_type not in ("pengeluaran", "pemasukan", "pos_terkunci"):
+        raise ValidationError("Tipe transaksi rutin harus 'pengeluaran', 'pemasukan', atau 'pos_terkunci'.")
+
+    clean_amount = validate_rupiah_amount(amount, "Nominal transaksi rutin", allow_zero=False)
+
+    try:
+        clean_due_day = int(due_day)
+    except (TypeError, ValueError) as exc:
+        raise ValidationError("Tanggal jatuh tempo harus berupa angka 1-31.") from exc
+    if clean_due_day < 1 or clean_due_day > 31:
+        raise ValidationError("Tanggal jatuh tempo harus antara 1 sampai 31.")
+
+    clean_cat_id: int | None = None
+    if category_id is not None and not isinstance(category_id, bool) and str(category_id).strip() != "":
+        try:
+            cid = int(category_id)
+            if cid > 0:
+                clean_cat_id = cid
+        except (TypeError, ValueError):
+            pass
+
+    if clean_type in ("pengeluaran", "pos_terkunci") and clean_cat_id is None:
+        raise ValidationError("Kategori wajib dipilih untuk pengeluaran atau pos terkunci rutin.")
+
+    clean_acc_id: int | None = None
+    if account_id is not None and not isinstance(account_id, bool) and str(account_id).strip() != "":
+        try:
+            aid = int(account_id)
+            if aid > 0:
+                clean_acc_id = aid
+        except (TypeError, ValueError):
+            pass
+
+    if clean_type == "pemasukan" and clean_acc_id is None:
+        raise ValidationError("Dompet tujuan wajib dipilih untuk pemasukan rutin.")
+
+    clean_pocket_id: int | None = None
+    if locked_pocket_id is not None and not isinstance(locked_pocket_id, bool) and str(locked_pocket_id).strip() != "":
+        try:
+            pid = int(locked_pocket_id)
+            if pid > 0:
+                clean_pocket_id = pid
+        except (TypeError, ValueError):
+            pass
+
+    clean_source = str(income_source or "Lainnya").strip() or "Lainnya"
+    if len(clean_source) > 60:
+        clean_source = clean_source[:60]
+
+    clean_notes = validate_description(notes)
+
+    return {
+        "name": clean_name,
+        "tx_type": clean_type,
+        "amount": clean_amount,
+        "category_id": clean_cat_id,
+        "account_id": clean_acc_id,
+        "locked_pocket_id": clean_pocket_id,
+        "due_day": clean_due_day,
+        "income_source": clean_source,
+        "notes": clean_notes,
+        "is_active": bool(is_active),
     }
 
 

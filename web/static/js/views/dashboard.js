@@ -153,6 +153,51 @@ function renderDashboardSummaryTab(body, data, rootContainer, app) {
       </div>
     </section>
 
+    ${
+      Array.isArray(data.recurring?.reminders) && data.recurring.reminders.length > 0
+        ? `<section class="section-block recurring-reminder-strip" id="dash-recurring-reminders" aria-label="Pengingat transaksi rutin">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+              <div>
+                <strong style="font-size:0.9rem;">Pengingat Transaksi Rutin (${data.recurring.reminders.length})</strong>
+                <span class="text-muted" style="font-size:0.78rem;margin-left:6px;">Tagihan / jadwal rutin yang mendekati atau melewati jatuh tempo.</span>
+              </div>
+              <button type="button" class="btn btn-subtle btn-xs" id="btn-dash-manage-recurring">Kelola Rutin</button>
+            </div>
+            <div class="list-stack">
+              ${data.recurring.reminders
+                .map((it) => {
+                  const tpl = it.template;
+                  const urgCls =
+                    it.urgency === "overdue"
+                      ? "badge-red"
+                      : it.urgency === "due_today" || it.urgency === "due_soon"
+                        ? "badge-amber"
+                        : "badge-neutral";
+                  return `
+                <div class="recurring-reminder-item" data-dash-rec-item="${tpl.id}">
+                  <div class="list-row-main">
+                    <div class="list-row-title" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                      <span>${escapeHtml(tpl.name)}</span>
+                      <span class="badge ${urgCls}">${escapeHtml(it.urgency_label)}</span>
+                    </div>
+                    <div class="list-row-sub">
+                      ${escapeHtml(tpl.tx_type_label)} | Jatuh tempo ${escapeHtml(it.due_date_label)} | ${escapeHtml(tpl.account_name || "Tanpa Akun")}
+                    </div>
+                  </div>
+                  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                    <strong class="tx-amount ${tpl.tx_type === "pemasukan" ? "text-pos" : ""}">${escapeHtml(tpl.amount_formatted)}</strong>
+                    <button type="button" class="btn btn-primary btn-xs" data-dash-rec-record="${tpl.id}">Catat Bulan Ini</button>
+                    <button type="button" class="btn btn-subtle btn-xs" data-dash-rec-skip="${tpl.id}">Lewati Bulan Ini</button>
+                  </div>
+                </div>
+              `;
+                })
+                .join("")}
+            </div>
+          </section>`
+        : ""
+    }
+
     <!-- 2. Catat Cepat 1 Baris (Tanpa tombol contoh demo) -->
     <section class="section-block" id="dash-quick-input-slot"></section>
 
@@ -415,6 +460,48 @@ function renderDashboardSummaryTab(body, data, rootContainer, app) {
   body.querySelector("#btn-dash-qa-analytics")?.addEventListener("click", () => {
     state.dashboardTab = "analytics";
     renderDashboardView(rootContainer, app);
+  });
+
+  body.querySelector("#btn-dash-manage-recurring")?.addEventListener("click", () => {
+    app.navigate("transactions", { txSubTab: "recurring" });
+  });
+
+  body.querySelectorAll("[data-dash-rec-record]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const id = Number(btn.dataset.dashRecRecord);
+      btn.disabled = true;
+      try {
+        const res = await api.recordRecurring(id, {
+          year: state.year,
+          month: state.month,
+          action_date: state.asOfDate,
+        });
+        showToast(res.message, { type: "success" });
+        await app.refreshAll();
+      } catch (err) {
+        showToast(err.message, { type: "error" });
+        btn.disabled = false;
+      }
+    });
+  });
+
+  body.querySelectorAll("[data-dash-rec-skip]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const id = Number(btn.dataset.dashRecSkip);
+      btn.disabled = true;
+      try {
+        const res = await api.skipRecurring(id, {
+          year: state.year,
+          month: state.month,
+          action_date: state.asOfDate,
+        });
+        showToast(res.message, { type: "success" });
+        await app.refreshAll();
+      } catch (err) {
+        showToast(err.message, { type: "error" });
+        btn.disabled = false;
+      }
+    });
   });
 
   renderDailyTrendChart(body.querySelector("#dash-daily-chart-slot"), data.charts.daily, data.period_exists);

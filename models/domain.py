@@ -226,6 +226,19 @@ class Account:
     initial_balance: MoneyAmount = 0
     current_balance: MoneyAmount = 0
     is_active: bool = True
+    interest_enabled: bool = False
+    interest_rate_pa: float = 0.0
+    interest_frequency: str = "daily"  # "daily" | "monthly"
+    interest_day: int = 1
+    interest_day_count: int = 365
+    interest_rounding: str = "floor_rupiah"  # "floor_rupiah" | "two_decimals"
+    interest_start_date: date | None = None
+    interest_tax_mode: str = "auto_id_7_5m"  # "auto_id_7_5m" | "custom_rate" | "none"
+    interest_tax_rate: float = 0.0
+    admin_fee_enabled: bool = False
+    monthly_admin_fee: MoneyAmount = 0
+    admin_fee_day: int = 1
+    admin_fee_affects_budget: bool = False
     created_at: datetime | None = None
     updated_at: datetime | None = None
 
@@ -718,3 +731,62 @@ class FinancialCheckupReport:
     saving_source_note: str
     emergency_source_note: str
     ratios: list[FinancialRatioResult] = field(default_factory=list)
+
+
+@dataclass
+class AccountAutomationLog:
+    """Riwayat eksekusi bunga otomatis atau biaya admin bulanan per rekening."""
+
+    id: int | None
+    account_id: int
+    rule_type: str  # "interest" | "admin_fee"
+    effective_date: date
+    status: str = "applied"  # "applied" | "skipped"
+    base_balance: MoneyAmount = 0
+    gross_amount: MoneyAmount = 0
+    tax_amount: MoneyAmount = 0
+    net_amount: MoneyAmount = 0
+    affects_budget: bool = False
+    linked_transaction_id: int | None = None
+    notes: str = ""
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+    account_name: str | None = None
+
+
+@dataclass
+class RecurringTransaction:
+    """Template transaksi rutin bulanan (tagihan kos, internet, langganan, atau pemasukan rutin)."""
+
+    id: int | None
+    name: str
+    tx_type: str  # "pengeluaran" | "pemasukan" | "pos_terkunci"
+    amount: MoneyAmount
+    category_id: int | None = None
+    account_id: int | None = None
+    locked_pocket_id: int | None = None
+    due_day: int = 1
+    income_source: str = "Lainnya"
+    notes: str = ""
+    is_active: bool = True
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+    category_name: str | None = None
+    account_name: str | None = None
+    locked_pocket_name: str | None = None
+
+
+@dataclass
+class RecurringOccurrence:
+    """Status eksekusi per bulan untuk template transaksi rutin agar tidak tercatat ganda."""
+
+    id: int | None
+    template_id: int
+    year: int
+    month: int
+    status: str  # "recorded" | "skipped"
+    action_date: date | None = None
+    linked_transaction_id: int | None = None
+    linked_income_id: int | None = None
+    created_at: datetime | None = None
+    updated_at: datetime | None = None

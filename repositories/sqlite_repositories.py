@@ -11,6 +11,7 @@ from typing import Any
 from database.connection import SQLiteConnectionManager
 from models.domain import (
     Account,
+    AccountAutomationLog,
     AccountTransfer,
     ApplicationSetting,
     BalanceReconciliation,
@@ -25,6 +26,8 @@ from models.domain import (
     MoneyAmount,
     NetWorthSnapshot,
     PersonProfile,
+    RecurringOccurrence,
+    RecurringTransaction,
     ReimbursementEntry,
     ReimbursementPayment,
     SplitBill,
@@ -36,6 +39,7 @@ from models.domain import (
     WealthLiability,
 )
 from repositories.interfaces import (
+    AccountAutomationRepository,
     AccountRepository,
     BudgetPeriodRepository,
     BudgetPlannerRepository,
@@ -44,6 +48,7 @@ from repositories.interfaces import (
     LockedPocketRepository,
     PersonProfileRepository,
     ReconciliationRepository,
+    RecurringTransactionRepository,
     ReimbursementRepository,
     SettingsRepository,
     SplitBillRepository,
@@ -805,6 +810,8 @@ class SQLiteAccountRepository(AccountRepository):
 
     @staticmethod
     def _row_to_model(row: sqlite3.Row) -> Account:
+        keys = set(row.keys()) if hasattr(row, "keys") else set()
+        raw_start = row["interest_start_date"] if "interest_start_date" in keys else None
         return Account(
             id=int(row["id"]),
             name=str(row["name"]),
@@ -812,6 +819,19 @@ class SQLiteAccountRepository(AccountRepository):
             initial_balance=to_money_number(row["initial_balance"]),
             current_balance=to_money_number(row["current_balance"]),
             is_active=bool(row["is_active"]),
+            interest_enabled=bool(row["interest_enabled"]) if "interest_enabled" in keys else False,
+            interest_rate_pa=float(row["interest_rate_pa"] or 0) if "interest_rate_pa" in keys else 0.0,
+            interest_frequency=str(row["interest_frequency"] or "daily") if "interest_frequency" in keys else "daily",
+            interest_day=int(row["interest_day"] or 1) if "interest_day" in keys else 1,
+            interest_day_count=int(row["interest_day_count"] or 365) if "interest_day_count" in keys else 365,
+            interest_rounding=str(row["interest_rounding"] or "floor_rupiah") if "interest_rounding" in keys else "floor_rupiah",
+            interest_start_date=date.fromisoformat(str(raw_start)) if raw_start else None,
+            interest_tax_mode=str(row["interest_tax_mode"] or "auto_id_7_5m") if "interest_tax_mode" in keys else "auto_id_7_5m",
+            interest_tax_rate=float(row["interest_tax_rate"] or 0) if "interest_tax_rate" in keys else 0.0,
+            admin_fee_enabled=bool(row["admin_fee_enabled"]) if "admin_fee_enabled" in keys else False,
+            monthly_admin_fee=to_money_number(row["monthly_admin_fee"] or 0) if "monthly_admin_fee" in keys else 0,
+            admin_fee_day=int(row["admin_fee_day"] or 1) if "admin_fee_day" in keys else 1,
+            admin_fee_affects_budget=bool(row["admin_fee_affects_budget"]) if "admin_fee_affects_budget" in keys else False,
             created_at=_parse_dt(row["created_at"]),
             updated_at=_parse_dt(row["updated_at"]),
         )
@@ -846,10 +866,14 @@ class SQLiteAccountRepository(AccountRepository):
             cursor = conn.execute(
                 """
                 INSERT INTO accounts (
-                    name, account_type, initial_balance, current_balance,
-                    is_active, created_at, updated_at
+                    name, account_type, initial_balance, current_balance, is_active,
+                    interest_enabled, interest_rate_pa, interest_frequency, interest_day,
+                    interest_day_count, interest_rounding, interest_start_date,
+                    interest_tax_mode, interest_tax_rate,
+                    admin_fee_enabled, monthly_admin_fee, admin_fee_day, admin_fee_affects_budget,
+                    created_at, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?);
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                 """,
                 (
                     account.name.strip(),
@@ -857,6 +881,19 @@ class SQLiteAccountRepository(AccountRepository):
                     init_bal,
                     init_bal,
                     1 if account.is_active else 0,
+                    1 if account.interest_enabled else 0,
+                    float(account.interest_rate_pa or 0),
+                    account.interest_frequency or "daily",
+                    int(account.interest_day or 1),
+                    int(account.interest_day_count or 365),
+                    account.interest_rounding or "floor_rupiah",
+                    account.interest_start_date.isoformat() if account.interest_start_date else None,
+                    account.interest_tax_mode or "auto_id_7_5m",
+                    float(account.interest_tax_rate or 0),
+                    1 if account.admin_fee_enabled else 0,
+                    to_money_number(account.monthly_admin_fee or 0),
+                    int(account.admin_fee_day or 1),
+                    1 if account.admin_fee_affects_budget else 0,
                     now_iso,
                     now_iso,
                 ),
@@ -890,6 +927,69 @@ class SQLiteAccountRepository(AccountRepository):
             if cursor.rowcount == 0:
                 raise LookupError(f"Akun ID {account_id} tidak ditemukan.")
             return self._recalculate_in_conn(conn, account_id)
+
+    def update_automation_rules(
+        self,
+        account_id: int,
+        *,
+        interest_enabled: bool,
+        interest_rate_pa: float,
+        interest_frequency: str,
+        interest_day: int,
+        interest_day_count: int,
+        interest_rounding: str,
+        interest_start_date: date | None,
+        interest_tax_mode: str,
+        interest_tax_rate: float,
+        admin_fee_enabled: bool,
+        monthly_admin_fee: MoneyAmount,
+        admin_fee_day: int,
+        admin_fee_affects_budget: bool,
+    ) -> Account:
+        now_iso = _utc_now_iso()
+        with self._cm.connection() as conn:
+            cursor = conn.execute(
+                """
+                UPDATE accounts
+                SET interest_enabled = ?,
+                    interest_rate_pa = ?,
+                    interest_frequency = ?,
+                    interest_day = ?,
+                    interest_day_count = ?,
+                    interest_rounding = ?,
+                    interest_start_date = ?,
+                    interest_tax_mode = ?,
+                    interest_tax_rate = ?,
+                    admin_fee_enabled = ?,
+                    monthly_admin_fee = ?,
+                    admin_fee_day = ?,
+                    admin_fee_affects_budget = ?,
+                    updated_at = ?
+                WHERE id = ?;
+                """,
+                (
+                    1 if interest_enabled else 0,
+                    float(interest_rate_pa or 0),
+                    interest_frequency,
+                    int(interest_day),
+                    int(interest_day_count),
+                    interest_rounding,
+                    interest_start_date.isoformat() if interest_start_date else None,
+                    interest_tax_mode,
+                    float(interest_tax_rate or 0),
+                    1 if admin_fee_enabled else 0,
+                    to_money_number(monthly_admin_fee or 0),
+                    int(admin_fee_day),
+                    1 if admin_fee_affects_budget else 0,
+                    now_iso,
+                    account_id,
+                ),
+            )
+            if cursor.rowcount == 0:
+                raise LookupError(f"Akun ID {account_id} tidak ditemukan.")
+            row = conn.execute("SELECT * FROM accounts WHERE id = ?;", (account_id,)).fetchone()
+        assert row is not None
+        return self._row_to_model(row)
 
     def count_references(self, account_id: int) -> dict[str, int]:
         with self._cm.connection() as conn:
@@ -1023,9 +1123,17 @@ class SQLiteAccountRepository(AccountRepository):
                     SELECT SUM(amount) FROM account_transfers
                     WHERE to_account_id = a.id
                 ), 0)
+                - COALESCE((
+                    SELECT SUM(fee_amount) FROM account_transfers
+                    WHERE from_account_id = a.id AND fee_transaction_id IS NULL
+                ), 0)
                 + COALESCE((
                     SELECT SUM(discrepancy_amount) FROM balance_reconciliations
                     WHERE account_id = a.id
+                ), 0)
+                + COALESCE((
+                    SELECT SUM(net_amount) FROM account_automation_logs
+                    WHERE account_id = a.id AND status = 'applied' AND linked_transaction_id IS NULL
                 ), 0)
                 - COALESCE((
                     SELECT SUM(reimbursable_amount) FROM reimbursements
@@ -1270,6 +1378,14 @@ class SQLiteTransferRepository(TransferRepository):
         assert row is not None
         return self._row_to_model(row)
 
+    def get_by_id(self, transfer_id: int) -> AccountTransfer | None:
+        with self._cm.connection() as conn:
+            row = conn.execute(
+                f"{self._BASE_SELECT} WHERE tr.id = ?;",
+                (transfer_id,),
+            ).fetchone()
+        return self._row_to_model(row) if row is not None else None
+
     def list_all(
         self,
         *,
@@ -1291,6 +1407,14 @@ class SQLiteTransferRepository(TransferRepository):
         with self._cm.connection() as conn:
             rows = conn.execute(sql, tuple(params)).fetchall()
         return [self._row_to_model(r) for r in rows]
+
+    def delete(self, transfer_id: int) -> bool:
+        with self._cm.connection() as conn:
+            cursor = conn.execute(
+                "DELETE FROM account_transfers WHERE id = ?;",
+                (transfer_id,),
+            )
+            return cursor.rowcount > 0
 
 
 class SQLiteReconciliationRepository(ReconciliationRepository):
@@ -1347,6 +1471,14 @@ class SQLiteReconciliationRepository(ReconciliationRepository):
         assert row is not None
         return self._row_to_model(row)
 
+    def get_by_id(self, reconciliation_id: int) -> BalanceReconciliation | None:
+        with self._cm.connection() as conn:
+            row = conn.execute(
+                f"{self._BASE_SELECT} WHERE r.id = ?;",
+                (reconciliation_id,),
+            ).fetchone()
+        return self._row_to_model(row) if row is not None else None
+
     def list_all(self, *, account_id: int | None = None) -> list[BalanceReconciliation]:
         sql = self._BASE_SELECT
         params: tuple[int, ...] = ()
@@ -1357,6 +1489,14 @@ class SQLiteReconciliationRepository(ReconciliationRepository):
         with self._cm.connection() as conn:
             rows = conn.execute(sql, params).fetchall()
         return [self._row_to_model(r) for r in rows]
+
+    def delete(self, reconciliation_id: int) -> bool:
+        with self._cm.connection() as conn:
+            cursor = conn.execute(
+                "DELETE FROM balance_reconciliations WHERE id = ?;",
+                (reconciliation_id,),
+            )
+            return cursor.rowcount > 0
 
 
 class SQLiteBudgetPlannerRepository(BudgetPlannerRepository):
@@ -1703,6 +1843,117 @@ class SQLiteReimbursementRepository(ReimbursementRepository):
                 (reimb_id,),
             ).fetchall()
         return [self._payment_row_to_model(r) for r in rows]
+
+    def delete_payment(
+        self,
+        reimb_id: int,
+        payment_id: int,
+        *,
+        settled_at: datetime | None = None,
+    ) -> tuple[ReimbursementEntry, ReimbursementPayment]:
+        now_iso = _utc_now_iso()
+        with self._cm.connection() as conn:
+            existing_reimb = conn.execute(
+                """
+                SELECT id, reimbursable_amount, settled_at
+                FROM reimbursements
+                WHERE id = ? AND deleted_at IS NULL;
+                """,
+                (reimb_id,),
+            ).fetchone()
+            if existing_reimb is None:
+                raise LookupError(f"Catatan utang/piutang ID {reimb_id} tidak ditemukan.")
+
+            pay_row = conn.execute(
+                """
+                SELECT rp.*, a.name AS account_name
+                FROM reimbursement_payments rp
+                LEFT JOIN accounts a ON a.id = rp.account_id
+                WHERE rp.id = ? AND rp.reimbursement_id = ?;
+                """,
+                (payment_id, reimb_id),
+            ).fetchone()
+            if pay_row is None:
+                raise LookupError(f"Riwayat pembayaran ID {payment_id} tidak ditemukan.")
+            deleted_payment = self._payment_row_to_model(pay_row)
+
+            conn.execute(
+                "DELETE FROM reimbursement_payments WHERE id = ? AND reimbursement_id = ?;",
+                (payment_id, reimb_id),
+            )
+            agg_row = conn.execute(
+                """
+                SELECT COALESCE(SUM(amount), 0) AS total_paid
+                FROM reimbursement_payments
+                WHERE reimbursement_id = ?;
+                """,
+                (reimb_id,),
+            ).fetchone()
+            latest_row = conn.execute(
+                """
+                SELECT account_id, payment_date
+                FROM reimbursement_payments
+                WHERE reimbursement_id = ?
+                ORDER BY payment_date DESC, id DESC
+                LIMIT 1;
+                """,
+                (reimb_id,),
+            ).fetchone()
+
+            reimb_d = to_money_decimal(existing_reimb["reimbursable_amount"])
+            paid_d = to_money_decimal(agg_row["total_paid"] if agg_row else 0)
+            if paid_d <= Decimal("0.00"):
+                next_status = "open"
+                next_paid_d = Decimal("0.00")
+                next_settled_at = None
+            elif paid_d >= reimb_d - Decimal("0.005"):
+                next_status = "settled"
+                next_paid_d = reimb_d
+                next_settled_at = (
+                    str(existing_reimb["settled_at"])
+                    if existing_reimb["settled_at"]
+                    else (settled_at.isoformat(timespec="seconds") if settled_at else now_iso)
+                )
+            else:
+                next_status = "partial"
+                next_paid_d = paid_d
+                next_settled_at = None
+
+            next_settle_acc = (
+                int(latest_row["account_id"])
+                if latest_row is not None and latest_row["account_id"] is not None
+                else None
+            )
+            next_settle_date = str(latest_row["payment_date"]) if latest_row is not None else None
+
+            conn.execute(
+                """
+                UPDATE reimbursements
+                SET paid_amount = ?,
+                    status = ?,
+                    settlement_account_id = ?,
+                    settlement_date = ?,
+                    settled_at = ?,
+                    updated_at = ?
+                WHERE id = ? AND deleted_at IS NULL;
+                """,
+                (
+                    to_money_number(next_paid_d),
+                    next_status,
+                    next_settle_acc,
+                    next_settle_date,
+                    next_settled_at,
+                    now_iso,
+                    reimb_id,
+                ),
+            )
+            row = conn.execute(
+                f"{self._BASE_SELECT} WHERE r.id = ?;",
+                (reimb_id,),
+            ).fetchone()
+            payments_map = self._fetch_payments_map(conn, [reimb_id])
+        assert row is not None
+        return self._row_to_model(row, payments_map.get(reimb_id, [])), deleted_payment
 
     def create(self, entry: ReimbursementEntry) -> ReimbursementEntry:
         now_iso = _utc_now_iso()
@@ -2828,6 +3079,36 @@ class SQLiteWealthRepository(WealthRepository):
             rows = conn.execute(sql, params).fetchall()
         return [self._row_to_asset_movement(r) for r in rows]
 
+    def get_asset_movement(self, movement_id: int) -> WealthAssetMovement | None:
+        with self._cm.connection() as conn:
+            row = conn.execute(
+                """
+                SELECT m.*, a.name AS account_name
+                FROM wealth_asset_movements m
+                LEFT JOIN accounts a ON a.id = m.account_id
+                WHERE m.id = ?;
+                """,
+                (movement_id,),
+            ).fetchone()
+        return self._row_to_asset_movement(row) if row is not None else None
+
+    def delete_asset_movement(self, movement_id: int) -> WealthAssetMovement | None:
+        with self._cm.connection() as conn:
+            row = conn.execute(
+                """
+                SELECT m.*, a.name AS account_name
+                FROM wealth_asset_movements m
+                LEFT JOIN accounts a ON a.id = m.account_id
+                WHERE m.id = ?;
+                """,
+                (movement_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            mv = self._row_to_asset_movement(row)
+            conn.execute("DELETE FROM wealth_asset_movements WHERE id = ?;", (movement_id,))
+        return mv
+
     def list_custom_categories(self, *, entity_type: str | None = None) -> list[WealthCustomCategory]:
         sql = "SELECT * FROM wealth_custom_categories"
         params: tuple[str, ...] = ()
@@ -3201,5 +3482,460 @@ class SQLiteWealthRepository(WealthRepository):
         with self._cm.connection() as conn:
             rows = conn.execute(sql, params).fetchall()
         return [self._row_to_goal_contribution(r) for r in rows]
+
+    def delete_goal_contribution(self, contribution_id: int) -> FinancialGoalContribution | None:
+        now_iso = _utc_now_iso()
+        with self._cm.connection() as conn:
+            row = conn.execute(
+                """
+                SELECT c.*, a.name AS account_name
+                FROM financial_goal_contributions c
+                LEFT JOIN accounts a ON a.id = c.account_id
+                WHERE c.id = ?;
+                """,
+                (contribution_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            contrib = self._row_to_goal_contribution(row)
+            goal_row = conn.execute(
+                "SELECT id, current_amount FROM financial_goals WHERE id = ?;",
+                (contrib.goal_id,),
+            ).fetchone()
+            conn.execute(
+                "DELETE FROM financial_goal_contributions WHERE id = ?;",
+                (contribution_id,),
+            )
+            if goal_row is not None:
+                new_curr = max(
+                    Decimal("0.00"),
+                    to_money_decimal(goal_row["current_amount"]) - to_money_decimal(contrib.amount),
+                )
+                conn.execute(
+                    """
+                    UPDATE financial_goals
+                    SET current_amount = ?, updated_at = ?
+                    WHERE id = ?;
+                    """,
+                    (to_money_number(new_curr), now_iso, contrib.goal_id),
+                )
+        return contrib
+
+
+class SQLiteAccountAutomationRepository(AccountAutomationRepository):
+    """Implementasi SQLite untuk `account_automation_logs`."""
+
+    _BASE_SELECT = """
+        SELECT l.*, a.name AS account_name
+        FROM account_automation_logs l
+        LEFT JOIN accounts a ON a.id = l.account_id
+    """
+
+    def __init__(self, conn_manager: SQLiteConnectionManager) -> None:
+        self._cm = conn_manager
+
+    @staticmethod
+    def _row_to_model(row: sqlite3.Row) -> AccountAutomationLog:
+        return AccountAutomationLog(
+            id=int(row["id"]),
+            account_id=int(row["account_id"]),
+            rule_type=str(row["rule_type"]),
+            effective_date=date.fromisoformat(str(row["effective_date"])),
+            status=str(row["status"]),
+            base_balance=to_money_number(row["base_balance"]),
+            gross_amount=to_money_number(row["gross_amount"]),
+            tax_amount=to_money_number(row["tax_amount"]),
+            net_amount=to_money_number(row["net_amount"]),
+            affects_budget=bool(row["affects_budget"]),
+            linked_transaction_id=(
+                int(row["linked_transaction_id"]) if row["linked_transaction_id"] is not None else None
+            ),
+            notes=str(row["notes"] or ""),
+            created_at=_parse_dt(row["created_at"]),
+            updated_at=_parse_dt(row["updated_at"]),
+            account_name=str(row["account_name"]) if row["account_name"] is not None else None,
+        )
+
+    def list_logs(
+        self,
+        *,
+        account_id: int | None = None,
+        rule_type: str | None = None,
+        include_skipped: bool = False,
+    ) -> list[AccountAutomationLog]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if account_id is not None:
+            clauses.append("l.account_id = ?")
+            params.append(account_id)
+        if rule_type is not None:
+            clauses.append("l.rule_type = ?")
+            params.append(rule_type)
+        if not include_skipped:
+            clauses.append("l.status = 'applied'")
+        sql = self._BASE_SELECT
+        if clauses:
+            sql += " WHERE " + " AND ".join(clauses)
+        sql += " ORDER BY l.effective_date DESC, l.id DESC;"
+        with self._cm.connection() as conn:
+            rows = conn.execute(sql, tuple(params)).fetchall()
+        return [self._row_to_model(r) for r in rows]
+
+    def get_log(self, log_id: int) -> AccountAutomationLog | None:
+        with self._cm.connection() as conn:
+            row = conn.execute(
+                f"{self._BASE_SELECT} WHERE l.id = ?;",
+                (log_id,),
+            ).fetchone()
+        return self._row_to_model(row) if row is not None else None
+
+    def get_by_key(
+        self,
+        account_id: int,
+        rule_type: str,
+        effective_date: date,
+    ) -> AccountAutomationLog | None:
+        with self._cm.connection() as conn:
+            row = conn.execute(
+                f"{self._BASE_SELECT} WHERE l.account_id = ? AND l.rule_type = ? AND l.effective_date = ?;",
+                (account_id, rule_type, effective_date.isoformat()),
+            ).fetchone()
+        return self._row_to_model(row) if row is not None else None
+
+    def upsert_log(self, log: AccountAutomationLog) -> AccountAutomationLog:
+        now_iso = _utc_now_iso()
+        eff_iso = log.effective_date.isoformat()
+        with self._cm.connection() as conn:
+            conn.execute(
+                """
+                INSERT INTO account_automation_logs (
+                    account_id, rule_type, effective_date, status,
+                    base_balance, gross_amount, tax_amount, net_amount,
+                    affects_budget, linked_transaction_id, notes, created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(account_id, rule_type, effective_date)
+                DO UPDATE SET
+                    status = excluded.status,
+                    base_balance = excluded.base_balance,
+                    gross_amount = excluded.gross_amount,
+                    tax_amount = excluded.tax_amount,
+                    net_amount = excluded.net_amount,
+                    affects_budget = excluded.affects_budget,
+                    linked_transaction_id = excluded.linked_transaction_id,
+                    notes = excluded.notes,
+                    updated_at = excluded.updated_at;
+                """,
+                (
+                    log.account_id,
+                    log.rule_type,
+                    eff_iso,
+                    log.status,
+                    to_money_number(log.base_balance),
+                    to_money_number(log.gross_amount),
+                    to_money_number(log.tax_amount),
+                    to_money_number(log.net_amount),
+                    1 if log.affects_budget else 0,
+                    log.linked_transaction_id,
+                    log.notes,
+                    now_iso,
+                    now_iso,
+                ),
+            )
+            row = conn.execute(
+                f"{self._BASE_SELECT} WHERE l.account_id = ? AND l.rule_type = ? AND l.effective_date = ?;",
+                (log.account_id, log.rule_type, eff_iso),
+            ).fetchone()
+        assert row is not None
+        return self._row_to_model(row)
+
+    def update_log(
+        self,
+        log_id: int,
+        *,
+        gross_amount: MoneyAmount,
+        tax_amount: MoneyAmount,
+        net_amount: MoneyAmount,
+        notes: str,
+        status: str = "applied",
+    ) -> AccountAutomationLog:
+        now_iso = _utc_now_iso()
+        with self._cm.connection() as conn:
+            cursor = conn.execute(
+                """
+                UPDATE account_automation_logs
+                SET gross_amount = ?, tax_amount = ?, net_amount = ?,
+                    notes = ?, status = ?, updated_at = ?
+                WHERE id = ?;
+                """,
+                (
+                    to_money_number(gross_amount),
+                    to_money_number(tax_amount),
+                    to_money_number(net_amount),
+                    notes,
+                    status,
+                    now_iso,
+                    log_id,
+                ),
+            )
+            if cursor.rowcount == 0:
+                raise LookupError(f"Log otomatisasi ID {log_id} tidak ditemukan.")
+            row = conn.execute(f"{self._BASE_SELECT} WHERE l.id = ?;", (log_id,)).fetchone()
+        assert row is not None
+        return self._row_to_model(row)
+
+    def mark_skipped(self, log_id: int) -> AccountAutomationLog | None:
+        now_iso = _utc_now_iso()
+        with self._cm.connection() as conn:
+            cursor = conn.execute(
+                """
+                UPDATE account_automation_logs
+                SET status = 'skipped',
+                    gross_amount = 0,
+                    tax_amount = 0,
+                    net_amount = 0,
+                    linked_transaction_id = NULL,
+                    updated_at = ?
+                WHERE id = ?;
+                """,
+                (now_iso, log_id),
+            )
+            if cursor.rowcount == 0:
+                return None
+            row = conn.execute(f"{self._BASE_SELECT} WHERE l.id = ?;", (log_id,)).fetchone()
+        return self._row_to_model(row) if row is not None else None
+
+    def delete_log(self, log_id: int) -> bool:
+        with self._cm.connection() as conn:
+            cursor = conn.execute("DELETE FROM account_automation_logs WHERE id = ?;", (log_id,))
+            return cursor.rowcount > 0
+
+
+class SQLiteRecurringTransactionRepository(RecurringTransactionRepository):
+    """Implementasi SQLite untuk `recurring_transactions` dan `recurring_occurrences`."""
+
+    _BASE_TEMPLATE_SELECT = """
+        SELECT
+            rt.*,
+            c.name AS category_name,
+            a.name AS account_name,
+            lp.name AS locked_pocket_name
+        FROM recurring_transactions rt
+        LEFT JOIN categories c ON c.id = rt.category_id
+        LEFT JOIN accounts a ON a.id = rt.account_id
+        LEFT JOIN locked_pockets lp ON lp.id = rt.locked_pocket_id
+    """
+
+    def __init__(self, conn_manager: SQLiteConnectionManager) -> None:
+        self._cm = conn_manager
+
+    @staticmethod
+    def _row_to_template(row: sqlite3.Row) -> RecurringTransaction:
+        return RecurringTransaction(
+            id=int(row["id"]),
+            name=str(row["name"]),
+            tx_type=str(row["tx_type"]),
+            amount=to_money_number(row["amount"]),
+            category_id=int(row["category_id"]) if row["category_id"] is not None else None,
+            account_id=int(row["account_id"]) if row["account_id"] is not None else None,
+            locked_pocket_id=(
+                int(row["locked_pocket_id"]) if row["locked_pocket_id"] is not None else None
+            ),
+            due_day=int(row["due_day"]),
+            income_source=str(row["income_source"] or "Lainnya"),
+            notes=str(row["notes"] or ""),
+            is_active=bool(row["is_active"]),
+            created_at=_parse_dt(row["created_at"]),
+            updated_at=_parse_dt(row["updated_at"]),
+            category_name=str(row["category_name"]) if row["category_name"] is not None else None,
+            account_name=str(row["account_name"]) if row["account_name"] is not None else None,
+            locked_pocket_name=(
+                str(row["locked_pocket_name"]) if row["locked_pocket_name"] is not None else None
+            ),
+        )
+
+    @staticmethod
+    def _row_to_occurrence(row: sqlite3.Row) -> RecurringOccurrence:
+        return RecurringOccurrence(
+            id=int(row["id"]),
+            template_id=int(row["template_id"]),
+            year=int(row["year"]),
+            month=int(row["month"]),
+            status=str(row["status"]),
+            action_date=date.fromisoformat(str(row["action_date"])) if row["action_date"] else None,
+            linked_transaction_id=(
+                int(row["linked_transaction_id"]) if row["linked_transaction_id"] is not None else None
+            ),
+            linked_income_id=(
+                int(row["linked_income_id"]) if row["linked_income_id"] is not None else None
+            ),
+            created_at=_parse_dt(row["created_at"]),
+            updated_at=_parse_dt(row["updated_at"]),
+        )
+
+    def list_templates(self, *, active_only: bool = False) -> list[RecurringTransaction]:
+        sql = self._BASE_TEMPLATE_SELECT
+        if active_only:
+            sql += " WHERE rt.is_active = 1"
+        sql += " ORDER BY rt.due_day ASC, rt.id ASC;"
+        with self._cm.connection() as conn:
+            rows = conn.execute(sql).fetchall()
+        return [self._row_to_template(r) for r in rows]
+
+    def get_template(self, template_id: int) -> RecurringTransaction | None:
+        with self._cm.connection() as conn:
+            row = conn.execute(
+                f"{self._BASE_TEMPLATE_SELECT} WHERE rt.id = ?;",
+                (template_id,),
+            ).fetchone()
+        return self._row_to_template(row) if row is not None else None
+
+    def create_template(self, template: RecurringTransaction) -> RecurringTransaction:
+        now_iso = _utc_now_iso()
+        with self._cm.connection() as conn:
+            cursor = conn.execute(
+                """
+                INSERT INTO recurring_transactions (
+                    name, tx_type, amount, category_id, account_id, locked_pocket_id,
+                    due_day, income_source, notes, is_active, created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                """,
+                (
+                    template.name,
+                    template.tx_type,
+                    to_money_number(template.amount),
+                    template.category_id,
+                    template.account_id,
+                    template.locked_pocket_id,
+                    int(template.due_day),
+                    template.income_source or "Lainnya",
+                    template.notes,
+                    1 if template.is_active else 0,
+                    now_iso,
+                    now_iso,
+                ),
+            )
+            row = conn.execute(
+                f"{self._BASE_TEMPLATE_SELECT} WHERE rt.id = ?;",
+                (cursor.lastrowid,),
+            ).fetchone()
+        assert row is not None
+        return self._row_to_template(row)
+
+    def update_template(self, template: RecurringTransaction) -> RecurringTransaction:
+        if template.id is None:
+            raise ValueError("ID transaksi rutin wajib diisi.")
+        now_iso = _utc_now_iso()
+        with self._cm.connection() as conn:
+            cursor = conn.execute(
+                """
+                UPDATE recurring_transactions
+                SET name = ?, tx_type = ?, amount = ?, category_id = ?, account_id = ?,
+                    locked_pocket_id = ?, due_day = ?, income_source = ?, notes = ?,
+                    is_active = ?, updated_at = ?
+                WHERE id = ?;
+                """,
+                (
+                    template.name,
+                    template.tx_type,
+                    to_money_number(template.amount),
+                    template.category_id,
+                    template.account_id,
+                    template.locked_pocket_id,
+                    int(template.due_day),
+                    template.income_source or "Lainnya",
+                    template.notes,
+                    1 if template.is_active else 0,
+                    now_iso,
+                    template.id,
+                ),
+            )
+            if cursor.rowcount == 0:
+                raise LookupError(f"Template transaksi rutin ID {template.id} tidak ditemukan.")
+            row = conn.execute(
+                f"{self._BASE_TEMPLATE_SELECT} WHERE rt.id = ?;",
+                (template.id,),
+            ).fetchone()
+        assert row is not None
+        return self._row_to_template(row)
+
+    def delete_template(self, template_id: int) -> bool:
+        with self._cm.connection() as conn:
+            cursor = conn.execute("DELETE FROM recurring_transactions WHERE id = ?;", (template_id,))
+            return cursor.rowcount > 0
+
+    def list_occurrences(
+        self,
+        *,
+        year: int | None = None,
+        month: int | None = None,
+        template_id: int | None = None,
+    ) -> list[RecurringOccurrence]:
+        clauses: list[str] = []
+        params: list[int] = []
+        if year is not None:
+            clauses.append("year = ?")
+            params.append(int(year))
+        if month is not None:
+            clauses.append("month = ?")
+            params.append(int(month))
+        if template_id is not None:
+            clauses.append("template_id = ?")
+            params.append(int(template_id))
+        sql = "SELECT * FROM recurring_occurrences"
+        if clauses:
+            sql += " WHERE " + " AND ".join(clauses)
+        sql += " ORDER BY year DESC, month DESC, id DESC;"
+        with self._cm.connection() as conn:
+            rows = conn.execute(sql, tuple(params)).fetchall()
+        return [self._row_to_occurrence(r) for r in rows]
+
+    def upsert_occurrence(self, occ: RecurringOccurrence) -> RecurringOccurrence:
+        now_iso = _utc_now_iso()
+        act_iso = occ.action_date.isoformat() if occ.action_date else None
+        with self._cm.connection() as conn:
+            conn.execute(
+                """
+                INSERT INTO recurring_occurrences (
+                    template_id, year, month, status, action_date,
+                    linked_transaction_id, linked_income_id, created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(template_id, year, month)
+                DO UPDATE SET
+                    status = excluded.status,
+                    action_date = excluded.action_date,
+                    linked_transaction_id = excluded.linked_transaction_id,
+                    linked_income_id = excluded.linked_income_id,
+                    updated_at = excluded.updated_at;
+                """,
+                (
+                    occ.template_id,
+                    int(occ.year),
+                    int(occ.month),
+                    occ.status,
+                    act_iso,
+                    occ.linked_transaction_id,
+                    occ.linked_income_id,
+                    now_iso,
+                    now_iso,
+                ),
+            )
+            row = conn.execute(
+                """
+                SELECT * FROM recurring_occurrences
+                WHERE template_id = ? AND year = ? AND month = ?;
+                """,
+                (occ.template_id, int(occ.year), int(occ.month)),
+            ).fetchone()
+        assert row is not None
+        return self._row_to_occurrence(row)
+
+    def delete_occurrence(self, occurrence_id: int) -> bool:
+        with self._cm.connection() as conn:
+            cursor = conn.execute("DELETE FROM recurring_occurrences WHERE id = ?;", (occurrence_id,))
+            return cursor.rowcount > 0
+
 
 
