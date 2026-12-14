@@ -23,6 +23,7 @@ from utils.formatting import (
     to_money_number,
 )
 from web.deps import (
+    attach_account_cash_breakdown,
     build_meta_payload,
     get_service,
     parse_iso_date,
@@ -516,6 +517,9 @@ def get_dashboard(
         )
 
     rec_status = service.get_recurring_status(y, m, as_of_date=ref_date)
+    cash_layers = service.get_cash_three_layers_summary(y, m, ref_date)
+    ledger_payload = serialize_ledger_summary(snapshot.ledger_summary)
+    ledger_payload["accounts"] = attach_account_cash_breakdown(ledger_payload["accounts"], cash_layers)
 
     return sanitize_payload(
         {
@@ -561,7 +565,8 @@ def get_dashboard(
             "unified_categories": unified_categories,
             "locked_pockets": [serialize_locked_pocket(p) for p in locked_pockets],
             "monthly_summary": monthly_summary_payload,
-            "ledger_summary": serialize_ledger_summary(snapshot.ledger_summary),
+            "ledger_summary": ledger_payload,
+            "cash_three_layers": cash_layers,
             "charts": {
                 "daily": daily_rows,
                 "weekly": weekly_rows,

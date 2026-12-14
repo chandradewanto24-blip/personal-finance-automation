@@ -126,6 +126,7 @@ class DailyBudgetSummary:
     rollover_guardrail_applied: bool = False
     is_before_cutoff: bool = False
     locked_pocket_spending_today: MoneyAmount = 0
+    is_custom_override: bool = False
 
 
 @dataclass(frozen=True)
@@ -790,3 +791,17 @@ class RecurringOccurrence:
     linked_income_id: int | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
+
+
+@dataclass
+class DailyBudgetOverride:
+    """Override jatah harian custom untuk tanggal tertentu pada periode bulan aktif."""
+
+    id: int | None
+    year: int
+    month: int
+    target_date: date
+    custom_amount: MoneyAmount
+    notes: str = ""
+    updated_at: datetime | None = None
+

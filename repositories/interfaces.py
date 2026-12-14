@@ -19,6 +19,7 @@ from models.domain import (
     BudgetFundingSource,
     BudgetPeriod,
     Category,
+    DailyBudgetOverride,
     FinancialGoal,
     FinancialGoalContribution,
     IncomeEntry,
@@ -322,6 +323,10 @@ class TransferRepository(ABC):
         """Mengambil daftar transfer antar-akun dengan filter rentang tanggal opsional."""
 
     @abstractmethod
+    def update(self, transfer: AccountTransfer) -> AccountTransfer:
+        """Memperbarui catatan transfer antar-akun berdasarkan ID."""
+
+    @abstractmethod
     def delete(self, transfer_id: int) -> bool:
         """Menghapus catatan transfer antar-akun permanen berdasarkan ID."""
 
@@ -382,6 +387,32 @@ class BudgetPlannerRepository(ABC):
         sources: list[BudgetFundingSource],
     ) -> list[BudgetFundingSource]:
         """Mengganti seluruh sumber dana akun untuk periode (year, month) secara atomik."""
+
+    @abstractmethod
+    def list_daily_overrides(self, year: int, month: int) -> list[DailyBudgetOverride]:
+        """Mengembalikan daftar override jatah harian custom untuk periode tertentu."""
+
+    @abstractmethod
+    def list_all_daily_overrides(self) -> list[DailyBudgetOverride]:
+        """Mengembalikan seluruh override jatah harian custom lintas periode."""
+
+    @abstractmethod
+    def upsert_daily_overrides(
+        self,
+        year: int,
+        month: int,
+        overrides: list[DailyBudgetOverride],
+    ) -> list[DailyBudgetOverride]:
+        """Menyimpan atau memperbarui override jatah harian custom untuk tanggal terpilih."""
+
+    @abstractmethod
+    def delete_daily_overrides(
+        self,
+        year: int,
+        month: int,
+        target_dates: list[date] | None = None,
+    ) -> int:
+        """Menghapus override tanggal tertentu (atau seluruh override periode jika target_dates=None)."""
 
 
 class ReimbursementRepository(ABC):

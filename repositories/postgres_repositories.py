@@ -26,6 +26,7 @@ from models.domain import (
     BudgetFundingSource,
     BudgetPeriod,
     Category,
+    DailyBudgetOverride,
     FinancialGoal,
     FinancialGoalContribution,
     IncomeEntry,
@@ -1288,6 +1289,35 @@ class PostgresTransferRepository(TransferRepository):
             rows = cur.fetchall()
         return [self._row_to_model(r) for r in rows]
 
+    def update(self, transfer: AccountTransfer) -> AccountTransfer:
+        if transfer.id is None:
+            raise ValueError("ID transfer wajib diisi saat memperbarui.")
+        with self._cm.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE public.account_transfers
+                SET from_account_id = %s, to_account_id = %s, date = %s,
+                    amount = %s, fee_amount = %s, fee_transaction_id = %s, notes = %s
+                WHERE id = %s;
+                """,
+                (
+                    transfer.from_account_id,
+                    transfer.to_account_id,
+                    transfer.transfer_date,
+                    to_money_number(transfer.amount),
+                    to_money_number(transfer.fee_amount),
+                    transfer.fee_transaction_id,
+                    transfer.notes,
+                    transfer.id,
+                ),
+            )
+            if cur.rowcount == 0:
+                raise LookupError("Catatan transfer tidak ditemukan.")
+            cur.execute(f"{self._BASE_SELECT} WHERE tr.id = %s;", (transfer.id,))
+            row = cur.fetchone()
+        assert row is not None
+        return self._row_to_model(row)
+
     def delete(self, transfer_id: int) -> bool:
         with self._cm.cursor() as cur:
             cur.execute("DELETE FROM public.account_transfers WHERE id = %s;", (transfer_id,))
@@ -1508,6 +1538,94 @@ class PostgresBudgetPlannerRepository(BudgetPlannerRepository):
                     (year, month, int(item.account_id), int(item.percentage), to_money_number(item.drawn_amount), now),
                 )
         return self.list_funding_sources(year, month)
+
+    @staticmethod
+    def _row_to_override(row: dict[str, Any]) -> DailyBudgetOverride:
+        return DailyBudgetOverride(
+            id=int(row["id"]),
+            year=int(row["year"]),
+            month=int(row["month"]),
+            target_date=_as_date(row["target_date"]),
+            custom_amount=to_money_number(row["custom_amount"]),
+            notes=str(row.get("notes") or ""),
+            updated_at=_as_dt(row.get("updated_at")),
+        )
+
+    def list_daily_overrides(self, year: int, month: int) -> list[DailyBudgetOverride]:
+        with self._cm.cursor() as cur:
+            cur.execute(
+                """
+                SELECT *
+                FROM public.daily_budget_overrides
+                WHERE year = %s AND month = %s
+                ORDER BY target_date ASC;
+                """,
+                (year, month),
+            )
+            rows = cur.fetchall()
+        return [self._row_to_override(r) for r in rows]
+
+    def list_all_daily_overrides(self) -> list[DailyBudgetOverride]:
+        with self._cm.cursor() as cur:
+            cur.execute(
+                """
+                SELECT *
+                FROM public.daily_budget_overrides
+                ORDER BY year ASC, month ASC, target_date ASC;
+                """
+            )
+            rows = cur.fetchall()
+        return [self._row_to_override(r) for r in rows]
+
+    def upsert_daily_overrides(
+        self,
+        year: int,
+        month: int,
+        overrides: list[DailyBudgetOverride],
+    ) -> list[DailyBudgetOverride]:
+        now = _utc_now()
+        with self._cm.cursor() as cur:
+            for item in overrides:
+                cur.execute(
+                    """
+                    INSERT INTO public.daily_budget_overrides (
+                        year, month, target_date, custom_amount, notes, updated_at
+                    )
+                    VALUES (%s, %s, %s, %s, %s, %s)
+                    ON CONFLICT (user_id, year, month, target_date) DO UPDATE SET
+                        custom_amount = EXCLUDED.custom_amount,
+                        notes = EXCLUDED.notes,
+                        updated_at = EXCLUDED.updated_at;
+                    """,
+                    (
+                        year,
+                        month,
+                        item.target_date,
+                        to_money_number(item.custom_amount),
+                        item.notes or "",
+                        now,
+                    ),
+                )
+        return self.list_daily_overrides(year, month)
+
+    def delete_daily_overrides(
+        self,
+        year: int,
+        month: int,
+        target_dates: list[date] | None = None,
+    ) -> int:
+        with self._cm.cursor() as cur:
+            if not target_dates:
+                cur.execute(
+                    "DELETE FROM public.daily_budget_overrides WHERE year = %s AND month = %s;",
+                    (year, month),
+                )
+                return int(cur.rowcount)
+            cur.execute(
+                "DELETE FROM public.daily_budget_overrides WHERE year = %s AND month = %s AND target_date = ANY(%s);",
+                (year, month, list(target_dates)),
+            )
+            return int(cur.rowcount)
 
 
 class PostgresReimbursementRepository(ReimbursementRepository):

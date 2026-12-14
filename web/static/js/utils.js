@@ -1,6 +1,21 @@
 /* Utilitas UI: Escape HTML, Format Rupiah, Tema, Toast + Undo, Drawer & Dialog Konfirmasi */
 
 export function getLocalTodayIso() {
+  try {
+    const parts = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Jakarta",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).formatToParts(new Date());
+    const map = {};
+    for (const p of parts) map[p.type] = p.value;
+    if (map.year && map.month && map.day) {
+      return `${map.year}-${map.month}-${map.day}`;
+    }
+  } catch (_err) {
+    // Fallback jika browser tidak mendukung zone Asia/Jakarta
+  }
   const now = new Date();
   const y = now.getFullYear();
   const m = String(now.getMonth() + 1).padStart(2, "0");

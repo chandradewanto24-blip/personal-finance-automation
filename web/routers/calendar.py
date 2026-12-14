@@ -28,12 +28,15 @@ from utils.formatting import (
 from web.deps import (
     get_service,
     parse_iso_date,
+    parse_rupiah_input,
     resolve_period_and_date,
     sanitize_copy,
     sanitize_payload,
     serialize_income,
     serialize_transaction,
+    trigger_sheets_sync_after_write,
 )
+from web.schemas import DailyOverridePresetRequest, DailyOverridesSaveRequest
 
 router = APIRouter(prefix="/api/calendar", tags=["calendar"])
 
@@ -48,6 +51,7 @@ def get_calendar(
     y, m, ref_date = resolve_period_and_date(service, year=year, month=month, as_of_date=as_of_date)
     period_exists = service.get_budget_period(y, m) is not None
     snapshot = service.get_dashboard_snapshot(y, m, as_of_date=ref_date)
+    dynamic_plan = service.get_dynamic_daily_plan(y, m)
     daily = list(snapshot.daily_summaries)
 
     stats = compute_calendar_month_stats(daily)
@@ -77,13 +81,14 @@ def get_calendar(
             base_val = to_money_number(cell.daily_base_budget)
             roll_val = to_money_number(cell.closing_rollover)
             rew_val = to_money_number(cell.reward_spending_today)
+            is_custom = bool(getattr(cell, "is_custom_override", False))
 
             if not period_exists:
                 status_label = "Belum Diatur"
                 status_code = "future"
                 primary_text = format_rupiah_short(actual_val) if actual_val > 0 else "Rp0"
                 mobile_text = format_rupiah_mobile_cell(actual_val) if actual_val > 0 else "-"
-                sub_text = "Target belum diatur"
+                sub_text = f"Custom {format_rupiah_compact_sub(base_val)}" if is_custom else "Target belum diatur"
                 roll_text = "Rp0"
                 roll_sign = "zero"
                 tooltip = f"{iso} | Terpakai {format_rupiah(actual_val)} | Target budget belum diatur"
@@ -110,10 +115,10 @@ def get_calendar(
                 else:
                     primary_text = format_rupiah_short(base_val)
                     mobile_text = "-"
-                    sub_text = "Budget dasar"
+                    sub_text = "Custom jatah" if is_custom else "Budget dasar"
                     roll_text = "Belum jalan"
                     roll_sign = "zero"
-                    tooltip = f"{iso} | Belum berjalan | Budget dasar {format_rupiah(base_val)}"
+                    tooltip = f"{iso} | Belum berjalan | Jatah dasar {format_rupiah(base_val)}"
 
             locked_val = to_money_number(getattr(cell, "locked_pocket_spending_today", 0))
             row.append(
@@ -123,6 +128,7 @@ def get_calendar(
                     "is_today": is_today,
                     "is_elapsed": bool(cell.is_elapsed),
                     "is_before_cutoff": bool(getattr(cell, "is_before_cutoff", False)),
+                    "is_custom_override": is_custom,
                     "status_label": status_label,
                     "status_code": status_code,
                     "status_tooltip": STATUS_TOOLTIPS.get(status_code, ""),
@@ -134,7 +140,7 @@ def get_calendar(
                     "roll_sign": roll_sign,
                     "actual_today": actual_val,
                     "effective_available_today": eff_val if period_exists else 0,
-                    "daily_base_budget": base_val if period_exists else 0,
+                    "daily_base_budget": base_val if (period_exists or is_custom) else 0,
                     "closing_rollover": roll_val if period_exists else 0,
                     "reward_spending_today": rew_val,
                     "locked_pocket_spending_today": locked_val,
@@ -160,6 +166,26 @@ def get_calendar(
             "period_exists": period_exists,
             "period_closed": bool(snapshot.budget_period.period_closed),
             "weekdays": list(WEEKDAY_SHORT_LABELS),
+            "dynamic_plan": {
+                "monthly_budget": dynamic_plan["monthly_budget"],
+                "monthly_budget_formatted": format_rupiah(dynamic_plan["monthly_budget"]),
+                "default_daily_budget": dynamic_plan["default_daily_budget"],
+                "default_daily_budget_formatted": format_rupiah(dynamic_plan["default_daily_budget"]),
+                "override_count": int(dynamic_plan["override_count"]),
+                "override_total": dynamic_plan["override_total"],
+                "override_total_formatted": format_rupiah(dynamic_plan["override_total"]),
+                "active_days_count": int(dynamic_plan["active_days_count"]),
+                "non_override_active_days": int(dynamic_plan["non_override_active_days"]),
+                "remaining_for_non_overrides": dynamic_plan["remaining_for_non_overrides"],
+                "remaining_for_non_overrides_formatted": format_rupiah(dynamic_plan["remaining_for_non_overrides"]),
+                "auto_rebalanced_daily_amount": dynamic_plan["auto_rebalanced_daily_amount"],
+                "auto_rebalanced_daily_formatted": format_rupiah(dynamic_plan["auto_rebalanced_daily_amount"]),
+                "total_planned_monthly": dynamic_plan["total_planned_monthly"],
+                "is_over_allocated": bool(dynamic_plan["is_over_allocated"]),
+                "over_allocated_amount": dynamic_plan["over_allocated_amount"],
+                "warning_message": dynamic_plan["warning_message"],
+                "overrides": dynamic_plan["overrides"],
+            },
             "month_stats": {
                 "hemat_days": int(stats.hemat_days) if period_exists else 0,
                 "mepet_days": int(stats.mepet_days) if period_exists else 0,
@@ -211,7 +237,8 @@ def get_calendar_day(
         if inc.entry_date == picked
     ]
 
-    base_v = to_money_number(day.daily_base_budget) if period_exists else 0
+    is_custom = bool(getattr(day, "is_custom_override", False))
+    base_v = to_money_number(day.daily_base_budget) if (period_exists or is_custom) else 0
     open_roll_v = to_money_number(day.usable_opening_rollover) if period_exists else 0
     eff_v = to_money_number(day.effective_available_today) if period_exists else 0
     act_v = to_money_number(day.actual_today)
@@ -229,6 +256,7 @@ def get_calendar_day(
             "day_summary": {
                 "is_elapsed": bool(day.is_elapsed),
                 "is_before_cutoff": bool(getattr(day, "is_before_cutoff", False)),
+                "is_custom_override": is_custom,
                 "status_label": status_label,
                 "status_code": status_code,
                 "daily_base_budget": base_v,
@@ -253,5 +281,73 @@ def get_calendar_day(
             },
             "expenses": day_expenses,
             "incomes": day_incomes,
+        }
+    )
+
+
+@router.put("/overrides")
+def save_calendar_overrides(
+    body: DailyOverridesSaveRequest,
+    service: BudgetControlService = Depends(get_service),
+) -> dict:
+    parsed_amt = (
+        None
+        if (body.reset_to_auto or body.custom_amount is None or str(body.custom_amount).strip() == "")
+        else parse_rupiah_input(body.custom_amount, "Jatah harian custom", allow_zero=True)
+    )
+    plan = service.save_daily_overrides(
+        year=body.year,
+        month=body.month,
+        target_dates=body.dates,
+        custom_amount=parsed_amt,
+        reset_to_auto=body.reset_to_auto,
+        notes=body.notes,
+    )
+    trigger_sheets_sync_after_write(service, reason="save_daily_overrides")
+    return sanitize_payload(
+        {
+            "ok": True,
+            "message": (
+                f"Jatah {len(body.dates)} tanggal dikembalikan ke pembagian otomatis."
+                if (body.reset_to_auto or parsed_amt is None)
+                else f"Jatah custom untuk {len(body.dates)} tanggal tersimpan & sisa hari di-rebalance otomatis."
+            ),
+            "dynamic_plan": plan,
+        }
+    )
+
+
+@router.post("/overrides/preset")
+def apply_calendar_override_preset(
+    body: DailyOverridePresetRequest,
+    service: BudgetControlService = Depends(get_service),
+) -> dict:
+    wd_amt = (
+        None
+        if (body.weekday_amount is None or str(body.weekday_amount).strip() == "")
+        else parse_rupiah_input(body.weekday_amount, "Jatah Weekday", allow_zero=True)
+    )
+    we_amt = (
+        None
+        if (body.weekend_amount is None or str(body.weekend_amount).strip() == "")
+        else parse_rupiah_input(body.weekend_amount, "Jatah Weekend", allow_zero=True)
+    )
+    plan = service.apply_daily_override_preset(
+        year=body.year,
+        month=body.month,
+        preset_type=body.preset_type,
+        weekday_amount=wd_amt,
+        weekend_amount=we_amt,
+    )
+    trigger_sheets_sync_after_write(service, reason="save_daily_overrides")
+    return sanitize_payload(
+        {
+            "ok": True,
+            "message": (
+                "Seluruh jatah custom dikembalikan ke otomatis."
+                if body.preset_type == "reset_all"
+                else "Pola jatah Weekday & Weekend berhasil diterapkan ke bulan aktif."
+            ),
+            "dynamic_plan": plan,
         }
     )

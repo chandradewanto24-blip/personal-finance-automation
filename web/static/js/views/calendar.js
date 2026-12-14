@@ -1,10 +1,20 @@
-/* Menu 2: Kalender Budget Interaktif (Klik Tanggal -> Slide-Over Desktop / Bottom Sheet HP) */
+/* Menu 2 -> Kalender Harian Dinamis (Custom Jatah per Tanggal, Multi-Select, Weekday/Weekend Preset & Auto-Rebalance) */
 
 import { api } from "../api.js";
 import { openTransactionEditor } from "../components/editors.js";
-import { badgeClass, confirmDialog, escapeHtml, openDrawer, parseNominal, showToast } from "../utils.js";
+import {
+  badgeClass,
+  closeDrawer,
+  confirmDialog,
+  escapeHtml,
+  formatNominalInputValue,
+  formatRupiah,
+  openDrawer,
+  parseNominal,
+  showToast,
+} from "../utils.js";
 
-export async function renderCalendarView(container, app) {
+export async function renderCalendarView(container, app, { embeddedInBudget = false } = {}) {
   const { state } = app;
   const data = await api.getCalendar({
     year: state.year,
@@ -12,7 +22,32 @@ export async function renderCalendarView(container, app) {
     as_of_date: state.asOfDate,
   });
 
+  if (!Array.isArray(state.calSelectedDates)) {
+    state.calSelectedDates = [];
+  }
+  const multiSelectMode = Boolean(state.calMultiSelectMode);
+  const selectedSet = new Set(state.calSelectedDates);
+
   const stats = data.month_stats;
+  const dyn = data.dynamic_plan || {
+    monthly_budget: 0,
+    monthly_budget_formatted: "Rp0",
+    default_daily_budget: 0,
+    default_daily_budget_formatted: "Rp0",
+    override_count: 0,
+    override_total: 0,
+    override_total_formatted: "Rp0",
+    active_days_count: 0,
+    non_override_active_days: 0,
+    remaining_for_non_overrides: 0,
+    remaining_for_non_overrides_formatted: "Rp0",
+    auto_rebalanced_daily_amount: 0,
+    auto_rebalanced_daily_formatted: "Rp0",
+    is_over_allocated: false,
+    warning_message: null,
+    overrides: [],
+  };
+
   const adherenceText = !data.period_exists
     ? "Target Budget Belum Diatur"
     : stats.elapsed_days > 0
@@ -29,19 +64,23 @@ export async function renderCalendarView(container, app) {
       if (!cell) return '<div class="cal-empty" aria-hidden="true"></div>';
       const classes = ["cal-cell", `st-${cell.status_code}`];
       if (cell.is_today) classes.push("is-today");
-      if (state.selectedCalDate === cell.date) classes.push("is-selected");
+      if (cell.is_custom_override) classes.push("is-custom-override");
+      if (multiSelectMode && selectedSet.has(cell.date)) classes.push("is-multi-selected");
+      else if (!multiSelectMode && state.selectedCalDate === cell.date) classes.push("is-selected");
 
       return `
         <button
           type="button"
           class="${classes.join(" ")}"
           data-date="${escapeHtml(cell.date)}"
+          data-cutoff="${cell.is_before_cutoff ? "1" : "0"}"
           title="${escapeHtml(cell.tooltip)}"
-          aria-label="Tanggal ${cell.day} ${escapeHtml(data.month_label)}, ${escapeHtml(cell.status_label)}, ${escapeHtml(cell.primary_text)}"
+          aria-label="Tanggal ${cell.day} ${escapeHtml(data.month_label)}, ${escapeHtml(cell.status_label)}, ${escapeHtml(cell.primary_text)}${cell.is_custom_override ? ", jatah custom" : ""}"
         >
           <div class="cal-cell-top">
             <span class="cal-day-num">
               ${cell.day}
+              ${cell.is_custom_override ? '<span class="cal-custom-dot" title="Jatah harian custom">Custom</span>' : ""}
               ${cell.has_reward ? '<span class="cal-star" title="Ada pengeluaran Reward">★</span>' : ""}
             </span>
             <span class="cal-status-dot" aria-hidden="true"></span>
@@ -57,23 +96,107 @@ export async function renderCalendarView(container, app) {
     .join("");
 
   container.innerHTML = `
-    <div class="page-header">
-      <div>
-        <h1>Kalender Budget ${escapeHtml(data.month_label)}</h1>
-        <p class="page-header-sub">Ketuk tanggal mana saja untuk melihat detail lengkap, rollover, dan catatan transaksinya.</p>
-      </div>
-      <span class="${badgeClass(!data.period_exists ? "yellow" : stats.over_days === 0 ? "green" : "yellow")}">
-        ${escapeHtml(adherenceText)}
-      </span>
-    </div>
+    ${
+      embeddedInBudget
+        ? ""
+        : `<div class="page-header">
+            <div>
+              <h1>Kalender Budget ${escapeHtml(data.month_label)}</h1>
+              <p class="page-header-sub">Ketuk tanggal untuk melihat detail, rollover, dan jatah harian custom.</p>
+            </div>
+            <span class="${badgeClass(!data.period_exists ? "yellow" : stats.over_days === 0 ? "green" : "yellow")}">
+              ${escapeHtml(adherenceText)}
+            </span>
+          </div>`
+    }
 
     ${
       !data.period_exists
         ? `<div class="callout callout-warn" style="margin-bottom:14px;">
-            Target budget <b>${escapeHtml(data.month_label)}</b> belum diatur (Rp0). Kamu tetap bisa ketuk tanggal untuk mencatat pengeluaran, atau atur target dulu di <b>Budget Planner</b>.
+            Target budget <b>${escapeHtml(data.month_label)}</b> belum diatur (Rp0). Kamu tetap bisa ketuk tanggal atau atur target dulu di tab <b>Rencana Bulanan</b>.
           </div>`
         : ""
     }
+
+    <!-- Strip Jatah Harian Dinamis & Auto-Rebalance -->
+    <section class="section-block card cal-dynamic-bar">
+      <div class="card-title-row" style="margin-bottom:10px;">
+        <div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <h2>Jatah Harian Dinamis (${escapeHtml(data.month_label)})</h2>
+            <span class="${badgeClass(!data.period_exists ? "yellow" : stats.over_days === 0 ? "green" : "yellow")}">${escapeHtml(adherenceText)}</span>
+            ${
+              dyn.override_count > 0
+                ? `<span class="badge badge-teal">${dyn.override_count} tgl custom aktif</span>`
+                : `<span class="badge badge-neutral">Otomatis rata</span>`
+            }
+          </div>
+          <p class="text-muted" style="font-size:0.78rem;margin:2px 0 0;">
+            Ubah jatah pada tanggal tertentu atau aktifkan pilih banyak tanggal. Sisa target bulanan otomatis dibagi rata ke hari lain.
+          </p>
+        </div>
+        <div class="cal-dynamic-actions">
+          <button type="button" class="btn ${multiSelectMode ? "btn-primary" : "btn-subtle"} btn-sm" id="btn-cal-toggle-multi" ${data.period_closed ? "disabled" : ""}>
+            ${multiSelectMode ? `Selesai Pilih (${selectedSet.size})` : "Pilih Banyak Tanggal"}
+          </button>
+          <button type="button" class="btn btn-subtle btn-sm" id="btn-cal-preset-ww" ${data.period_closed ? "disabled" : ""}>
+            Atur Pola Weekday vs Weekend
+          </button>
+          ${
+            dyn.override_count > 0
+              ? `<button type="button" class="btn btn-danger-soft btn-sm" id="btn-cal-reset-all" ${data.period_closed ? "disabled" : ""}>Reset Otomatis</button>`
+              : ""
+          }
+        </div>
+      </div>
+
+      ${
+        dyn.warning_message
+          ? `<div class="callout ${dyn.is_over_allocated ? "callout-danger" : "callout-warn"}" style="margin-bottom:10px;">
+              <strong>Peringatan Auto-Rebalance:</strong> ${escapeHtml(dyn.warning_message)}
+            </div>`
+          : ""
+      }
+
+      <div class="grid-4 cal-rebalance-grid">
+        <div class="metric-card" style="padding:10px 12px;">
+          <div class="metric-label">Target Bulanan</div>
+          <div class="num" style="font-weight:800;font-size:0.96rem;">${escapeHtml(dyn.monthly_budget_formatted)}</div>
+        </div>
+        <div class="metric-card" style="padding:10px 12px;">
+          <div class="metric-label">Total Terkunci Custom</div>
+          <div class="num" style="font-weight:800;font-size:0.96rem;">${escapeHtml(dyn.override_total_formatted)}</div>
+          <div class="metric-sub">${dyn.override_count} dari ${dyn.active_days_count} hari aktif</div>
+        </div>
+        <div class="metric-card" style="padding:10px 12px;">
+          <div class="metric-label">Sisa Target Bulanan</div>
+          <div class="num" style="font-weight:800;font-size:0.96rem;">${escapeHtml(dyn.remaining_for_non_overrides_formatted)}</div>
+          <div class="metric-sub">Untuk ${dyn.non_override_active_days} hari otomatis</div>
+        </div>
+        <div class="metric-card" style="padding:10px 12px;">
+          <div class="metric-label">Jatah / Hari Otomatis</div>
+          <div class="num text-pos" style="font-weight:800;font-size:0.96rem;">${escapeHtml(dyn.auto_rebalanced_daily_formatted)}</div>
+          <div class="metric-sub">Hasil auto-rebalance sisa hari</div>
+        </div>
+      </div>
+
+      ${
+        multiSelectMode
+          ? `<div class="cal-multiselect-bar" id="cal-multiselect-bar">
+              <div class="cal-ms-info">
+                <strong>${selectedSet.size} tanggal dipilih</strong>
+                <span class="text-muted" style="font-size:0.78rem;">Ketuk tanggal pada kalender untuk menambah atau melepas pilihan.</span>
+              </div>
+              <form id="cal-multiselect-form" class="cal-ms-form">
+                <input type="text" id="cal-ms-amount" class="input num" placeholder="Nominal jatah/hari (Rp)" inputmode="decimal" data-nominal ${selectedSet.size === 0 ? "disabled" : ""} />
+                <button type="submit" class="btn btn-primary btn-sm" ${selectedSet.size === 0 ? "disabled" : ""}>Terapkan</button>
+                <button type="button" class="btn btn-subtle btn-sm" id="btn-cal-ms-reset" ${selectedSet.size === 0 ? "disabled" : ""}>Reset Tanggal Ini</button>
+                <button type="button" class="btn btn-subtle btn-sm" id="btn-cal-ms-cancel">Batal</button>
+              </form>
+            </div>`
+          : ""
+      }
+    </section>
 
     <section class="card">
       <div class="cal-stats-bar">
@@ -95,23 +218,260 @@ export async function renderCalendarView(container, app) {
         <span><strong>Angka utama</strong> = Terpakai</span>
         <span><strong>Batas</strong> = Jatah hari itu</span>
         <span><strong class="text-pos">+</strong> / <strong class="text-neg">-</strong> = Sisa ke besok</span>
+        <span><strong>Custom</strong> = Jatah harian diatur khusus</span>
         <span><strong class="text-amber">★</strong> = Ada Reward</span>
       </div>
     </section>
   `;
 
+  // Multi-select toggle & actions
+  container.querySelector("#btn-cal-toggle-multi")?.addEventListener("click", () => {
+    state.calMultiSelectMode = !multiSelectMode;
+    if (!state.calMultiSelectMode) {
+      state.calSelectedDates = [];
+    }
+    renderCalendarView(container, app, { embeddedInBudget });
+  });
+
+  container.querySelector("#btn-cal-ms-cancel")?.addEventListener("click", () => {
+    state.calMultiSelectMode = false;
+    state.calSelectedDates = [];
+    renderCalendarView(container, app, { embeddedInBudget });
+  });
+
+  container.querySelector("#cal-multiselect-form")?.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    if (!state.calSelectedDates.length) return;
+    const rawAmt = container.querySelector("#cal-ms-amount")?.value;
+    const parsed = parseNominal(rawAmt);
+    if (parsed === null || parsed < 0) {
+      showToast("Masukkan nominal jatah harian custom (Rp0 atau lebih).", { type: "error" });
+      return;
+    }
+    try {
+      const res = await api.saveCalendarOverrides({
+        year: state.year,
+        month: state.month,
+        dates: state.calSelectedDates,
+        custom_amount: parsed,
+      });
+      showToast(res.message, { type: "success" });
+      state.calMultiSelectMode = false;
+      state.calSelectedDates = [];
+      await app.refreshMeta();
+      await renderCalendarView(container, app, { embeddedInBudget });
+    } catch (err) {
+      showToast(err.message, { type: "error" });
+    }
+  });
+
+  container.querySelector("#btn-cal-ms-reset")?.addEventListener("click", async () => {
+    if (!state.calSelectedDates.length) return;
+    try {
+      const res = await api.saveCalendarOverrides({
+        year: state.year,
+        month: state.month,
+        dates: state.calSelectedDates,
+        reset_to_auto: true,
+      });
+      showToast(res.message, { type: "success" });
+      state.calMultiSelectMode = false;
+      state.calSelectedDates = [];
+      await app.refreshMeta();
+      await renderCalendarView(container, app, { embeddedInBudget });
+    } catch (err) {
+      showToast(err.message, { type: "error" });
+    }
+  });
+
+  container.querySelector("#btn-cal-reset-all")?.addEventListener("click", async () => {
+    const ok = await confirmDialog({
+      title: "Kembalikan seluruh jatah tanggal ke otomatis?",
+      message: `Semua jatah custom pada ${data.month_label} akan dihapus dan dibagi rata mengikuti target bulanan.`,
+      okLabel: "Reset Semua",
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      const res = await api.applyCalendarPreset({
+        year: state.year,
+        month: state.month,
+        preset_type: "reset_all",
+      });
+      showToast(res.message, { type: "success" });
+      await app.refreshMeta();
+      await renderCalendarView(container, app, { embeddedInBudget });
+    } catch (err) {
+      showToast(err.message, { type: "error" });
+    }
+  });
+
+  container.querySelector("#btn-cal-preset-ww")?.addEventListener("click", () => {
+    openWeekdayWeekendPresetDrawer(data, container, app, embeddedInBudget);
+  });
+
   container.querySelectorAll(".cal-cell[data-date]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const dateStr = btn.dataset.date;
+      if (multiSelectMode) {
+        if (btn.dataset.cutoff === "1") {
+          showToast("Tanggal sebelum mulai efektif (di-cutoff) tidak bisa diubah.", { type: "error" });
+          return;
+        }
+        const cur = new Set(state.calSelectedDates || []);
+        if (cur.has(dateStr)) cur.delete(dateStr);
+        else cur.add(dateStr);
+        state.calSelectedDates = [...cur];
+        renderCalendarView(container, app, { embeddedInBudget });
+        return;
+      }
       state.selectedCalDate = dateStr;
       container.querySelectorAll(".cal-cell.is-selected").forEach((el) => el.classList.remove("is-selected"));
       btn.classList.add("is-selected");
-      openCalendarDayDrawer(dateStr, container, app);
+      openCalendarDayDrawer(dateStr, container, app, embeddedInBudget);
     });
   });
 }
 
-async function openCalendarDayDrawer(dateStr, calContainer, app) {
+function openWeekdayWeekendPresetDrawer(calData, calContainer, app, embeddedInBudget) {
+  const { state } = app;
+  const dyn = calData.dynamic_plan || {};
+  const allCells = calData.weeks.flat().filter((c) => c && !c.is_before_cutoff);
+  let wdCount = 0;
+  let weCount = 0;
+  for (const c of allCells) {
+    const dt = new Date(`${c.date}T12:00:00Z`);
+    const dayIdx = dt.getUTCDay(); // 0 = Sun, 6 = Sat
+    if (dayIdx === 0 || dayIdx === 6) weCount += 1;
+    else wdCount += 1;
+  }
+  const monthlyBudget = Number(dyn.monthly_budget || 0);
+  const baseDaily = Number(dyn.default_daily_budget || 0);
+  // Saran awal 1.4x lebih longgar di weekend jika target bulanan tersedia
+  const denom = wdCount + weCount * 1.4;
+  const suggestedWd = denom > 0 && monthlyBudget > 0 ? Math.floor(monthlyBudget / denom / 1000) * 1000 : baseDaily;
+  const suggestedWe =
+    weCount > 0 && monthlyBudget > 0
+      ? Math.max(0, Math.floor((monthlyBudget - suggestedWd * wdCount) / weCount))
+      : baseDaily;
+
+  openDrawer({
+    title: `Atur Pola Weekday vs Weekend (${calData.month_label})`,
+    subtitle: `${wdCount} hari kerja (Sen-Jum) & ${weCount} hari akhir pekan (Sab-Min).`,
+    html: `
+      <div class="live-free-banner" id="ww-preview-banner">
+        <div>
+          <div class="live-free-label">Estimasi Total Bulan Ini</div>
+          <div class="live-free-value num" id="ww-total-val">${escapeHtml(formatRupiah(suggestedWd * wdCount + suggestedWe * weCount))}</div>
+        </div>
+        <div class="live-free-hint" id="ww-total-hint">Target bulanan: ${escapeHtml(formatRupiah(monthlyBudget))}</div>
+      </div>
+
+      <form id="ww-preset-form">
+        <div class="form-grid">
+          <div class="field">
+            <label for="ww-weekday">Jatah Weekday / Sen-Jum (Rp)</label>
+            <input id="ww-weekday" name="weekday_amount" type="text" class="input num" inputmode="decimal" data-nominal value="${escapeHtml(formatNominalInputValue(suggestedWd))}" placeholder="Kosongkan untuk auto-rebalance" />
+            <div class="form-hint">${wdCount} hari kerja aktif</div>
+          </div>
+          <div class="field">
+            <label for="ww-weekend">Jatah Weekend / Sab-Min (Rp)</label>
+            <input id="ww-weekend" name="weekend_amount" type="text" class="input num" inputmode="decimal" data-nominal value="${escapeHtml(formatNominalInputValue(suggestedWe))}" placeholder="Kosongkan untuk auto-rebalance" />
+            <div class="form-hint">${weCount} hari akhir pekan aktif</div>
+          </div>
+        </div>
+
+        <div style="margin-top:8px;">
+          <button type="button" class="btn btn-subtle btn-xs" id="btn-ww-fit-target">Hitung Pas Target Bulanan (Weekend +40%)</button>
+        </div>
+
+        <div class="form-actions" style="margin-top:16px;">
+          <button type="button" class="btn btn-subtle" data-action="cancel">Batal</button>
+          <button type="submit" class="btn btn-primary">Terapkan Pola ke Kalender</button>
+        </div>
+      </form>
+    `,
+    onMount(bodyEl) {
+      const wdInput = bodyEl.querySelector("#ww-weekday");
+      const weInput = bodyEl.querySelector("#ww-weekend");
+      const bannerEl = bodyEl.querySelector("#ww-preview-banner");
+      const totEl = bodyEl.querySelector("#ww-total-val");
+      const hintEl = bodyEl.querySelector("#ww-total-hint");
+
+      const updatePreview = () => {
+        const wd = parseNominal(wdInput.value);
+        const we = parseNominal(weInput.value);
+        if (wd !== null && we !== null) {
+          const sum = wd * wdCount + we * weCount;
+          const diff = monthlyBudget - sum;
+          totEl.textContent = formatRupiah(sum);
+          bannerEl.classList.toggle("is-deficit", sum > monthlyBudget && monthlyBudget > 0);
+          hintEl.textContent =
+            diff === 0
+              ? `Pas 100% dengan target bulanan (${formatRupiah(monthlyBudget)})`
+              : diff > 0
+                ? `Kurang ${formatRupiah(diff)} dari target (${formatRupiah(monthlyBudget)})`
+                : `Melebihi target (${formatRupiah(monthlyBudget)}) sebesar ${formatRupiah(Math.abs(diff))}`;
+        } else if (we !== null && weCount > 0) {
+          const rem = Math.max(0, monthlyBudget - we * weCount);
+          const autoWd = wdCount > 0 ? Math.floor(rem / wdCount) : 0;
+          totEl.textContent = formatRupiah(monthlyBudget);
+          bannerEl.classList.toggle("is-deficit", we * weCount > monthlyBudget && monthlyBudget > 0);
+          hintEl.textContent = `Auto-rebalance Weekday: ${formatRupiah(autoWd)}/hari`;
+        } else if (wd !== null && wdCount > 0) {
+          const rem = Math.max(0, monthlyBudget - wd * wdCount);
+          const autoWe = weCount > 0 ? Math.floor(rem / weCount) : 0;
+          totEl.textContent = formatRupiah(monthlyBudget);
+          bannerEl.classList.toggle("is-deficit", wd * wdCount > monthlyBudget && monthlyBudget > 0);
+          hintEl.textContent = `Auto-rebalance Weekend: ${formatRupiah(autoWe)}/hari`;
+        }
+      };
+
+      wdInput.addEventListener("input", updatePreview);
+      weInput.addEventListener("input", updatePreview);
+      updatePreview();
+
+      bodyEl.querySelector("#btn-ww-fit-target")?.addEventListener("click", () => {
+        wdInput.value = formatNominalInputValue(suggestedWd);
+        weInput.value = formatNominalInputValue(suggestedWe);
+        updatePreview();
+      });
+
+      bodyEl.querySelector('[data-action="cancel"]')?.addEventListener("click", closeDrawer);
+
+      bodyEl.querySelector("#ww-preset-form")?.addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        const wd = String(wdInput.value || "").trim() ? parseNominal(wdInput.value) : null;
+        const we = String(weInput.value || "").trim() ? parseNominal(weInput.value) : null;
+        if (wd === null && we === null) {
+          showToast("Isi minimal nominal Weekday atau Weekend.", { type: "error" });
+          return;
+        }
+        const btn = ev.currentTarget.querySelector('button[type="submit"]');
+        btn.disabled = true;
+        try {
+          const res = await api.applyCalendarPreset({
+            year: state.year,
+            month: state.month,
+            preset_type: "weekday_weekend",
+            weekday_amount: wd,
+            weekend_amount: we,
+          });
+          showToast(res.message, { type: "success" });
+          closeDrawer();
+          await app.refreshMeta();
+          await renderCalendarView(calContainer, app, { embeddedInBudget });
+        } catch (err) {
+          showToast(err.message, { type: "error" });
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    },
+  });
+}
+
+async function openCalendarDayDrawer(dateStr, calContainer, app, embeddedInBudget = false) {
   const { state } = app;
   const dayData = await api.getCalendarDay({
     date: dateStr,
@@ -187,12 +547,13 @@ async function openCalendarDayDrawer(dateStr, calContainer, app) {
       <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:14px;">
         <span class="${badgeClass(tone)}">${escapeHtml(ds.status_label)}</span>
         ${dayData.is_today ? '<span class="badge badge-teal">Hari Ini</span>' : ""}
+        ${ds.is_custom_override ? '<span class="badge badge-teal">Jatah Custom</span>' : '<span class="badge badge-neutral">Jatah Otomatis</span>'}
         ${dayData.period_closed ? '<span class="badge badge-neutral">Terkunci</span>' : ""}
       </div>
 
       ${
         !dayData.period_exists || ds.is_elapsed
-          ? `<div class="grid-2-fixed" style="margin-bottom:16px;">
+          ? `<div class="grid-2-fixed" style="margin-bottom:14px;">
               <div class="metric-card" style="padding:10px 12px;">
                 <div class="metric-label">Jatah Hari Ini</div>
                 <div class="num" style="font-weight:800;font-size:0.96rem;">${escapeHtml(ds.effective_available_formatted)}</div>
@@ -214,11 +575,11 @@ async function openCalendarDayDrawer(dateStr, calContainer, app) {
                 <div class="metric-sub">Reward: ${escapeHtml(ds.reward_formatted)}</div>
               </div>
             </div>`
-          : `<div class="grid-2-fixed" style="margin-bottom:16px;">
+          : `<div class="grid-2-fixed" style="margin-bottom:14px;">
               <div class="metric-card" style="padding:10px 12px;">
-                <div class="metric-label">Budget Dasar</div>
+                <div class="metric-label">Jatah Harian Tanggal Ini</div>
                 <div class="num" style="font-weight:800;font-size:0.96rem;">${escapeHtml(ds.daily_base_formatted)}</div>
-                <div class="metric-sub">Jatah standar harian</div>
+                <div class="metric-sub">${ds.is_custom_override ? "Dikunci custom" : "Hasil pembagian otomatis"}</div>
               </div>
               <div class="metric-card" style="padding:10px 12px;">
                 <div class="metric-label">Status</div>
@@ -226,6 +587,23 @@ async function openCalendarDayDrawer(dateStr, calContainer, app) {
                 <div class="metric-sub">${ds.is_before_cutoff ? "Dikecualikan dari rollover & burn rate" : "Tanggal belum dimulai"}</div>
               </div>
             </div>`
+      }
+
+      ${
+        !dayData.period_closed && !ds.is_before_cutoff
+          ? `<div class="cal-day-override-box">
+              <h3 style="margin-bottom:6px;">Atur Jatah Harian Custom Tanggal Ini</h3>
+              <form id="drawer-day-override-form" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+                <input id="day-ov-amount" type="text" class="input num" style="flex:1;min-width:140px;" inputmode="decimal" data-nominal value="${escapeHtml(formatNominalInputValue(ds.daily_base_budget))}" placeholder="Nominal jatah (Rp)" />
+                <button type="submit" class="btn btn-primary btn-xs">Simpan Custom</button>
+                ${
+                  ds.is_custom_override
+                    ? `<button type="button" class="btn btn-subtle btn-xs" id="btn-day-ov-reset">Reset Otomatis</button>`
+                    : ""
+                }
+              </form>
+            </div>`
+          : ""
       }
 
       <div style="margin-bottom:18px;">
@@ -295,6 +673,48 @@ async function openCalendarDayDrawer(dateStr, calContainer, app) {
       </div>
     `,
     onMount(bodyEl) {
+      // Simpan Jatah Custom tanggal ini
+      bodyEl.querySelector("#drawer-day-override-form")?.addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        const raw = bodyEl.querySelector("#day-ov-amount")?.value;
+        const parsed = parseNominal(raw);
+        if (parsed === null || parsed < 0) {
+          showToast("Masukkan nominal jatah custom yang valid.", { type: "error" });
+          return;
+        }
+        try {
+          const res = await api.saveCalendarOverrides({
+            year: state.year,
+            month: state.month,
+            dates: [dateStr],
+            custom_amount: parsed,
+          });
+          showToast(res.message, { type: "success" });
+          await app.refreshMeta();
+          await renderCalendarView(calContainer, app, { embeddedInBudget });
+          await openCalendarDayDrawer(dateStr, calContainer, app, embeddedInBudget);
+        } catch (err) {
+          showToast(err.message, { type: "error" });
+        }
+      });
+
+      bodyEl.querySelector("#btn-day-ov-reset")?.addEventListener("click", async () => {
+        try {
+          const res = await api.saveCalendarOverrides({
+            year: state.year,
+            month: state.month,
+            dates: [dateStr],
+            reset_to_auto: true,
+          });
+          showToast(res.message, { type: "success" });
+          await app.refreshMeta();
+          await renderCalendarView(calContainer, app, { embeddedInBudget });
+          await openCalendarDayDrawer(dateStr, calContainer, app, embeddedInBudget);
+        } catch (err) {
+          showToast(err.message, { type: "error" });
+        }
+      });
+
       // Edit / Hapus langsung dari panel tanggal
       bodyEl.querySelectorAll("[data-edit-tx]").forEach((btn) => {
         btn.addEventListener("click", () => {
@@ -305,8 +725,8 @@ async function openCalendarDayDrawer(dateStr, calContainer, app) {
               state,
               onSaved: async () => {
                 await app.refreshMeta();
-                await renderCalendarView(calContainer, app);
-                await openCalendarDayDrawer(dateStr, calContainer, app);
+                await renderCalendarView(calContainer, app, { embeddedInBudget });
+                await openCalendarDayDrawer(dateStr, calContainer, app, embeddedInBudget);
               },
             });
           }
@@ -331,14 +751,14 @@ async function openCalendarDayDrawer(dateStr, calContainer, app) {
               onAction: async () => {
                 await api.restoreTransaction(txId);
                 await app.refreshMeta();
-                await renderCalendarView(calContainer, app);
-                await openCalendarDayDrawer(dateStr, calContainer, app);
+                await renderCalendarView(calContainer, app, { embeddedInBudget });
+                await openCalendarDayDrawer(dateStr, calContainer, app, embeddedInBudget);
                 showToast("Transaksi dipulihkan.", { type: "success" });
               },
             });
             await app.refreshMeta();
-            await renderCalendarView(calContainer, app);
-            await openCalendarDayDrawer(dateStr, calContainer, app);
+            await renderCalendarView(calContainer, app, { embeddedInBudget });
+            await openCalendarDayDrawer(dateStr, calContainer, app, embeddedInBudget);
           } catch (err) {
             showToast(err.message, { type: "error" });
           }
@@ -364,8 +784,8 @@ async function openCalendarDayDrawer(dateStr, calContainer, app) {
           });
           showToast(res.message, { type: "success" });
           await app.refreshMeta();
-          await renderCalendarView(calContainer, app);
-          await openCalendarDayDrawer(dateStr, calContainer, app);
+          await renderCalendarView(calContainer, app, { embeddedInBudget });
+          await openCalendarDayDrawer(dateStr, calContainer, app, embeddedInBudget);
         } catch (err) {
           showToast(err.message, { type: "error" });
         } finally {

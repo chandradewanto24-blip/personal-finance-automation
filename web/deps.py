@@ -578,6 +578,35 @@ def serialize_ledger_summary(summary: LedgerSummary | None) -> dict[str, Any]:
     }
 
 
+def attach_account_cash_breakdown(
+    serialized_accounts: list[dict[str, Any]],
+    cash_layers: dict[str, Any] | None,
+) -> list[dict[str, Any]]:
+    """Menambahkan rincian `Terkunci RpX | Bebas RpY` pada setiap objek akun terserialisasi."""
+    breakdown_map = (cash_layers or {}).get("account_breakdown") or {}
+    enriched: list[dict[str, Any]] = []
+    for item in serialized_accounts:
+        acc_id = item.get("id")
+        bal = to_money_number(item.get("current_balance", 0))
+        info = breakdown_map.get(acc_id) or {}
+        locked_v = to_money_number(info.get("locked_amount", 0))
+        free_v = to_money_number(info.get("free_amount", bal - locked_v))
+        enriched.append(
+            {
+                **item,
+                "locked_amount": locked_v,
+                "locked_amount_formatted": info.get("locked_amount_formatted") or format_rupiah(locked_v),
+                "free_amount": free_v,
+                "free_amount_formatted": info.get("free_amount_formatted") or (
+                    format_signed_rupiah(free_v) if free_v < 0 else format_rupiah(free_v)
+                ),
+                "linked_pocket_count": int(info.get("linked_pocket_count", 0)),
+                "is_free_deficit": bool(info.get("is_deficit", free_v < 0)),
+            }
+        )
+    return enriched
+
+
 def serialize_transaction(tx: Transaction) -> dict[str, Any]:
     amt = to_money_number(tx.amount)
     return {

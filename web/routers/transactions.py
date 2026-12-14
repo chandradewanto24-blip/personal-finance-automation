@@ -18,6 +18,7 @@ from services.statement_importer import (
     generate_sample_statement_csv,
     preview_csv_import,
 )
+from utils.date_utils import get_month_date_range
 from utils.formatting import format_indonesian_date, format_rupiah, sum_money, to_money_number
 from web.deps import (
     get_service,
@@ -233,47 +234,263 @@ def list_transactions(
     y, m, _ = resolve_period_and_date(service, year=year, month=month, as_of_date=as_of_date)
     period = service.get_budget_period(y, m)
     period_closed = bool(period is not None and period.period_closed)
+    month_start, month_end = get_month_date_range(y, m)
 
-    txs = service.list_month_transactions(y, m, include_deleted=include_deleted)
+    clean_kind = (kind or "all").strip().lower()
     q = search.strip().lower()
 
-    filtered = []
+    timeline_items: list[dict] = []
+
+    # 1. Pengeluaran (`transactions`: budget harian, pos terkunci, reward)
+    txs = service.list_month_transactions(y, m, include_deleted=include_deleted)
+    active_expense_rows = []
     for tx in txs:
+        if tx.deleted_at is None:
+            active_expense_rows.append(tx)
+        is_locked = getattr(tx, "locked_pocket_id", None) is not None
+        if is_locked:
+            entry_kind = "locked"
+            badge_label = f"Pos: {getattr(tx, 'locked_pocket_name', '') or 'Terkunci'}"
+            badge_tone = "blue"
+        elif tx.is_reward:
+            entry_kind = "reward"
+            badge_label = "Reward"
+            badge_tone = "amber"
+        else:
+            entry_kind = "budget"
+            badge_label = "Budget Harian"
+            badge_tone = "red"
+
         if category_id is not None and tx.category_id != category_id:
             continue
-        is_locked = getattr(tx, "locked_pocket_id", None) is not None
-        if kind == "budget" and (tx.is_reward or is_locked):
+        if clean_kind != "all" and entry_kind != clean_kind:
             continue
-        if kind == "reward" and not tx.is_reward:
-            continue
-        if kind == "locked" and not is_locked:
-            continue
+
+        ser = serialize_transaction(tx)
         if q:
             haystack = " ".join(
                 [
-                    tx.description or "",
-                    tx.category_name or "",
-                    tx.account_name or "",
-                    getattr(tx, "locked_pocket_name", None) or "",
-                    tx.transaction_date.isoformat(),
+                    ser["description"],
+                    ser["category_name"],
+                    ser["account_name"],
+                    ser["locked_pocket_name"],
+                    ser["transaction_date"],
+                    badge_label,
                 ]
             ).lower()
             if q not in haystack:
                 continue
-        filtered.append(tx)
+
+        timeline_items.append(
+            {
+                **ser,
+                "entry_kind": entry_kind,
+                "entity_type": "transaction",
+                "entity_id": tx.id,
+                "timeline_key": f"tx-{tx.id}",
+                "badge_label": badge_label,
+                "badge_tone": badge_tone,
+                "direction_sign": "-",
+                "editable": not ser["is_deleted"],
+                "deletable": True,
+                "sort_priority": 30,
+            }
+        )
+
+    # 2. Transfer antar rekening (0% dampak ke budget harian)
+    transfers = service.list_transfers(start_date=month_start, end_date=month_end)
+    transfer_sum_d = []
+    if category_id is None:
+        for tr in transfers:
+            amt = to_money_number(tr.amount)
+            transfer_sum_d.append(amt)
+            if clean_kind not in ("all", "transfer"):
+                continue
+            tr_ser = serialize_transfer(tr)
+            route_label = f"{tr_ser['from_account_name']} -> {tr_ser['to_account_name']}"
+            fee_txt = (
+                f" | Admin {tr_ser['fee_amount_formatted']}"
+                if to_money_number(tr.fee_amount) > 0
+                else ""
+            )
+            desc = (tr_ser["notes"] or "Transfer antar dompet") + fee_txt
+            if q:
+                haystack = " ".join(
+                    [
+                        route_label,
+                        desc,
+                        tr_ser["from_account_name"],
+                        tr_ser["to_account_name"],
+                        tr_ser["transfer_date"],
+                        "transfer",
+                    ]
+                ).lower()
+                if q not in haystack:
+                    continue
+            timeline_items.append(
+                {
+                    **tr_ser,
+                    "transaction_date": tr_ser["transfer_date"],
+                    "account_id": tr.from_account_id,
+                    "account_name": route_label,
+                    "category_id": None,
+                    "category_name": "Transfer Dompet",
+                    "locked_pocket_id": None,
+                    "locked_pocket_name": "",
+                    "split_bill_id": None,
+                    "description": desc,
+                    "is_reward": False,
+                    "is_complete": True,
+                    "is_deleted": False,
+                    "deleted_at": None,
+                    "entry_kind": "transfer",
+                    "entity_type": "transfer",
+                    "entity_id": tr.id,
+                    "timeline_key": f"tr-{tr.id}",
+                    "badge_label": "Transfer",
+                    "badge_tone": "neutral",
+                    "direction_sign": "~",
+                    "route_label": route_label,
+                    "editable": True,
+                    "deletable": True,
+                    "sort_priority": 20,
+                }
+            )
+
+    # 3. Pemasukan (`income_entries`)
+    incomes = service.list_month_incomes(y, m, include_deleted=include_deleted)
+    income_sum_d = [to_money_number(i.amount) for i in incomes if not i.is_deleted]
+    if category_id is None:
+        for inc in incomes:
+            if clean_kind not in ("all", "income"):
+                continue
+            inc_ser = serialize_income(inc)
+            desc = inc_ser["notes"] or inc_ser["source"] or "Pemasukan kas"
+            if q:
+                haystack = " ".join(
+                    [
+                        inc_ser["source"],
+                        desc,
+                        inc_ser["account_name"],
+                        inc_ser["entry_date"],
+                        "pemasukan",
+                    ]
+                ).lower()
+                if q not in haystack:
+                    continue
+            timeline_items.append(
+                {
+                    **inc_ser,
+                    "transaction_date": inc_ser["entry_date"],
+                    "category_id": None,
+                    "category_name": inc_ser["source"] or "Pemasukan",
+                    "locked_pocket_id": None,
+                    "locked_pocket_name": "",
+                    "split_bill_id": None,
+                    "description": desc,
+                    "is_reward": False,
+                    "is_complete": True,
+                    "deleted_at": None,
+                    "entry_kind": "income",
+                    "entity_type": "income",
+                    "entity_id": inc.id,
+                    "timeline_key": f"inc-{inc.id}",
+                    "badge_label": "Pemasukan",
+                    "badge_tone": "green",
+                    "direction_sign": "+",
+                    "editable": False,
+                    "deletable": not inc_ser["is_deleted"],
+                    "sort_priority": 10,
+                }
+            )
+
+    # 4. Pelunasan Utang / Piutang (`reimbursement_payments` non-impas)
+    settlement_sum_d = []
+    if category_id is None:
+        for r in service.list_reimbursements(include_deleted=False):
+            for pay in getattr(r, "payments", []) or []:
+                if pay.account_id is None:
+                    continue
+                if pay.payment_date < month_start or pay.payment_date > month_end:
+                    continue
+                p_amt = to_money_number(pay.amount)
+                settlement_sum_d.append(p_amt)
+                if clean_kind not in ("all", "settlement"):
+                    continue
+                is_in = r.direction == "receivable"
+                cp_name = r.counterparty or "Pihak lain"
+                acc_label = pay.account_name or f"Akun #{pay.account_id}"
+                desc = pay.notes or (f"Pelunasan piutang dari {cp_name}" if is_in else f"Bayar utang ke {cp_name}")
+                if q:
+                    haystack = " ".join(
+                        [
+                            cp_name,
+                            desc,
+                            acc_label,
+                            r.description or "",
+                            pay.payment_date.isoformat(),
+                            "pelunasan utang piutang",
+                        ]
+                    ).lower()
+                    if q not in haystack:
+                        continue
+                timeline_items.append(
+                    {
+                        "id": pay.id,
+                        "transaction_date": pay.payment_date.isoformat(),
+                        "date_label": format_indonesian_date(pay.payment_date),
+                        "amount": p_amt,
+                        "amount_formatted": format_rupiah(p_amt),
+                        "category_id": None,
+                        "category_name": "Pelunasan Piutang" if is_in else "Bayar Utang",
+                        "account_id": pay.account_id,
+                        "account_name": acc_label,
+                        "locked_pocket_id": None,
+                        "locked_pocket_name": "",
+                        "split_bill_id": None,
+                        "description": f"{cp_name}: {desc}",
+                        "is_reward": False,
+                        "is_complete": True,
+                        "is_deleted": False,
+                        "deleted_at": None,
+                        "entry_kind": "settlement",
+                        "entity_type": "reimbursement_payment",
+                        "entity_id": pay.id,
+                        "parent_id": r.id,
+                        "counterparty": cp_name,
+                        "direction": r.direction,
+                        "badge_label": "Pelunasan Masuk" if is_in else "Bayar Utang",
+                        "badge_tone": "green" if is_in else "blue",
+                        "direction_sign": "+" if is_in else "-",
+                        "timeline_key": f"pay-{pay.id}",
+                        "editable": False,
+                        "deletable": True,
+                        "sort_priority": 25,
+                    }
+                )
 
     # Urutkan terbaru di atas
-    filtered.sort(key=lambda t: (t.transaction_date, t.id or 0), reverse=True)
-
-    active_filtered = [t for t in filtered if t.deleted_at is None]
-    core_sum = sum_money(
-        t.amount for t in active_filtered if not t.is_reward and getattr(t, "locked_pocket_id", None) is None
+    timeline_items.sort(
+        key=lambda it: (it["transaction_date"], int(it.get("sort_priority", 0)), int(it.get("entity_id") or 0)),
+        reverse=True,
     )
-    reward_sum = sum_money(t.amount for t in active_filtered if t.is_reward)
+
+    # Total pengeluaran harian TIDAK pernah tercemar pokok Transfer, Pemasukan, atau Pelunasan
+    core_sum = sum_money(
+        t.amount
+        for t in active_expense_rows
+        if not t.is_reward and getattr(t, "locked_pocket_id", None) is None
+    )
+    reward_sum = sum_money(t.amount for t in active_expense_rows if t.is_reward)
     locked_sum = sum_money(
-        t.amount for t in active_filtered if getattr(t, "locked_pocket_id", None) is not None
+        t.amount for t in active_expense_rows if getattr(t, "locked_pocket_id", None) is not None
     )
     total_sum = sum_money((core_sum, reward_sum, locked_sum))
+    transfer_total = sum_money(transfer_sum_d)
+    income_total = sum_money(income_sum_d)
+    settlement_total = sum_money(settlement_sum_d)
+
+    active_timeline_count = sum(1 for it in timeline_items if not it.get("is_deleted"))
 
     return sanitize_payload(
         {
@@ -281,7 +498,8 @@ def list_transactions(
             "month": m,
             "period_closed": period_closed,
             "totals": {
-                "count": len(active_filtered),
+                "count": active_timeline_count,
+                "expense_count": len(active_expense_rows),
                 "core_budget_expense": core_sum,
                 "core_budget_expense_formatted": format_rupiah(core_sum),
                 "reward_expense": reward_sum,
@@ -290,8 +508,14 @@ def list_transactions(
                 "locked_pocket_expense_formatted": format_rupiah(locked_sum),
                 "total_cash_outflow": total_sum,
                 "total_cash_outflow_formatted": format_rupiah(total_sum),
+                "transfer_total": transfer_total,
+                "transfer_total_formatted": format_rupiah(transfer_total),
+                "income_total": income_total,
+                "income_total_formatted": format_rupiah(income_total),
+                "settlement_total": settlement_total,
+                "settlement_total_formatted": format_rupiah(settlement_total),
             },
-            "items": [serialize_transaction(t) for t in filtered],
+            "items": timeline_items,
         }
     )
 

@@ -1,6 +1,7 @@
-/* Menu 3: Transaksi (Riwayat & Cepat, Talangan & Split Bill, Catat Manual, Impor CSV 3 Langkah) */
+/* Menu 3: Transaksi (3 Sub-tab Bersih: Riwayat | Utang & Piutang | Split Bill + Drawer Catat Manual & Impor CSV) */
 
 import { api } from "../api.js";
+import { openTransferDrawer } from "../components/accountMutationsDrawer.js";
 import {
   buildKnownPeopleDatalistOptions,
   renderDebtLedgerSection,
@@ -31,28 +32,49 @@ function equalShareValue(total, n) {
 
 export async function renderTransactionsView(container, app) {
   const { state } = app;
-  const subTab = state.txSubTab || "history";
+  let subTab = state.txSubTab || "history";
+
+  if (subTab === "recurring") {
+    state.txSubTab = "history";
+    await app.navigate("settings", { settingsSubTab: "recurring" });
+    return;
+  }
+
+  let autoOpenDrawer = null;
+  if (subTab === "manual") {
+    autoOpenDrawer = "manual";
+    subTab = "history";
+    state.txSubTab = "history";
+  } else if (subTab === "csv") {
+    autoOpenDrawer = "csv";
+    subTab = "history";
+    state.txSubTab = "history";
+  }
+  if (!["history", "talangan", "split_bills"].includes(subTab)) {
+    subTab = "history";
+    state.txSubTab = "history";
+  }
+
   const openReimbCount = Number(state.meta?.open_reimbursements_count || 0);
-  const recPendingCount = Number(state.meta?.recurring_reminders_count || 0);
 
   container.innerHTML = `
     <div class="page-header">
       <div>
         <h1>Transaksi</h1>
-        <p class="page-header-sub">Catat cepat 1 baris, Split Bill ala GoPay, Buku Utang & Piutang, transaksi rutin, atau impor CSV.</p>
+        <p class="page-header-sub">Semua arus uang dalam satu lini masa, Buku Utang & Piutang, serta Split Bill.</p>
       </div>
-      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-        <button type="button" class="btn btn-primary btn-sm" id="btn-tx-open-split-bill">Split Bill</button>
+      <div class="tx-header-controls">
+        <div class="tx-header-actions">
+          <button type="button" class="btn btn-subtle btn-sm" id="btn-tx-open-manual">+ Catat Manual</button>
+          <button type="button" class="btn btn-subtle btn-sm" id="btn-tx-open-csv">Impor CSV</button>
+          <button type="button" class="btn btn-primary btn-sm" id="btn-tx-open-split-bill">+ Split Bill</button>
+        </div>
         <div class="tabs-bar" role="tablist" aria-label="Submenu Transaksi">
-          <button type="button" class="tab-btn ${subTab === "history" ? "is-active" : ""}" data-sub="history" id="tab-tx-history">Riwayat & Cepat</button>
+          <button type="button" class="tab-btn ${subTab === "history" ? "is-active" : ""}" data-sub="history" id="tab-tx-history">Riwayat</button>
           <button type="button" class="tab-btn ${subTab === "talangan" ? "is-active" : ""}" data-sub="talangan" id="tab-tx-talangan">
             Utang & Piutang${openReimbCount > 0 ? ` (${openReimbCount})` : ""}
           </button>
-          <button type="button" class="tab-btn ${subTab === "recurring" ? "is-active" : ""}" data-sub="recurring" id="tab-tx-recurring">
-            Transaksi Rutin${recPendingCount > 0 ? ` (${recPendingCount})` : ""}
-          </button>
-          <button type="button" class="tab-btn ${subTab === "manual" ? "is-active" : ""}" data-sub="manual" id="tab-tx-manual">Catat Manual</button>
-          <button type="button" class="tab-btn ${subTab === "csv" ? "is-active" : ""}" data-sub="csv" id="tab-tx-csv">Impor CSV</button>
+          <button type="button" class="tab-btn ${subTab === "split_bills" ? "is-active" : ""}" data-sub="split_bills" id="tab-tx-split-bills">Split Bill</button>
         </div>
       </div>
     </div>
@@ -60,6 +82,17 @@ export async function renderTransactionsView(container, app) {
     <div id="tx-sub-body"></div>
   `;
 
+  const reloadActiveTab = async () => {
+    await app.refreshMeta();
+    await renderTransactionsView(container, app);
+  };
+
+  container.querySelector("#btn-tx-open-manual")?.addEventListener("click", () => {
+    openManualExpenseDrawer(app, reloadActiveTab);
+  });
+  container.querySelector("#btn-tx-open-csv")?.addEventListener("click", () => {
+    openCsvImportDrawer(app, reloadActiveTab);
+  });
   container.querySelector("#btn-tx-open-split-bill")?.addEventListener("click", () => {
     app.openQuickAdd({ initialTab: "split_bill" });
   });
@@ -74,14 +107,16 @@ export async function renderTransactionsView(container, app) {
   const subBody = container.querySelector("#tx-sub-body");
   if (subTab === "talangan") {
     await renderTalanganTab(subBody, app);
-  } else if (subTab === "recurring") {
-    await renderRecurringTab(subBody, app);
-  } else if (subTab === "manual") {
-    renderManualTab(subBody, app);
-  } else if (subTab === "csv") {
-    renderCsvTab(subBody, app);
+  } else if (subTab === "split_bills") {
+    await renderSplitBillsTab(subBody, app);
   } else {
     await renderHistoryTab(subBody, app);
+  }
+
+  if (autoOpenDrawer === "manual") {
+    openManualExpenseDrawer(app, reloadActiveTab);
+  } else if (autoOpenDrawer === "csv") {
+    openCsvImportDrawer(app, reloadActiveTab);
   }
 }
 
@@ -98,7 +133,7 @@ async function renderHistoryTab(subBody, app) {
 
     <section class="section-block card">
       <div class="filter-bar">
-        <input type="search" id="tx-search-input" class="input" placeholder="Cari deskripsi, kategori, atau akun..." value="${escapeHtml(filters.search)}" />
+        <input type="search" id="tx-search-input" class="input" placeholder="Cari catatan, kategori, rekening, atau transfer..." value="${escapeHtml(filters.search)}" />
         <select id="tx-cat-filter" class="select" aria-label="Filter kategori">
           <option value="">Semua Kategori</option>
           ${categories
@@ -108,10 +143,14 @@ async function renderHistoryTab(subBody, app) {
             )
             .join("")}
         </select>
-        <select id="tx-kind-filter" class="select" aria-label="Filter jenis">
+        <select id="tx-kind-filter" class="select" aria-label="Filter jenis transaksi">
           <option value="all" ${filters.kind === "all" ? "selected" : ""}>Semua Jenis</option>
           <option value="budget" ${filters.kind === "budget" ? "selected" : ""}>Budget Harian</option>
+          <option value="locked" ${filters.kind === "locked" ? "selected" : ""}>Pos Terkunci</option>
           <option value="reward" ${filters.kind === "reward" ? "selected" : ""}>Reward</option>
+          <option value="transfer" ${filters.kind === "transfer" ? "selected" : ""}>Transfer</option>
+          <option value="income" ${filters.kind === "income" ? "selected" : ""}>Pemasukan</option>
+          <option value="settlement" ${filters.kind === "settlement" ? "selected" : ""}>Pelunasan</option>
         </select>
         <label class="checkbox-row" style="white-space:nowrap;">
           <input type="checkbox" id="tx-deleted-toggle" ${filters.include_deleted ? "checked" : ""} />
@@ -135,22 +174,31 @@ async function renderHistoryTab(subBody, app) {
     });
 
     const totalsEl = subBody.querySelector("#tx-totals-cards");
+    const extraNotes = [];
+    if (Number(res.totals.transfer_total || 0) > 0) {
+      extraNotes.push(`Transfer ${escapeHtml(res.totals.transfer_total_formatted)} (0% budget harian)`);
+    }
+    if (Number(res.totals.income_total || 0) > 0) {
+      extraNotes.push(`Pemasukan ${escapeHtml(res.totals.income_total_formatted)}`);
+    }
+
     totalsEl.innerHTML = `
       <div class="metric-card">
-        <div class="metric-label">Jumlah Transaksi</div>
-        <div class="kpi-value">${res.totals.count}</div>
+        <div class="metric-label">Arus Tercatat</div>
+        <div class="kpi-value num">${res.totals.count}</div>
+        ${extraNotes.length ? `<div class="text-muted" style="font-size:0.72rem;margin-top:4px;">${extraNotes.join(" | ")}</div>` : ""}
       </div>
       <div class="metric-card">
         <div class="metric-label">Dari Budget Harian</div>
-        <div class="kpi-value">${escapeHtml(res.totals.core_budget_expense_formatted)}</div>
+        <div class="kpi-value num">${escapeHtml(res.totals.core_budget_expense_formatted)}</div>
       </div>
       <div class="metric-card">
         <div class="metric-label">Dari Dana Reward</div>
-        <div class="kpi-value text-amber">${escapeHtml(res.totals.reward_expense_formatted)}</div>
+        <div class="kpi-value num text-amber">${escapeHtml(res.totals.reward_expense_formatted)}</div>
       </div>
       <div class="metric-card">
         <div class="metric-label">Total Uang Keluar</div>
-        <div class="kpi-value">${escapeHtml(res.totals.total_cash_outflow_formatted)}</div>
+        <div class="kpi-value num">${escapeHtml(res.totals.total_cash_outflow_formatted)}</div>
       </div>
     `;
 
@@ -158,56 +206,125 @@ async function renderHistoryTab(subBody, app) {
     if (!res.items.length) {
       listEl.innerHTML = `
         <div class="empty-state">
-          <h3>Belum ada transaksi yang cocok</h3>
-          <p>Catat pengeluaran baru lewat Catat Cepat di atas atau ubah filter pencarian.</p>
+          <h3>Belum ada aktivitas yang cocok</h3>
+          <p>Catat pengeluaran, pemasukan, atau transfer lewat Catat Cepat atau ubah filter pencarian.</p>
         </div>
       `;
       return;
     }
 
+    const renderEntryBadge = (item) => {
+      if (item.entry_kind === "transfer") {
+        return '<span class="badge badge-neutral">Transfer</span>';
+      }
+      if (item.entry_kind === "income") {
+        return '<span class="badge badge-green">Pemasukan</span>';
+      }
+      if (item.entry_kind === "settlement") {
+        const tone = item.direction === "receivable" ? "badge-green" : "badge-blue";
+        return `<span class="badge ${tone}">${escapeHtml(item.badge_label || "Pelunasan")}</span>`;
+      }
+      if (item.entry_kind === "locked" || item.locked_pocket_name) {
+        return `<span class="badge badge-neutral">Pos: ${escapeHtml(item.locked_pocket_name || "Terkunci")}</span>`;
+      }
+      if (item.entry_kind === "reward" || item.is_reward) {
+        return '<span class="badge badge-amber">Reward</span>';
+      }
+      return '<span class="badge badge-teal">Budget</span>';
+    };
+
+    const renderAmount = (item) => {
+      const sign = item.direction_sign || "-";
+      if (item.entry_kind === "transfer") {
+        return `<span class="tx-amount num tx-amount-transfer">~ ${escapeHtml(item.amount_formatted)}</span>`;
+      }
+      if (sign === "+") {
+        return `<span class="tx-amount num text-pos">+ ${escapeHtml(item.amount_formatted)}</span>`;
+      }
+      return `<span class="tx-amount num">${escapeHtml(item.amount_formatted)}</span>`;
+    };
+
+    const renderActions = (item) => {
+      if (res.period_closed) return "";
+      const key = escapeHtml(item.timeline_key || `${item.entity_type}-${item.entity_id}`);
+      if (item.is_deleted) {
+        if (item.entity_type === "transaction" || item.entity_type === "income") {
+          return `<button type="button" class="btn btn-subtle btn-xs" data-restore-item="${key}">Pulihkan</button>`;
+        }
+        return "";
+      }
+      const editBtn = item.editable
+        ? `<button type="button" class="btn btn-subtle btn-xs" data-edit-item="${key}">Edit</button>`
+        : "";
+      const delBtn = item.deletable
+        ? `<button type="button" class="btn btn-danger-soft btn-xs" data-del-item="${key}">Hapus</button>`
+        : "";
+      return editBtn || delBtn ? `<div class="row-actions">${editBtn}${delBtn}</div>` : "";
+    };
+
     listEl.innerHTML = `
-      ${res.period_closed ? '<div class="callout" style="margin-bottom:10px;">Periode bulan ini sudah ditutup. Buka lagi di Dashboard (Analitik & Reward) jika perlu mengubah transaksi.</div>' : ""}
+      ${res.period_closed ? '<div class="callout" style="margin-bottom:10px;">Periode bulan ini sudah ditutup. Buka lagi lewat Dashboard jika perlu mengubah transaksi.</div>' : ""}
       <div class="list-stack">
         ${res.items
-          .map(
-            (tx) => `
-          <div class="list-row ${tx.is_deleted ? "is-deleted" : ""}" data-tx-row="${tx.id}">
+          .map((item) => {
+            const key = escapeHtml(item.timeline_key || `${item.entity_type}-${item.entity_id}`);
+            const titleText =
+              item.entry_kind === "transfer"
+                ? item.route_label || `${item.from_account_name} -> ${item.to_account_name}`
+                : item.description || item.category_name;
+            const subParts = [
+              item.date_label,
+              item.category_name,
+              item.entry_kind === "transfer" ? item.notes || "Transfer antar rekening" : item.account_name,
+            ].filter(Boolean);
+            if (item.entry_kind === "transfer" && Number(item.fee_amount || 0) > 0) {
+              subParts.push(`Admin ${item.fee_amount_formatted}`);
+            }
+            return `
+          <div class="list-row ${item.is_deleted ? "is-deleted" : ""} ${item.entry_kind === "transfer" ? "is-transfer-row" : ""}" data-timeline-key="${key}">
             <div class="list-row-main">
               <div class="list-row-title">
-                <span>${escapeHtml(tx.description || tx.category_name)}</span>
-                ${tx.is_reward ? '<span class="badge badge-amber">Reward</span>' : tx.locked_pocket_name ? `<span class="badge badge-neutral">Pos: ${escapeHtml(tx.locked_pocket_name)}</span>` : '<span class="badge badge-teal">Budget</span>'}
-                ${tx.split_bill_id ? '<span class="badge badge-teal">Split Bill</span>' : ""}
-                ${tx.is_deleted ? '<span class="badge badge-red">Dihapus</span>' : ""}
+                <span>${escapeHtml(titleText)}</span>
+                ${renderEntryBadge(item)}
+                ${item.split_bill_id ? '<span class="badge badge-teal">Split Bill</span>' : ""}
+                ${item.is_deleted ? '<span class="badge badge-red">Dihapus</span>' : ""}
               </div>
               <div class="list-row-sub">
-                ${escapeHtml(tx.date_label)} | ${escapeHtml(tx.category_name)} | ${escapeHtml(tx.account_name)}
+                ${escapeHtml(subParts.join(" | "))}
               </div>
             </div>
             <div class="list-row-right">
-              <span class="tx-amount">${escapeHtml(tx.amount_formatted)}</span>
-              ${
-                res.period_closed
-                  ? ""
-                  : tx.is_deleted
-                    ? `<button type="button" class="btn btn-subtle btn-xs" data-restore-tx="${tx.id}">Pulihkan</button>`
-                    : `<div class="row-actions">
-                        <button type="button" class="btn btn-subtle btn-xs" data-edit-tx="${tx.id}">Edit</button>
-                        <button type="button" class="btn btn-danger-soft btn-xs" data-del-tx="${tx.id}">Hapus</button>
-                      </div>`
-              }
+              ${renderAmount(item)}
+              ${renderActions(item)}
             </div>
           </div>
-        `
-          )
+        `;
+          })
           .join("")}
       </div>
     `;
 
-    listEl.querySelectorAll("[data-edit-tx]").forEach((btn) => {
+    const findItemByKey = (key) =>
+      res.items.find((it) => (it.timeline_key || `${it.entity_type}-${it.entity_id}`) === key);
+
+    listEl.querySelectorAll("[data-edit-item]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        const tx = res.items.find((t) => t.id === Number(btn.dataset.editTx));
-        if (tx) {
-          openTransactionEditor(tx, {
+        const item = findItemByKey(btn.dataset.editItem);
+        if (!item) return;
+        if (item.entity_type === "transfer") {
+          openTransferDrawer({
+            accounts: state.meta?.accounts || [],
+            transfer: item,
+            state,
+            onSaved: async () => {
+              await app.refreshMeta();
+              await loadList();
+            },
+          });
+          return;
+        }
+        if (item.entity_type === "transaction") {
+          openTransactionEditor(item, {
             state,
             onSaved: async () => {
               await app.refreshMeta();
@@ -218,23 +335,94 @@ async function renderHistoryTab(subBody, app) {
       });
     });
 
-    listEl.querySelectorAll("[data-del-tx]").forEach((btn) => {
+    listEl.querySelectorAll("[data-del-item]").forEach((btn) => {
       btn.addEventListener("click", async () => {
-        const txId = Number(btn.dataset.delTx);
+        const item = findItemByKey(btn.dataset.delItem);
+        if (!item) return;
+
+        if (item.entity_type === "transfer") {
+          const ok = await confirmDialog({
+            title: "Hapus transfer ini?",
+            message: `Saldo ${item.from_account_name} dan ${item.to_account_name} (beserta biaya admin tertaut jika ada) akan dikembalikan otomatis.`,
+            okLabel: "Hapus Transfer",
+            danger: true,
+          });
+          if (!ok) return;
+          try {
+            const delRes = await api.deleteTransfer(item.entity_id);
+            showToast(delRes.message || "Transfer berhasil dihapus & saldo 2 dompet dikembalikan.", {
+              type: "success",
+            });
+            await app.refreshMeta();
+            await loadList();
+          } catch (err) {
+            showToast(err.message, { type: "error" });
+          }
+          return;
+        }
+
+        if (item.entity_type === "income") {
+          const ok = await confirmDialog({
+            title: "Hapus catatan pemasukan ini?",
+            message: "Saldo rekening tujuan akan disesuaikan kembali.",
+            okLabel: "Hapus Pemasukan",
+            danger: true,
+          });
+          if (!ok) return;
+          try {
+            const delRes = await api.deleteIncome(item.entity_id);
+            showToast(delRes.message || "Pemasukan berhasil dihapus.", {
+              type: "success",
+              actionLabel: "Urungkan",
+              onAction: async () => {
+                await api.restoreIncome(item.entity_id);
+                await app.refreshMeta();
+                await loadList();
+                showToast("Pemasukan dipulihkan kembali.", { type: "success" });
+              },
+            });
+            await app.refreshMeta();
+            await loadList();
+          } catch (err) {
+            showToast(err.message, { type: "error" });
+          }
+          return;
+        }
+
+        if (item.entity_type === "reimbursement_payment") {
+          const ok = await confirmDialog({
+            title: "Hapus riwayat pelunasan ini?",
+            message: "Status tagihan di Utang & Piutang serta saldo dompet terkait akan dikembalikan.",
+            okLabel: "Hapus Pelunasan",
+            danger: true,
+          });
+          if (!ok) return;
+          try {
+            const delRes = await api.deleteReimbursementPayment(item.parent_id, item.entity_id);
+            showToast(delRes.message || "Pelunasan berhasil dihapus.", { type: "success" });
+            await app.refreshMeta();
+            await loadList();
+          } catch (err) {
+            showToast(err.message, { type: "error" });
+          }
+          return;
+        }
+
+        // Default: Pengeluaran / Pos Terkunci / Reward
         const ok = await confirmDialog({
           title: "Hapus transaksi ini?",
-          message: "Saldo dompet dan sisa budget harian akan dikembalikan otomatis.",
+          message: "Saldo dompet dan sisa budget/pos terkait akan dikembalikan otomatis.",
           okLabel: "Hapus",
           danger: true,
         });
         if (!ok) return;
         try {
-          const delRes = await api.deleteTransaction(txId);
+          const delRes = await api.deleteTransaction(item.entity_id);
           showToast(delRes.message, {
             type: "success",
             actionLabel: "Urungkan",
             onAction: async () => {
-              await api.restoreTransaction(txId);
+              await api.restoreTransaction(item.entity_id);
               await app.refreshMeta();
               await loadList();
               showToast("Transaksi dipulihkan kembali.", { type: "success" });
@@ -248,12 +436,16 @@ async function renderHistoryTab(subBody, app) {
       });
     });
 
-    listEl.querySelectorAll("[data-restore-tx]").forEach((btn) => {
+    listEl.querySelectorAll("[data-restore-item]").forEach((btn) => {
       btn.addEventListener("click", async () => {
-        const txId = Number(btn.dataset.restoreTx);
+        const item = findItemByKey(btn.dataset.restoreItem);
+        if (!item) return;
         try {
-          const restRes = await api.restoreTransaction(txId);
-          showToast(restRes.message, { type: "success" });
+          const restRes =
+            item.entity_type === "income"
+              ? await api.restoreIncome(item.entity_id)
+              : await api.restoreTransaction(item.entity_id);
+          showToast(restRes.message || "Catatan dipulihkan.", { type: "success" });
           await app.refreshMeta();
           await loadList();
         } catch (err) {
@@ -309,16 +501,146 @@ async function renderTalanganTab(subBody, app) {
   });
 }
 
-function renderManualTab(subBody, app) {
+async function renderSplitBillsTab(subBody, app) {
+  const res = await api.listSplitBills();
+  const items = Array.isArray(res.items) ? res.items : [];
+
+  subBody.innerHTML = `
+    <section class="section-block card">
+      <div class="card-title-row">
+        <div>
+          <h2>Riwayat Split Bill (${items.length})</h2>
+          <p class="text-muted" style="font-size:0.8rem;margin-top:2px;">
+            Patungan makan & tagihan bersama yang otomatis tersinkron ke Buku Utang & Piutang.
+          </p>
+        </div>
+        <button type="button" class="btn btn-primary btn-sm" id="btn-sb-new">+ Buat Split Bill</button>
+      </div>
+
+      ${
+        items.length
+          ? `<div class="list-stack">
+              ${items
+                .map((sb) => {
+                  const shares = Array.isArray(sb.shares) ? sb.shares : [];
+                  const participantPills = shares
+                    .map(
+                      (s) =>
+                        `<span class="badge ${s.is_me ? "badge-teal" : "badge-neutral"}">${escapeHtml(s.name)}: <strong class="num">${escapeHtml(s.total_share_formatted || formatRupiah(s.total_share || 0))}</strong></span>`
+                    )
+                    .join("");
+                  return `
+                <article class="list-row" style="padding:14px;flex-wrap:wrap;gap:12px;" data-sb-id="${sb.id}">
+                  <div class="list-row-main" style="min-width:220px;">
+                    <div class="list-row-title" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                      <span>${escapeHtml(sb.merchant)}</span>
+                      <span class="badge badge-teal">${escapeHtml(sb.category_name || "Patungan")}</span>
+                      <span class="badge badge-neutral">Dibayar: ${escapeHtml(sb.payer_name || "Saya")}</span>
+                    </div>
+                    <div class="list-row-sub" style="margin-top:4px;">
+                      ${escapeHtml(sb.date_label)} | Total Tagihan <strong class="num">${escapeHtml(sb.grand_total_formatted)}</strong> | Porsi Pribadi <strong class="num">${escapeHtml(sb.personal_share_formatted)}</strong>
+                    </div>
+                    ${
+                      participantPills
+                        ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;">${participantPills}</div>`
+                        : ""
+                    }
+                  </div>
+                  <div class="row-actions">
+                    <button type="button" class="btn btn-subtle btn-xs" data-sb-copy="${sb.id}">Salin Rincian</button>
+                    <button type="button" class="btn btn-subtle btn-xs" data-sb-debts="${sb.id}">Lihat Piutang</button>
+                    <button type="button" class="btn btn-danger-soft btn-xs" data-sb-del="${sb.id}">Hapus</button>
+                  </div>
+                </article>
+              `;
+                })
+                .join("")}
+            </div>`
+          : `<div class="empty-state">
+              <h3>Belum ada Split Bill</h3>
+              <p>Hitung patungan item per item (termasuk pajak & diskon) lewat tombol "+ Buat Split Bill".</p>
+            </div>`
+      }
+    </section>
+  `;
+
+  subBody.querySelector("#btn-sb-new")?.addEventListener("click", () => {
+    app.openQuickAdd({ initialTab: "split_bill" });
+  });
+
+  subBody.querySelectorAll("[data-sb-debts]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      app.navigate("transactions", { txSubTab: "talangan" });
+    });
+  });
+
+  subBody.querySelectorAll("[data-sb-copy]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const sb = items.find((item) => Number(item.id) === Number(btn.dataset.sbCopy));
+      const text = sb?.share_text || `${sb?.merchant || "Split Bill"}: ${sb?.grand_total_formatted || ""}`;
+      let copied = false;
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(text);
+          copied = true;
+        }
+      } catch (_err) {
+        copied = false;
+      }
+      if (!copied) {
+        try {
+          const ta = document.createElement("textarea");
+          ta.value = text;
+          ta.setAttribute("readonly", "");
+          ta.style.position = "fixed";
+          ta.style.opacity = "0";
+          document.body.appendChild(ta);
+          ta.select();
+          copied = document.execCommand("copy");
+          ta.remove();
+        } catch (_err2) {
+          copied = false;
+        }
+      }
+      showToast(copied ? "Rincian Split Bill disalin ke clipboard." : "Gagal menyalin otomatis.", {
+        type: copied ? "success" : "error",
+      });
+    });
+  });
+
+  subBody.querySelectorAll("[data-sb-del]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const sbId = Number(btn.dataset.sbDel);
+      const sb = items.find((item) => Number(item.id) === sbId);
+      const ok = await confirmDialog({
+        title: `Hapus Split Bill "${sb?.merchant || ""}"?`,
+        message: "Catatan Split Bill beserta transaksi dan tagihan utang/piutang tertaut akan dihapus otomatis.",
+        okLabel: "Hapus Split Bill",
+        danger: true,
+      });
+      if (!ok) return;
+      try {
+        const delRes = await api.deleteSplitBill(sbId);
+        showToast(delRes.message || "Split Bill berhasil dihapus.", { type: "success" });
+        await app.refreshMeta();
+        await renderSplitBillsTab(subBody, app);
+      } catch (err) {
+        showToast(err.message, { type: "error" });
+      }
+    });
+  });
+}
+
+function openManualExpenseDrawer(app, onSaved = null) {
   const { state } = app;
   const categories = state.meta?.categories || [];
   const accounts = state.meta?.accounts || [];
   const pockets = state.meta?.locked_pockets || [];
 
-  subBody.innerHTML = `
-    <section class="card" style="max-width:680px;">
-      <h2 style="margin-bottom:4px;">Catat Pengeluaran Manual</h2>
-      <p class="text-muted" style="font-size:0.82rem;margin-top:0;margin-bottom:14px;">Isi tanggal, nominal rupiah (mendukung hingga 2 angka sen), kategori, akun, Pos Terkunci, atau opsi Talangan / Split Bill.</p>
+  openDrawer({
+    title: "Catat Pengeluaran Manual",
+    subtitle: "Isi tanggal, nominal rupiah, kategori, akun, Pos Terkunci, atau opsi Talangan.",
+    html: `
       <form id="manual-expense-form">
         <div class="form-grid">
           <div class="field">
@@ -420,127 +742,124 @@ function renderManualTab(subBody, app) {
         </div>
 
         <div class="form-actions">
+          <button type="button" class="btn btn-subtle" data-action="cancel">Batal</button>
           <button type="submit" class="btn btn-primary" id="btn-man-submit">Simpan Pengeluaran</button>
         </div>
       </form>
-    </section>
-  `;
+    `,
+    onMount(panel) {
+      panel.querySelector('[data-action="cancel"]')?.addEventListener("click", closeDrawer);
+      const form = panel.querySelector("#manual-expense-form");
+      const splitChk = panel.querySelector("#man-split-chk");
+      const splitPanel = panel.querySelector("#man-split-panel");
+      const splitCpInp = panel.querySelector("#man-split-cp");
+      const splitCpHint = panel.querySelector("#man-split-cp-hint");
+      const splitN = panel.querySelector("#man-split-n");
+      const amtInp = panel.querySelector("#man-amount");
+      const personalInp = panel.querySelector("#man-split-personal");
+      const splitPrev = panel.querySelector("#man-split-preview");
 
-  const form = subBody.querySelector("#manual-expense-form");
-  const splitChk = subBody.querySelector("#man-split-chk");
-  const splitPanel = subBody.querySelector("#man-split-panel");
-  const splitCpInp = subBody.querySelector("#man-split-cp");
-  const splitCpHint = subBody.querySelector("#man-split-cp-hint");
-  const splitN = subBody.querySelector("#man-split-n");
-  const amtInp = subBody.querySelector("#man-amount");
-  const personalInp = subBody.querySelector("#man-split-personal");
-  const splitPrev = subBody.querySelector("#man-split-preview");
+      splitCpInp?.addEventListener("input", () => {
+        const res = resolveAliasHint(splitCpInp.value, state.meta?.known_people || []);
+        if (res.matched && res.viaAlias) {
+          splitCpHint.textContent = `Terhubung ke profil ${res.canonicalName} melalui alias.`;
+        } else if (res.matched) {
+          splitCpHint.textContent = `Masuk ke grup ${res.canonicalName}.`;
+        } else {
+          splitCpHint.textContent = "";
+        }
+      });
 
-  splitCpInp?.addEventListener("input", () => {
-    const res = resolveAliasHint(splitCpInp.value, state.meta?.known_people || []);
-    if (res.matched && res.viaAlias) {
-      splitCpHint.textContent = `Terhubung ke profil ${res.canonicalName} melalui alias.`;
-    } else if (res.matched) {
-      splitCpHint.textContent = `Masuk ke grup ${res.canonicalName}.`;
-    } else {
-      splitCpHint.textContent = "";
-    }
-  });
+      const refreshSplitPreview = () => {
+        const total = parseRpDigits(amtInp.value);
+        const personal = parseRpDigits(personalInp.value);
+        const reimb = Math.max(0, total - personal);
+        splitPrev.innerHTML = `Total <strong class="num">${formatRupiah(total)}</strong> | Porsi pribadi masuk budget: <strong class="num">${formatRupiah(personal)}</strong> | Dicatat sebagai talangan: <strong class="num text-pos">${formatRupiah(reimb)}</strong>.`;
+      };
 
-  const refreshSplitPreview = () => {
-    const total = parseRpDigits(amtInp.value);
-    const personal = parseRpDigits(personalInp.value);
-    const reimb = Math.max(0, total - personal);
-    splitPrev.innerHTML = `Total <strong class="num">${formatRupiah(total)}</strong> | Porsi pribadi masuk budget: <strong class="num">${formatRupiah(personal)}</strong> | Dicatat sebagai talangan: <strong class="num text-pos">${formatRupiah(reimb)}</strong>.`;
-  };
+      splitChk.addEventListener("change", () => {
+        splitPanel.hidden = !splitChk.checked;
+        refreshSplitPreview();
+      });
+      splitN.addEventListener("input", () => {
+        const n = Math.max(1, Number(splitN.value || 1));
+        const total = parseRpDigits(amtInp.value);
+        if (n >= 2 && total > 0) personalInp.value = equalShareValue(total, n);
+        else if (n === 1) personalInp.value = "";
+        refreshSplitPreview();
+      });
+      amtInp.addEventListener("input", () => {
+        if (splitChk.checked) {
+          const n = Math.max(1, Number(splitN.value || 1));
+          const total = parseRpDigits(amtInp.value);
+          if (n >= 2 && total > 0) personalInp.value = equalShareValue(total, n);
+          refreshSplitPreview();
+        }
+      });
+      personalInp.addEventListener("input", refreshSplitPreview);
 
-  splitChk.addEventListener("change", () => {
-    splitPanel.hidden = !splitChk.checked;
-    refreshSplitPreview();
-  });
-  splitN.addEventListener("input", () => {
-    const n = Math.max(1, Number(splitN.value || 1));
-    const total = parseRpDigits(amtInp.value);
-    if (n >= 2 && total > 0) personalInp.value = equalShareValue(total, n);
-    else if (n === 1) personalInp.value = "";
-    refreshSplitPreview();
-  });
-  amtInp.addEventListener("input", () => {
-    if (splitChk.checked) {
-      const n = Math.max(1, Number(splitN.value || 1));
-      const total = parseRpDigits(amtInp.value);
-      if (n >= 2 && total > 0) personalInp.value = equalShareValue(total, n);
-      refreshSplitPreview();
-    }
-  });
-  personalInp.addEventListener("input", refreshSplitPreview);
-
-  form.addEventListener("submit", async (ev) => {
-    ev.preventDefault();
-    const fd = new FormData(form);
-    const btn = form.querySelector("#btn-man-submit");
-    btn.disabled = true;
-    try {
-      if (fd.get("is_split") === "on") {
-        const dir = String(fd.get("split_direction") || "receivable");
-        const total = parseRpDigits(fd.get("amount"));
-        const personal = parseRpDigits(fd.get("personal_share"));
-        const res = await api.createReimbursement({
-          direction: dir,
-          transaction_date: String(fd.get("transaction_date") || ""),
-          counterparty: String(fd.get("split_counterparty") || "").trim() || "Teman",
-          description: String(fd.get("description") || ""),
-          category_id: fd.get("category_id") ? Number(fd.get("category_id")) : null,
-          total_amount: total,
-          personal_share: personal,
-          reimbursable_amount: dir === "payable" && personal >= total ? total : Math.max(0, total - personal),
-          split_count: Math.max(1, Number(fd.get("split_count") || 1)),
-          account_id: dir === "receivable" && fd.get("account_id") ? Number(fd.get("account_id")) : null,
-        });
-        showToast(res.message, { type: "success" });
-      } else {
-        const res = await api.createTransaction({
-          transaction_date: String(fd.get("transaction_date") || ""),
-          amount: String(fd.get("amount") || ""),
-          category_id: fd.get("category_id") ? Number(fd.get("category_id")) : null,
-          account_id: fd.get("account_id") ? Number(fd.get("account_id")) : null,
-          locked_pocket_id: fd.get("locked_pocket_id") ? Number(fd.get("locked_pocket_id")) : null,
-          description: String(fd.get("description") || ""),
-          is_reward: fd.get("is_reward") === "on",
-          is_complete: true,
-        });
-        showToast(res.message, { type: "success" });
-      }
-      form.reset();
-      splitPanel.hidden = true;
-      form.querySelector("#man-date").value = state.asOfDate;
-      await app.refreshMeta();
-    } catch (err) {
-      showToast(err.message, { type: "error" });
-    } finally {
-      btn.disabled = false;
-    }
+      form.addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        const fd = new FormData(form);
+        const btn = form.querySelector("#btn-man-submit");
+        btn.disabled = true;
+        try {
+          if (fd.get("is_split") === "on") {
+            const dir = String(fd.get("split_direction") || "receivable");
+            const total = parseRpDigits(fd.get("amount"));
+            const personal = parseRpDigits(fd.get("personal_share"));
+            const res = await api.createReimbursement({
+              direction: dir,
+              transaction_date: String(fd.get("transaction_date") || ""),
+              counterparty: String(fd.get("split_counterparty") || "").trim() || "Teman",
+              description: String(fd.get("description") || ""),
+              category_id: fd.get("category_id") ? Number(fd.get("category_id")) : null,
+              total_amount: total,
+              personal_share: personal,
+              reimbursable_amount: dir === "payable" && personal >= total ? total : Math.max(0, total - personal),
+              split_count: Math.max(1, Number(fd.get("split_count") || 1)),
+              account_id: dir === "receivable" && fd.get("account_id") ? Number(fd.get("account_id")) : null,
+            });
+            showToast(res.message, { type: "success" });
+          } else {
+            const res = await api.createTransaction({
+              transaction_date: String(fd.get("transaction_date") || ""),
+              amount: String(fd.get("amount") || ""),
+              category_id: fd.get("category_id") ? Number(fd.get("category_id")) : null,
+              account_id: fd.get("account_id") ? Number(fd.get("account_id")) : null,
+              locked_pocket_id: fd.get("locked_pocket_id") ? Number(fd.get("locked_pocket_id")) : null,
+              description: String(fd.get("description") || ""),
+              is_reward: fd.get("is_reward") === "on",
+              is_complete: true,
+            });
+            showToast(res.message, { type: "success" });
+          }
+          closeDrawer();
+          if (typeof onSaved === "function") await onSaved();
+        } catch (err) {
+          showToast(err.message, { type: "error" });
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    },
   });
 }
 
-function renderCsvTab(subBody, app) {
+function openCsvImportDrawer(app, onSaved = null) {
   const { state } = app;
   const accounts = state.meta?.accounts || [];
   let currentPreview = null;
 
-  subBody.innerHTML = `
-    <section class="card">
-      <div class="card-title-row">
-        <div>
-          <h2>Impor Mutasi CSV (3 Langkah Aman)</h2>
-          <p class="text-muted" style="font-size:0.82rem;margin-top:2px;">
-            Pratinjau otomatis sebelum menyimpan, lengkap dengan kategori otomatis dan anti data ganda (SHA-256).
-          </p>
-        </div>
-        <a class="btn btn-subtle btn-sm" href="${escapeHtml(api.csvSampleUrl(state.asOfDate))}" download>Unduh Contoh CSV</a>
+  openDrawer({
+    title: "Impor Mutasi CSV (3 Langkah Aman)",
+    subtitle: "Pratinjau otomatis dengan kategori pintar dan anti data ganda (SHA-256).",
+    html: `
+      <div style="display:flex;justify-content:flex-end;margin-bottom:10px;">
+        <a class="btn btn-subtle btn-xs" href="${escapeHtml(api.csvSampleUrl(state.asOfDate))}" download>Unduh Contoh CSV</a>
       </div>
 
-      <form id="csv-upload-form" style="margin-top:12px;">
+      <form id="csv-upload-form">
         <div class="form-grid">
           <div class="field">
             <label for="csv-account">Akun Rekening / E-Wallet</label>
@@ -561,490 +880,163 @@ function renderCsvTab(subBody, app) {
       </form>
 
       <div id="csv-preview-slot" class="section-block"></div>
-    </section>
-  `;
-
-  const previewSlot = subBody.querySelector("#csv-preview-slot");
-
-  const renderPreviewResult = (pv) => {
-    currentPreview = pv;
-    const headerOpts = (selected) =>
-      `<option value="">(Tidak dipetakan)</option>` +
-      pv.headers
-        .map((h) => `<option value="${escapeHtml(h)}" ${h === selected ? "selected" : ""}>${escapeHtml(h)}</option>`)
-        .join("");
-
-    const statusBadge = (st) => {
-      if (st === "ready") return '<span class="badge badge-green">Siap</span>';
-      if (st === "duplicate") return '<span class="badge badge-neutral">Ganda</span>';
-      if (st === "closed_period") return '<span class="badge badge-yellow">Periode Tutup</span>';
-      return '<span class="badge badge-red">Error</span>';
-    };
-
-    previewSlot.innerHTML = `
-      <div class="grid-4" style="margin-bottom:14px;">
-        <div class="metric-card"><div class="metric-label">Siap Disimpan</div><div class="kpi-value text-pos">${pv.summary.ready_count}</div></div>
-        <div class="metric-card"><div class="metric-label">Data Ganda</div><div class="kpi-value">${pv.summary.duplicate_count}</div></div>
-        <div class="metric-card"><div class="metric-label">Total Pengeluaran</div><div class="kpi-value">${escapeHtml(pv.summary.total_ready_expense_formatted)}</div></div>
-        <div class="metric-card"><div class="metric-label">Total Pemasukan</div><div class="kpi-value text-pos">${escapeHtml(pv.summary.total_ready_income_formatted)}</div></div>
-      </div>
-
-      <details style="margin-bottom:14px;">
-        <summary style="cursor:pointer;font-weight:700;font-size:0.84rem;color:var(--text-secondary);">
-          2. Sesuaikan Pemetaan Kolom CSV (Opsional)
-        </summary>
-        <div class="form-grid-3" style="margin-top:10px;" id="csv-map-grid">
-          <div class="field"><label>Kolom Tanggal</label><select class="select" data-map="date_col">${headerOpts(pv.mapping.date_col)}</select></div>
-          <div class="field"><label>Kolom Keterangan</label><select class="select" data-map="description_col">${headerOpts(pv.mapping.description_col)}</select></div>
-          <div class="field"><label>Kolom Nominal Tunggal</label><select class="select" data-map="amount_col">${headerOpts(pv.mapping.amount_col)}</select></div>
-          <div class="field"><label>Kolom Debit (Keluar)</label><select class="select" data-map="debit_col">${headerOpts(pv.mapping.debit_col)}</select></div>
-          <div class="field"><label>Kolom Kredit (Masuk)</label><select class="select" data-map="credit_col">${headerOpts(pv.mapping.credit_col)}</select></div>
-          <div class="field"><label>Kolom Tipe (DB/CR)</label><select class="select" data-map="type_col">${headerOpts(pv.mapping.type_col)}</select></div>
-        </div>
-        <div class="form-actions" style="justify-content:flex-start;">
-          <button type="button" class="btn btn-subtle btn-xs" id="btn-csv-remap">Terapkan Pemetaan</button>
-        </div>
-      </details>
-
-      <div class="table-wrap">
-        <table class="data-table">
-          <thead>
-            <tr>
-              <th>Pilih</th>
-              <th>Status</th>
-              <th>Tanggal</th>
-              <th>Jenis</th>
-              <th>Keterangan</th>
-              <th>Kategori / Sumber</th>
-              <th class="text-right">Nominal</th>
-              <th>Catatan</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${pv.rows
-              .map(
-                (r) => `
-              <tr>
-                <td>
-                  <input type="checkbox" class="csv-row-chk" value="${r.row_number}" ${r.status === "ready" ? "checked" : "disabled"} />
-                </td>
-                <td>${statusBadge(r.status)}</td>
-                <td class="num">${escapeHtml(r.entry_date || "-")}</td>
-                <td>${r.kind === "income" ? "Pemasukan" : r.is_reward ? "★ Reward" : "Pengeluaran"}</td>
-                <td>${escapeHtml(r.description)}</td>
-                <td>${escapeHtml(r.kind === "income" ? r.income_source : r.category_name || "-")}</td>
-                <td class="text-right num">${escapeHtml(r.amount_formatted)}</td>
-                <td class="text-muted">${escapeHtml(r.message)}</td>
-              </tr>
-            `
-              )
-              .join("")}
-          </tbody>
-        </table>
-      </div>
-
-      <div class="form-actions">
-        <button type="button" class="btn btn-primary" id="btn-csv-commit" ${pv.summary.ready_count === 0 ? "disabled" : ""}>
-          3. Simpan ${pv.summary.ready_count} Baris ke Database
-        </button>
-      </div>
-    `;
-
-    previewSlot.querySelector("#btn-csv-remap")?.addEventListener("click", async () => {
-      const fd = new FormData();
-      fd.append("csv_content", currentPreview.csv_content);
-      const accVal = subBody.querySelector("#csv-account").value;
-      if (accVal) fd.append("account_id", accVal);
-      previewSlot.querySelectorAll("[data-map]").forEach((sel) => {
-        if (sel.value) fd.append(sel.dataset.map, sel.value);
-      });
-      try {
-        const updated = await api.previewCsv(fd);
-        renderPreviewResult(updated);
-      } catch (err) {
-        showToast(err.message, { type: "error" });
-      }
-    });
-
-    previewSlot.querySelector("#btn-csv-commit")?.addEventListener("click", async (ev) => {
-      const btn = ev.currentTarget;
-      btn.disabled = true;
-      const selectedRows = Array.from(previewSlot.querySelectorAll(".csv-row-chk:checked")).map((el) =>
-        Number(el.value)
-      );
-      try {
-        const res = await api.commitCsv({
-          csv_content: currentPreview.csv_content,
-          account_id: currentPreview.account_id,
-          ...currentPreview.mapping,
-          selected_row_numbers: selectedRows,
-        });
-        showToast(res.message, { type: "success" });
-        await app.refreshMeta();
-        const fd = new FormData();
-        fd.append("csv_content", currentPreview.csv_content);
-        if (currentPreview.account_id) fd.append("account_id", String(currentPreview.account_id));
-        const refreshed = await api.previewCsv(fd);
-        renderPreviewResult(refreshed);
-      } catch (err) {
-        showToast(err.message, { type: "error" });
-      } finally {
-        btn.disabled = false;
-      }
-    });
-  };
-
-  subBody.querySelector("#csv-upload-form").addEventListener("submit", async (ev) => {
-    ev.preventDefault();
-    const fileInput = subBody.querySelector("#csv-file");
-    if (!fileInput.files || !fileInput.files[0]) {
-      showToast("Pilih file CSV dulu, atau klik 'Coba Pakai Contoh CSV'.", { type: "error" });
-      return;
-    }
-    const fd = new FormData();
-    fd.append("file", fileInput.files[0]);
-    const accVal = subBody.querySelector("#csv-account").value;
-    if (accVal) fd.append("account_id", accVal);
-    try {
-      const pv = await api.previewCsv(fd);
-      renderPreviewResult(pv);
-    } catch (err) {
-      showToast(err.message, { type: "error" });
-    }
-  });
-
-  subBody.querySelector("#btn-csv-use-sample").addEventListener("click", async () => {
-    const fd = new FormData();
-    fd.append("use_sample", "true");
-    fd.append("reference_date", state.asOfDate);
-    const accVal = subBody.querySelector("#csv-account").value;
-    if (accVal) fd.append("account_id", accVal);
-    try {
-      const pv = await api.previewCsv(fd);
-      renderPreviewResult(pv);
-    } catch (err) {
-      showToast(err.message, { type: "error" });
-    }
-  });
-}
-
-async function renderRecurringTab(subBody, app) {
-  const { state } = app;
-  const categories = state.meta?.categories || [];
-  const accounts = state.meta?.accounts || [];
-  const pockets = state.meta?.locked_pockets || [];
-
-  const res = await api.getRecurring({
-    year: state.year,
-    month: state.month,
-    as_of_date: state.asOfDate,
-  });
-  const items = Array.isArray(res.items) ? res.items : [];
-
-  subBody.innerHTML = `
-    <section class="section-block card">
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:14px;">
-        <div>
-          <h3 style="margin-bottom:2px;">Template & Pengingat Transaksi Rutin (${escapeHtml(res.month_label || "")})</h3>
-          <p class="text-muted" style="font-size:0.8rem;">
-            Catat tagihan kos, internet, langganan, gaji, atau setoran pos terkunci secara konsisten tanpa dobel catat.
-          </p>
-        </div>
-        <button type="button" class="btn btn-primary btn-sm" id="btn-add-recurring">+ Tambah Template Rutin</button>
-      </div>
-
-      ${
-        items.length
-          ? `<div class="list-stack">
-              ${items
-                .map((it) => {
-                  const tpl = it.template;
-                  const isPending = it.status === "pending";
-                  const statusBadge =
-                    it.status === "recorded"
-                      ? "badge-green"
-                      : it.status === "skipped"
-                        ? "badge-neutral"
-                        : it.urgency === "overdue"
-                          ? "badge-red"
-                          : it.urgency === "due_today" || it.urgency === "due_soon"
-                            ? "badge-amber"
-                            : "badge-neutral";
-                  const detailParts = [
-                    tpl.tx_type_label,
-                    `Tgl ${tpl.due_day} (${it.due_date_label})`,
-                    tpl.account_name || "Tanpa Akun",
-                    tpl.category_name || "",
-                    tpl.locked_pocket_name || "",
-                  ].filter(Boolean);
-                  return `
-                <div class="list-row" style="padding:12px;gap:10px;flex-wrap:wrap;" data-rec-item="${tpl.id}">
-                  <div class="list-row-main">
-                    <div class="list-row-title" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                      <span>${escapeHtml(tpl.name)}</span>
-                      <span class="badge ${statusBadge}">${escapeHtml(isPending ? it.urgency_label : it.status_label)}</span>
-                      ${!tpl.is_active ? '<span class="badge badge-neutral">Nonaktif</span>' : ""}
-                    </div>
-                    <div class="list-row-sub">
-                      ${escapeHtml(detailParts.join(" | "))}
-                      ${tpl.notes ? ` | ${escapeHtml(tpl.notes)}` : ""}
-                    </div>
-                  </div>
-                  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-                    <strong class="tx-amount ${tpl.tx_type === "pemasukan" ? "text-pos" : ""}">${escapeHtml(tpl.amount_formatted)}</strong>
-                    ${
-                      isPending && tpl.is_active
-                        ? `
-                          <button type="button" class="btn btn-primary btn-xs" data-rec-record="${tpl.id}">Catat Bulan Ini</button>
-                          <button type="button" class="btn btn-subtle btn-xs" data-rec-skip="${tpl.id}">Lewati Bulan Ini</button>
-                        `
-                        : ""
-                    }
-                    <button type="button" class="btn btn-subtle btn-xs" data-rec-edit="${tpl.id}">Edit</button>
-                    <button type="button" class="btn btn-danger-soft btn-xs" data-rec-del="${tpl.id}">Hapus</button>
-                  </div>
-                </div>
-              `;
-                })
-                .join("")}
-            </div>`
-          : `<div class="empty-state">
-              <h3>Belum ada template transaksi rutin</h3>
-              <p>Tambahkan tagihan bulanan seperti kos, Wi-Fi, atau gaji agar muncul pengingat 1-klik tiap bulan.</p>
-            </div>`
-      }
-    </section>
-  `;
-
-  subBody.querySelector("#btn-add-recurring")?.addEventListener("click", () => {
-    openRecurringTemplateDrawer(null, {
-      state,
-      categories,
-      accounts,
-      pockets,
-      onSaved: async () => {
-        await app.refreshAll();
-      },
-    });
-  });
-
-  subBody.querySelectorAll("[data-rec-edit]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const id = Number(btn.dataset.recEdit);
-      const found = items.find((it) => it.template.id === id);
-      if (found) {
-        openRecurringTemplateDrawer(found.template, {
-          state,
-          categories,
-          accounts,
-          pockets,
-          onSaved: async () => {
-            await app.refreshAll();
-          },
-        });
-      }
-    });
-  });
-
-  subBody.querySelectorAll("[data-rec-record]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const id = Number(btn.dataset.recRecord);
-      btn.disabled = true;
-      try {
-        const resRec = await api.recordRecurring(id, {
-          year: state.year,
-          month: state.month,
-          action_date: state.asOfDate,
-        });
-        showToast(resRec.message, { type: "success" });
-        await app.refreshAll();
-      } catch (err) {
-        showToast(err.message, { type: "error" });
-        btn.disabled = false;
-      }
-    });
-  });
-
-  subBody.querySelectorAll("[data-rec-skip]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const id = Number(btn.dataset.recSkip);
-      btn.disabled = true;
-      try {
-        const resSkip = await api.skipRecurring(id, {
-          year: state.year,
-          month: state.month,
-          action_date: state.asOfDate,
-        });
-        showToast(resSkip.message, { type: "success" });
-        await app.refreshAll();
-      } catch (err) {
-        showToast(err.message, { type: "error" });
-        btn.disabled = false;
-      }
-    });
-  });
-
-  subBody.querySelectorAll("[data-rec-del]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const id = Number(btn.dataset.recDel);
-      const found = items.find((it) => it.template.id === id);
-      const ok = await confirmDialog({
-        title: `Hapus template "${found ? found.template.name : "rutin"}"?`,
-        message: "Transaksi yang sudah tercatat di bulan sebelumnya tetap aman; pengingat bulan berikutnya dihentikan.",
-        okLabel: "Hapus Template",
-        danger: true,
-      });
-      if (!ok) return;
-      try {
-        const delRes = await api.deleteRecurring(id);
-        showToast(delRes.message, { type: "success" });
-        await app.refreshAll();
-      } catch (err) {
-        showToast(err.message, { type: "error" });
-      }
-    });
-  });
-}
-
-function openRecurringTemplateDrawer(tpl, { state, categories, accounts, pockets, onSaved }) {
-  const isEdit = Boolean(tpl);
-  const incomeSources = state.meta?.income_sources || ["Gaji", "Bonus", "Cashback", "Lainnya"];
-  const initType = tpl?.tx_type || "pengeluaran";
-
-  openDrawer({
-    title: isEdit ? `Edit Template Rutin: ${tpl.name}` : "Tambah Transaksi Rutin",
-    html: `
-      <form id="recurring-tpl-form">
-        <div class="form-grid">
-          <div class="field field-full">
-            <label for="rec-name">Nama Transaksi Rutin</label>
-            <input id="rec-name" name="name" type="text" class="input" value="${escapeHtml(tpl?.name || "")}" placeholder="Contoh: Kos Bulanan, Internet Biznet, Gaji" required />
-          </div>
-          <div class="field">
-            <label for="rec-type">Tipe</label>
-            <select id="rec-type" name="tx_type" class="select">
-              <option value="pengeluaran" ${initType === "pengeluaran" ? "selected" : ""}>Pengeluaran Budget Harian</option>
-              <option value="pemasukan" ${initType === "pemasukan" ? "selected" : ""}>Pemasukan Dompet</option>
-              <option value="pos_terkunci" ${initType === "pos_terkunci" ? "selected" : ""}>Pos Terkunci (Setor / Tagihan)</option>
-            </select>
-          </div>
-          <div class="field">
-            <label for="rec-due">Tanggal Jatuh Tempo (1-31)</label>
-            <input id="rec-due" name="due_day" type="number" min="1" max="31" class="input num" value="${escapeHtml(String(tpl?.due_day ?? 1))}" required />
-          </div>
-          <div class="field">
-            <label for="rec-amount">Nominal (Rp)</label>
-            <input id="rec-amount" name="amount" type="text" class="input num" inputmode="decimal" data-nominal value="${escapeHtml(tpl ? formatNominalInputValue(tpl.amount) : "")}" placeholder="Contoh: 1.500.000" required />
-          </div>
-          <div class="field">
-            <label for="rec-acc">Rekening / Dompet</label>
-            <select id="rec-acc" name="account_id" class="select">
-              ${accounts
-                .map(
-                  (a) =>
-                    `<option value="${a.id}" ${Number(tpl?.account_id) === Number(a.id) ? "selected" : ""}>${escapeHtml(a.name)}</option>`
-                )
-                .join("")}
-            </select>
-          </div>
-          <div class="field" id="rec-cat-wrap">
-            <label for="rec-cat">Kategori Budget</label>
-            <select id="rec-cat" name="category_id" class="select">
-              <option value="">-- Pilih Kategori --</option>
-              ${categories
-                .map(
-                  (c) =>
-                    `<option value="${c.id}" ${Number(tpl?.category_id) === Number(c.id) ? "selected" : ""}>${escapeHtml(c.name)}</option>`
-                )
-                .join("")}
-            </select>
-          </div>
-          <div class="field" id="rec-src-wrap">
-            <label for="rec-src">Sumber Pemasukan</label>
-            <select id="rec-src" name="income_source" class="select">
-              ${incomeSources
-                .map(
-                  (s) =>
-                    `<option value="${escapeHtml(s)}" ${(tpl?.income_source || "Gaji") === s ? "selected" : ""}>${escapeHtml(s)}</option>`
-                )
-                .join("")}
-            </select>
-          </div>
-          <div class="field" id="rec-pocket-wrap">
-            <label for="rec-pocket">Pos Terkunci Tujuan</label>
-            <select id="rec-pocket" name="locked_pocket_id" class="select">
-              <option value="">-- Pilih Pos Terkunci --</option>
-              ${pockets
-                .map(
-                  (p) =>
-                    `<option value="${p.id}" ${Number(tpl?.locked_pocket_id) === Number(p.id) ? "selected" : ""}>${escapeHtml(p.name)}</option>`
-                )
-                .join("")}
-            </select>
-          </div>
-          <div class="field field-full">
-            <label for="rec-notes">Catatan (Opsional)</label>
-            <input id="rec-notes" name="notes" type="text" class="input" value="${escapeHtml(tpl?.notes || "")}" placeholder="Contoh: Transfer ke pemilik kos" />
-          </div>
-          <div class="field field-full">
-            <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
-              <input type="checkbox" id="rec-active" name="is_active" ${tpl ? (tpl.is_active ? "checked" : "") : "checked"} />
-              <span>Template aktif (tampilkan pengingat bulanan)</span>
-            </label>
-          </div>
-        </div>
-        <div class="form-actions" style="margin-top:14px;">
-          <button type="submit" class="btn btn-primary btn-sm">${isEdit ? "Simpan Perubahan" : "Simpan Template"}</button>
-          <button type="button" class="btn btn-subtle btn-sm" id="rec-cancel-btn">Batal</button>
-        </div>
-      </form>
     `,
-    onMount: (panel) => {
-      const form = panel.querySelector("#recurring-tpl-form");
-      const typeSel = panel.querySelector("#rec-type");
-      const catWrap = panel.querySelector("#rec-cat-wrap");
-      const srcWrap = panel.querySelector("#rec-src-wrap");
-      const pocketWrap = panel.querySelector("#rec-pocket-wrap");
+    onMount(panel) {
+      const previewSlot = panel.querySelector("#csv-preview-slot");
 
-      const syncTypeFields = () => {
-        const val = typeSel.value;
-        catWrap.style.display = val === "pengeluaran" || val === "pos_terkunci" ? "" : "none";
-        srcWrap.style.display = val === "pemasukan" ? "" : "none";
-        pocketWrap.style.display = val === "pos_terkunci" ? "" : "none";
-      };
-      syncTypeFields();
-      typeSel.addEventListener("change", syncTypeFields);
-      panel.querySelector("#rec-cancel-btn")?.addEventListener("click", closeDrawer);
+      const renderPreviewResult = (pv) => {
+        currentPreview = pv;
+        const headerOpts = (selected) =>
+          `<option value="">(Tidak dipetakan)</option>` +
+          pv.headers
+            .map((h) => `<option value="${escapeHtml(h)}" ${h === selected ? "selected" : ""}>${escapeHtml(h)}</option>`)
+            .join("");
 
-      form?.addEventListener("submit", async (ev) => {
-        ev.preventDefault();
-        const fd = new FormData(form);
-        const btn = form.querySelector('button[type="submit"]');
-        const txType = String(fd.get("tx_type") || "pengeluaran");
-        const needsCat = txType === "pengeluaran" || txType === "pos_terkunci";
-        const payload = {
-          name: String(fd.get("name") || "").trim(),
-          tx_type: txType,
-          amount: String(fd.get("amount") || "0"),
-          due_day: Number(fd.get("due_day") || 1),
-          account_id: fd.get("account_id") ? Number(fd.get("account_id")) : null,
-          category_id: needsCat && fd.get("category_id") ? Number(fd.get("category_id")) : null,
-          locked_pocket_id: txType === "pos_terkunci" && fd.get("locked_pocket_id") ? Number(fd.get("locked_pocket_id")) : null,
-          income_source: txType === "pemasukan" ? String(fd.get("income_source") || "Lainnya") : "Lainnya",
-          notes: String(fd.get("notes") || ""),
-          is_active: form.querySelector("#rec-active").checked,
+        const statusBadge = (st) => {
+          if (st === "ready") return '<span class="badge badge-green">Siap</span>';
+          if (st === "duplicate") return '<span class="badge badge-neutral">Ganda</span>';
+          if (st === "closed_period") return '<span class="badge badge-yellow">Periode Tutup</span>';
+          return '<span class="badge badge-red">Error</span>';
         };
-        btn.disabled = true;
+
+        previewSlot.innerHTML = `
+          <div class="grid-2" style="margin-bottom:14px;">
+            <div class="metric-card"><div class="metric-label">Siap Disimpan</div><div class="kpi-value num text-pos">${pv.summary.ready_count}</div></div>
+            <div class="metric-card"><div class="metric-label">Data Ganda</div><div class="kpi-value num">${pv.summary.duplicate_count}</div></div>
+            <div class="metric-card"><div class="metric-label">Total Pengeluaran</div><div class="kpi-value num">${escapeHtml(pv.summary.total_ready_expense_formatted)}</div></div>
+            <div class="metric-card"><div class="metric-label">Total Pemasukan</div><div class="kpi-value num text-pos">${escapeHtml(pv.summary.total_ready_income_formatted)}</div></div>
+          </div>
+
+          <details style="margin-bottom:14px;">
+            <summary style="cursor:pointer;font-weight:700;font-size:0.84rem;color:var(--text-secondary);">
+              2. Sesuaikan Pemetaan Kolom CSV (Opsional)
+            </summary>
+            <div class="form-grid" style="margin-top:10px;" id="csv-map-grid">
+              <div class="field"><label>Kolom Tanggal</label><select class="select" data-map="date_col">${headerOpts(pv.mapping.date_col)}</select></div>
+              <div class="field"><label>Kolom Keterangan</label><select class="select" data-map="description_col">${headerOpts(pv.mapping.description_col)}</select></div>
+              <div class="field"><label>Kolom Nominal Tunggal</label><select class="select" data-map="amount_col">${headerOpts(pv.mapping.amount_col)}</select></div>
+              <div class="field"><label>Kolom Debit (Keluar)</label><select class="select" data-map="debit_col">${headerOpts(pv.mapping.debit_col)}</select></div>
+              <div class="field"><label>Kolom Kredit (Masuk)</label><select class="select" data-map="credit_col">${headerOpts(pv.mapping.credit_col)}</select></div>
+              <div class="field"><label>Kolom Tipe (DB/CR)</label><select class="select" data-map="type_col">${headerOpts(pv.mapping.type_col)}</select></div>
+            </div>
+            <div class="form-actions" style="justify-content:flex-start;">
+              <button type="button" class="btn btn-subtle btn-xs" id="btn-csv-remap">Terapkan Pemetaan</button>
+            </div>
+          </details>
+
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Pilih</th>
+                  <th>Status</th>
+                  <th>Tanggal</th>
+                  <th>Jenis</th>
+                  <th>Keterangan</th>
+                  <th>Kategori / Sumber</th>
+                  <th class="text-right">Nominal</th>
+                  <th>Catatan</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${pv.rows
+                  .map(
+                    (r) => `
+                  <tr>
+                    <td>
+                      <input type="checkbox" class="csv-row-chk" value="${r.row_number}" ${r.status === "ready" ? "checked" : "disabled"} />
+                    </td>
+                    <td>${statusBadge(r.status)}</td>
+                    <td class="num">${escapeHtml(r.entry_date || "-")}</td>
+                    <td>${r.kind === "income" ? "Pemasukan" : r.is_reward ? "Reward" : "Pengeluaran"}</td>
+                    <td>${escapeHtml(r.description)}</td>
+                    <td>${escapeHtml(r.kind === "income" ? r.income_source : r.category_name || "-")}</td>
+                    <td class="text-right num">${escapeHtml(r.amount_formatted)}</td>
+                    <td class="text-muted">${escapeHtml(r.message)}</td>
+                  </tr>
+                `
+                  )
+                  .join("")}
+              </tbody>
+            </table>
+          </div>
+
+          <div class="form-actions">
+            <button type="button" class="btn btn-primary" id="btn-csv-commit" ${pv.summary.ready_count === 0 ? "disabled" : ""}>
+              3. Simpan ${pv.summary.ready_count} Baris ke Database
+            </button>
+          </div>
+        `;
+
+        previewSlot.querySelector("#btn-csv-remap")?.addEventListener("click", async () => {
+          const fd = new FormData();
+          fd.append("csv_content", currentPreview.csv_content);
+          const accVal = panel.querySelector("#csv-account").value;
+          if (accVal) fd.append("account_id", accVal);
+          previewSlot.querySelectorAll("[data-map]").forEach((sel) => {
+            if (sel.value) fd.append(sel.dataset.map, sel.value);
+          });
+          try {
+            const updated = await api.previewCsv(fd);
+            renderPreviewResult(updated);
+          } catch (err) {
+            showToast(err.message, { type: "error" });
+          }
+        });
+
+        previewSlot.querySelector("#btn-csv-commit")?.addEventListener("click", async (ev) => {
+          const btn = ev.currentTarget;
+          btn.disabled = true;
+          const selectedRows = Array.from(previewSlot.querySelectorAll(".csv-row-chk:checked")).map((el) =>
+            Number(el.value)
+          );
+          try {
+            const res = await api.commitCsv({
+              csv_content: currentPreview.csv_content,
+              account_id: currentPreview.account_id,
+              ...currentPreview.mapping,
+              selected_row_numbers: selectedRows,
+            });
+            showToast(res.message, { type: "success" });
+            closeDrawer();
+            if (typeof onSaved === "function") await onSaved();
+          } catch (err) {
+            showToast(err.message, { type: "error" });
+            btn.disabled = false;
+          }
+        });
+      };
+
+      panel.querySelector("#csv-upload-form").addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        const fileInput = panel.querySelector("#csv-file");
+        if (!fileInput.files || !fileInput.files[0]) {
+          showToast("Pilih file CSV dulu, atau klik 'Coba Pakai Contoh CSV'.", { type: "error" });
+          return;
+        }
+        const fd = new FormData();
+        fd.append("file", fileInput.files[0]);
+        const accVal = panel.querySelector("#csv-account").value;
+        if (accVal) fd.append("account_id", accVal);
         try {
-          const saved = isEdit
-            ? await api.updateRecurring(tpl.id, payload)
-            : await api.createRecurring(payload);
-          showToast(saved.message, { type: "success" });
-          closeDrawer();
-          if (onSaved) await onSaved();
+          const pv = await api.previewCsv(fd);
+          renderPreviewResult(pv);
         } catch (err) {
           showToast(err.message, { type: "error" });
-          btn.disabled = false;
+        }
+      });
+
+      panel.querySelector("#btn-csv-use-sample").addEventListener("click", async () => {
+        const fd = new FormData();
+        fd.append("use_sample", "true");
+        fd.append("reference_date", state.asOfDate);
+        const accVal = panel.querySelector("#csv-account").value;
+        if (accVal) fd.append("account_id", accVal);
+        try {
+          const pv = await api.previewCsv(fd);
+          renderPreviewResult(pv);
+        } catch (err) {
+          showToast(err.message, { type: "error" });
         }
       });
     },

@@ -1,8 +1,10 @@
 /* Menu 1: Dashboard Harian (Precision Fintech: Hero Fokus Tunggal, Catat Cepat, Proyeksi, Kategori Terpadu, Dompet Interaktif, & Grafik) */
 
 import { api } from "../api.js";
-import { renderBudgetPlanner } from "../components/budgetPlanner.js";
+import { openAccountMutationsDrawer } from "../components/accountMutationsDrawer.js";
+import { renderCashThreeLayersCard } from "../components/cashLayersCard.js";
 import { openBudgetPeriodEditor } from "../components/editors.js";
+import { openLockedPocketModal } from "../components/lockedPocketsPanel.js";
 import { renderQuickInputWidget } from "../components/quickInput.js";
 import { renderDailyTrendChart, renderWeeklyBarChart } from "../charts.js";
 import {
@@ -22,9 +24,7 @@ export async function renderDashboardView(container, app) {
     as_of_date: state.asOfDate,
   });
 
-  const activeTab = ["summary", "planner", "analytics"].includes(state.dashboardTab)
-    ? state.dashboardTab
-    : "summary";
+  const activeTab = state.dashboardTab === "analytics" ? "analytics" : "summary";
   state.dashboardTab = activeTab;
 
   container.innerHTML = `
@@ -35,7 +35,6 @@ export async function renderDashboardView(container, app) {
       </div>
       <div class="tabs-bar" role="tablist" aria-label="Tampilan Dashboard">
         <button type="button" class="tab-btn ${activeTab === "summary" ? "is-active" : ""}" data-dtab="summary" id="tab-dash-summary">Ringkasan</button>
-        <button type="button" class="tab-btn ${activeTab === "planner" ? "is-active" : ""}" data-dtab="planner" id="tab-dash-planner">Budget Planner</button>
         <button type="button" class="tab-btn ${activeTab === "analytics" ? "is-active" : ""}" data-dtab="analytics" id="tab-dash-analytics">Analitik & Reward</button>
       </div>
     </div>
@@ -51,9 +50,7 @@ export async function renderDashboardView(container, app) {
   });
 
   const body = container.querySelector("#dash-body-slot");
-  if (activeTab === "planner") {
-    await renderBudgetPlanner(body, app, { idPrefix: "dash-bp" });
-  } else if (activeTab === "analytics") {
+  if (activeTab === "analytics") {
     renderDashboardAnalyticsTab(body, data, container, app);
   } else {
     renderDashboardSummaryTab(body, data, container, app);
@@ -126,7 +123,7 @@ function renderDashboardSummaryTab(body, data, rootContainer, app) {
           ${heroContextLine ? `<p class="hero-focus-note">${heroContextLine}</p>` : ""}
         </div>
         <div class="hero-actions-row">
-          <button type="button" class="btn hero-btn-primary btn-sm" id="btn-hero-planner">Atur Budget Visual</button>
+          <button type="button" class="btn hero-btn-primary btn-sm" id="btn-hero-planner">Atur Budget</button>
           <button type="button" class="btn hero-btn-ghost btn-sm" id="btn-hero-edit-target">Edit Cepat Target</button>
         </div>
       </div>
@@ -321,15 +318,16 @@ function renderDashboardSummaryTab(body, data, rootContainer, app) {
       <div class="card-title-row">
         <div>
           <h2>Saldo Dompet & Rekening</h2>
-          <p class="text-muted" style="font-size:0.78rem;margin:2px 0 0;">Ketuk kartu untuk memfilter daftar akun atau membuka Buku Utang & Piutang.</p>
+          <p class="text-muted" style="font-size:0.78rem;margin:2px 0 0;">Ketuk rekening mana saja untuk melihat Mutasi m-Banking, atau ketuk kartu untuk memfilter.</p>
         </div>
         <div class="wallet-quick-actions">
           <button type="button" class="btn btn-subtle btn-xs" id="btn-dash-qa-wallets">Kelola Dompet</button>
-          <button type="button" class="btn btn-subtle btn-xs" id="btn-dash-qa-pockets">Atur Pos Terkunci</button>
-          <button type="button" class="btn btn-subtle btn-xs" id="btn-dash-qa-debts">Buku Utang/Piutang</button>
-          <button type="button" class="btn btn-subtle btn-xs" id="btn-dash-qa-analytics">Analitik & Reward</button>
+          <button type="button" class="btn btn-subtle btn-xs" id="btn-dash-qa-pockets">Pos Terkunci</button>
+          <button type="button" class="btn btn-subtle btn-xs" id="btn-dash-qa-debts">Utang & Piutang</button>
         </div>
       </div>
+
+      <div id="dash-cash-layers-slot"></div>
 
       <div class="wallet-kpi-grid" style="margin-bottom:12px;">
         <button type="button" class="wallet-kpi-card ${walletFilter === "all" ? "is-selected" : ""}" data-dw-filter="all">
@@ -360,30 +358,28 @@ function renderDashboardSummaryTab(body, data, rootContainer, app) {
       </div>
 
       ${
-        pockets.length || ledger.locked_pocket_total > 0
-          ? `<div class="wallet-buffer-callout" style="margin-bottom:12px;">
-              <span>
-                <strong>Pos Terkunci (${pockets.length}):</strong> Total <strong class="num">${escapeHtml(ledger.locked_pocket_total_formatted || "Rp0")}</strong> (Tabungan/Buffer <strong class="num">${escapeHtml(ledger.locked_savings_buffer_total_formatted || "Rp0")}</strong>) ditampilkan terpisah agar saldo m-Banking tetap cocok.
-              </span>
-            </div>`
-          : ""
-      }
-
-      ${
         filteredAccounts.length
           ? `<div class="grid-3">
               ${filteredAccounts
-                .map(
-                  (acc) => `
-                <div class="list-row" style="padding:10px 12px;">
+                .map((acc) => {
+                  const hasLocked = Number(acc.locked_amount || 0) > 0 || Number(acc.linked_pocket_count || 0) > 0;
+                  return `
+                <button type="button" class="list-row dash-acc-btn" data-dash-acc-mutasi="${acc.id}" style="padding:10px 12px;width:100%;text-align:left;">
                   <div class="list-row-main">
                     <div class="list-row-title">${escapeHtml(acc.name)}</div>
-                    <div class="list-row-sub">${escapeHtml(acc.account_type_label)}</div>
+                    <div class="list-row-sub">
+                      ${escapeHtml(acc.account_type_label)}
+                      ${
+                        hasLocked
+                          ? ` | Terkunci ${escapeHtml(acc.locked_amount_formatted)} | Bebas ${escapeHtml(acc.free_amount_formatted)}`
+                          : " | Lihat Mutasi"
+                      }
+                    </div>
                   </div>
                   <strong class="num">${escapeHtml(acc.current_balance_formatted)}</strong>
-                </div>
-              `
-                )
+                </button>
+              `;
+                })
                 .join("")}
             </div>`
           : `<p class="text-muted" style="font-size:0.82rem;margin:0;">Tidak ada akun di filter ini. Ketuk <b>Kelola Dompet</b> untuk menambah akun.</p>`
@@ -414,9 +410,34 @@ function renderDashboardSummaryTab(body, data, rootContainer, app) {
     </section>
   `;
 
+  renderCashThreeLayersCard(body.querySelector("#dash-cash-layers-slot"), data.cash_three_layers, {
+    title: "Kas 3 Lapis",
+    subtitle: "Sumber kebenaran tunggal: Operasional + Pos Terkunci + Dana Bebas Murni.",
+    compact: true,
+    onLockFund: () =>
+      openLockedPocketModal({
+        pocket: null,
+        cashLayers: data.cash_three_layers,
+        accounts: allAccounts,
+        state,
+        onSaved: () => app.refreshAll(),
+      }),
+    onNavigateBudget: () => app.navigate("budget", { budgetSubTab: "planner" }),
+    onNavigatePockets: () => app.navigate("budget", { budgetSubTab: "pockets" }),
+  });
+
+  body.querySelectorAll("[data-dash-acc-mutasi]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      openAccountMutationsDrawer({
+        accountId: Number(btn.dataset.dashAccMutasi),
+        app,
+        onMutated: () => app.refreshAll(),
+      });
+    });
+  });
+
   body.querySelector("#btn-hero-planner")?.addEventListener("click", () => {
-    state.dashboardTab = "planner";
-    renderDashboardView(rootContainer, app);
+    app.navigate("budget", { budgetSubTab: "planner" });
   });
   body.querySelector("#btn-hero-edit-target")?.addEventListener("click", () => {
     openBudgetPeriodEditor(data.period, { onSaved: () => app.refreshAll() });
@@ -435,8 +456,7 @@ function renderDashboardSummaryTab(body, data, rootContainer, app) {
     });
   });
   body.querySelector("#btn-cat-adjust-slider")?.addEventListener("click", () => {
-    state.dashboardTab = "planner";
-    renderDashboardView(rootContainer, app);
+    app.navigate("budget", { budgetSubTab: "planner" });
   });
 
   body.querySelectorAll("[data-dw-filter]").forEach((btn) => {
@@ -446,24 +466,20 @@ function renderDashboardSummaryTab(body, data, rootContainer, app) {
     });
   });
   body.querySelector("#btn-dash-debts-card")?.addEventListener("click", () => {
-    app.navigate("wallets", { walletSubTab: "debts" });
+    app.navigate("transactions", { txSubTab: "talangan" });
   });
   body.querySelector("#btn-dash-qa-wallets")?.addEventListener("click", () => {
     app.navigate("wallets", { walletSubTab: "accounts" });
   });
   body.querySelector("#btn-dash-qa-pockets")?.addEventListener("click", () => {
-    app.navigate("wallets", { walletSubTab: "pockets" });
+    app.navigate("budget", { budgetSubTab: "pockets" });
   });
   body.querySelector("#btn-dash-qa-debts")?.addEventListener("click", () => {
-    app.navigate("wallets", { walletSubTab: "debts" });
-  });
-  body.querySelector("#btn-dash-qa-analytics")?.addEventListener("click", () => {
-    state.dashboardTab = "analytics";
-    renderDashboardView(rootContainer, app);
+    app.navigate("transactions", { txSubTab: "talangan" });
   });
 
   body.querySelector("#btn-dash-manage-recurring")?.addEventListener("click", () => {
-    app.navigate("transactions", { txSubTab: "recurring" });
+    app.navigate("settings", { settingsSubTab: "recurring" });
   });
 
   body.querySelectorAll("[data-dash-rec-record]").forEach((btn) => {

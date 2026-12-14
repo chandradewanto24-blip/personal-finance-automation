@@ -158,8 +158,34 @@ class LockedPocketSaveRequest(BaseModel):
     pocket_type: str = "savings_buffer"
     allocated_amount: int | float | str = 0
     account_id: int | None = None
+    source_account_id: int | None = None
     notes: str = ""
     is_active: bool = True
+
+
+class LockedPocketUseRequest(BaseModel):
+    amount: int | float | str
+    transaction_date: str | None = None
+    account_id: int | None = None
+    category_id: int | None = None
+    description: str = ""
+
+
+class DailyOverridesSaveRequest(BaseModel):
+    year: int
+    month: int
+    dates: list[str]
+    custom_amount: int | float | str | None = None
+    reset_to_auto: bool = False
+    notes: str = ""
+
+
+class DailyOverridePresetRequest(BaseModel):
+    year: int
+    month: int
+    preset_type: str = "weekday_weekend"
+    weekday_amount: int | float | str | None = None
+    weekend_amount: int | float | str | None = None
 
 
 class LoadDemoRequest(BaseModel):

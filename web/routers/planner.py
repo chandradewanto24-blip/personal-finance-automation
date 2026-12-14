@@ -78,6 +78,7 @@ def _serialize_planner_payload(
         )
 
     projection = service.get_projection_insights(year, month, as_of_date=ref_date)
+    cash_layers = service.get_cash_three_layers_summary(year, month, ref_date)
     total_from_accounts = sum_money(s["drawn_amount"] for s in funding_sources)
     locked_total = to_money_number(state.get("locked_pocket_total", 0))
     free_after = to_money_number(state.get("free_after_operational_and_locked", 0))
@@ -102,6 +103,7 @@ def _serialize_planner_payload(
             "locked_pocket_total_formatted": format_rupiah(locked_total),
             "free_after_operational_and_locked": free_after,
             "free_after_operational_and_locked_formatted": format_signed_rupiah(free_after),
+            "cash_three_layers": cash_layers,
             "category_allocations": category_allocations,
             "total_allocated_pct": int(state["total_allocated_pct"]),
             "presets": state["presets"],

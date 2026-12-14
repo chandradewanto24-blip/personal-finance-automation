@@ -24,6 +24,7 @@ from models.domain import (
     BudgetPeriod,
     Category,
     CategoryBreakdownItem,
+    DailyBudgetOverride,
     DailyBudgetSummary,
     ForecastSummary,
     KpiMetric,
@@ -144,10 +145,116 @@ def _filter_active_month_expenses(
     return eligible_by_day, reward_by_day, locked_by_day, active_month_txs
 
 
+def resolve_dynamic_daily_budget_plan(
+    period: BudgetPeriod,
+    daily_overrides: list[DailyBudgetOverride] | None = None,
+) -> dict[str, object]:
+    """Menghitung distribusi jatah harian dinamis dengan auto-rebalance agar total bulanan tetap 100% terjaga."""
+    cutoff_date = resolve_effective_start_date(
+        period.year, period.month, getattr(period, "effective_start_date", None)
+    )
+    all_dates = get_month_dates(period.year, period.month)
+    active_dates = [d for d in all_dates if d >= cutoff_date]
+    monthly_budget_d = max(Decimal("0.00"), to_money_decimal(period.monthly_budget))
+    default_daily_d = max(Decimal("0.00"), to_money_decimal(period.default_daily_budget))
+
+    active_overrides: dict[date, Decimal] = {}
+    override_notes: dict[date, str] = {}
+    for ov in daily_overrides or []:
+        if ov.year == period.year and ov.month == period.month and ov.target_date >= cutoff_date:
+            active_overrides[ov.target_date] = max(Decimal("0.00"), to_money_decimal(ov.custom_amount))
+            if getattr(ov, "notes", ""):
+                override_notes[ov.target_date] = str(ov.notes)
+
+    if not active_overrides:
+        daily_base_by_date = {d: default_daily_d for d in active_dates}
+        return {
+            "daily_base_by_date": daily_base_by_date,
+            "override_dates": set(),
+            "override_notes": {},
+            "override_count": 0,
+            "override_total": 0,
+            "active_days_count": len(active_dates),
+            "non_override_active_days": len(active_dates),
+            "remaining_for_non_overrides": to_money_number(monthly_budget_d),
+            "auto_rebalanced_daily_amount": to_money_number(default_daily_d),
+            "total_planned_monthly": to_money_number(sum(daily_base_by_date.values(), Decimal("0.00"))),
+            "is_over_allocated": False,
+            "over_allocated_amount": 0,
+            "warning_message": None,
+        }
+
+    override_dates = set(active_overrides.keys())
+    non_override_dates = [d for d in active_dates if d not in active_overrides]
+    override_total_d = sum(active_overrides.values(), Decimal("0.00"))
+    remaining_d = monthly_budget_d - override_total_d
+    is_over_allocated = override_total_d > monthly_budget_d
+    over_allocated_d = max(Decimal("0.00"), override_total_d - monthly_budget_d)
+
+    daily_base_by_date: dict[date, Decimal] = {}
+    for d in override_dates:
+        daily_base_by_date[d] = active_overrides[d]
+
+    auto_rebalanced_base_d = Decimal("0.00")
+    if non_override_dates and remaining_d > Decimal("0.00"):
+        n_rem = len(non_override_dates)
+        if remaining_d == remaining_d.to_integral_value():
+            q_int = int(remaining_d) // n_rem
+            rem_rp = int(remaining_d) - (q_int * n_rem)
+            auto_rebalanced_base_d = Decimal(q_int)
+            for idx, d in enumerate(non_override_dates):
+                extra = 1 if idx >= (n_rem - rem_rp) else 0
+                daily_base_by_date[d] = Decimal(q_int + extra)
+        else:
+            q_d = (remaining_d / Decimal(n_rem)).quantize(Decimal("0.01"), rounding=ROUND_FLOOR)
+            diff_cents = int(
+                ((remaining_d - (q_d * Decimal(n_rem))) * Decimal(100)).to_integral_value(rounding=ROUND_FLOOR)
+            )
+            auto_rebalanced_base_d = q_d
+            for idx, d in enumerate(non_override_dates):
+                extra_d = Decimal("0.01") if idx >= (n_rem - diff_cents) else Decimal("0.00")
+                daily_base_by_date[d] = q_d + extra_d
+    else:
+        for d in non_override_dates:
+            daily_base_by_date[d] = Decimal("0.00")
+
+    warning_message: str | None = None
+    if is_over_allocated:
+        warning_message = (
+            f"Total jatah custom ({format_rupiah(override_total_d)}) melebihi target bulanan "
+            f"({format_rupiah(monthly_budget_d)}) sebesar {format_rupiah(over_allocated_d)}. "
+            "Sisa hari otomatis menjadi Rp0 agar batas bulanan tetap terjaga."
+        )
+    elif len(non_override_dates) == 0 and override_total_d < monthly_budget_d:
+        unused_d = monthly_budget_d - override_total_d
+        warning_message = (
+            f"Seluruh {len(active_dates)} hari aktif dikunci custom; masih ada {format_rupiah(unused_d)} "
+            "dari target bulanan yang belum dialokasikan."
+        )
+
+    return {
+        "daily_base_by_date": daily_base_by_date,
+        "override_dates": override_dates,
+        "override_notes": override_notes,
+        "override_count": len(override_dates),
+        "override_total": to_money_number(override_total_d),
+        "active_days_count": len(active_dates),
+        "non_override_active_days": len(non_override_dates),
+        "remaining_for_non_overrides": to_money_number(max(Decimal("0.00"), remaining_d)),
+        "auto_rebalanced_daily_amount": to_money_number(auto_rebalanced_base_d),
+        "total_planned_monthly": to_money_number(sum(daily_base_by_date.values(), Decimal("0.00"))),
+        "is_over_allocated": is_over_allocated,
+        "over_allocated_amount": to_money_number(over_allocated_d),
+        "warning_message": warning_message,
+    }
+
+
 def calculate_daily_summaries(
     period: BudgetPeriod,
     transactions: list[Transaction],
     as_of_date: date,
+    *,
+    daily_overrides: list[DailyBudgetOverride] | None = None,
 ) -> list[DailyBudgetSummary]:
     """Menghitung rangkaian rollover harian untuk seluruh hari kalender pada bulan aktif."""
     eligible_by_day, reward_by_day, locked_by_day, _ = _filter_active_month_expenses(
@@ -160,12 +267,16 @@ def calculate_daily_summaries(
         period.year, period.month, as_of_date, effective_start_date=cutoff_date
     )
 
+    dynamic_plan = resolve_dynamic_daily_budget_plan(period, daily_overrides)
+    daily_base_by_date: dict[date, Decimal] = dynamic_plan["daily_base_by_date"]  # type: ignore[assignment]
+    override_dates: set[date] = dynamic_plan["override_dates"]  # type: ignore[assignment]
+
     summaries: list[DailyBudgetSummary] = []
     opening_rollover_d = Decimal("0.00")
     cumulative_eligible_d = Decimal("0.00")
 
     monthly_budget_d = to_money_decimal(period.monthly_budget)
-    daily_base_d = to_money_decimal(period.default_daily_budget)
+    default_daily_base_d = to_money_decimal(period.default_daily_budget)
     release_pct = int(getattr(period, "rollover_release_percentage", 100))
     raw_cap = getattr(period, "max_daily_rollover_cap", None)
     daily_rollover_cap_d = (
@@ -208,10 +319,12 @@ def calculate_daily_summaries(
                     rollover_guardrail_applied=False,
                     is_before_cutoff=True,
                     locked_pocket_spending_today=to_money_number(locked_today_d),
+                    is_custom_override=False,
                 )
             )
             continue
 
+        daily_base_d = daily_base_by_date.get(day_date, default_daily_base_d)
         is_elapsed = period_status == "past" or (
             period_status == "current" and day_date <= as_of_date
         )
@@ -325,6 +438,7 @@ def calculate_daily_summaries(
                 rollover_guardrail_applied=rollover_guardrail_applied,
                 is_before_cutoff=False,
                 locked_pocket_spending_today=to_money_number(locked_today_d),
+                is_custom_override=(day_date in override_dates),
             )
         )
 

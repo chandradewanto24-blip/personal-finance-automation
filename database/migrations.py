@@ -1319,6 +1319,30 @@ def _apply_migration_008_automation_recurring_and_recon_fix(conn: sqlite3.Connec
     )
 
 
+def _apply_migration_009_session2_features(conn: sqlite3.Connection) -> None:
+    """Migrasi 009 (Sesi 2): Tabel override jatah harian custom per tanggal di Kalender."""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS daily_budget_overrides (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            year INTEGER NOT NULL,
+            month INTEGER NOT NULL CHECK (month BETWEEN 1 AND 12),
+            target_date TEXT NOT NULL,
+            custom_amount NUMERIC NOT NULL CHECK (custom_amount >= 0),
+            notes TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL,
+            UNIQUE (year, month, target_date)
+        );
+        """
+    )
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_daily_budget_overrides_ym
+        ON daily_budget_overrides (year, month, target_date);
+        """
+    )
+
+
 PYTHON_MIGRATIONS: tuple[tuple[str, str, object], ...] = (
     ("002", "add_period_closing_fields", _apply_migration_002_period_closing),
     ("003", "add_phase2_ledger_and_automation", _apply_migration_003_phase2_ledger),
@@ -1327,6 +1351,7 @@ PYTHON_MIGRATIONS: tuple[tuple[str, str, object], ...] = (
     ("006", "precision_fintech_upgrade", _apply_migration_006_precision_fintech_upgrade),
     ("007", "person_profiles_and_netting", _apply_migration_007_person_profiles_and_netting),
     ("008", "automation_recurring_and_recon_fix", _apply_migration_008_automation_recurring_and_recon_fix),
+    ("009", "session2_dynamic_daily_overrides", _apply_migration_009_session2_features),
 )
 
 

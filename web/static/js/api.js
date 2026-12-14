@@ -95,17 +95,23 @@ export const api = {
   saveBudgetPlanner(year, month, body) {
     return request("PUT", `/api/budget-planner/${year}/${month}`, body);
   },
-  listLockedPockets() {
-    return request("GET", "/api/locked-pockets");
+  listLockedPockets(params = {}) {
+    return request("GET", `/api/locked-pockets${buildQuery(params)}`);
   },
-  createLockedPocket(body) {
-    return request("POST", "/api/locked-pockets", body);
+  createLockedPocket(body, params = {}) {
+    return request("POST", `/api/locked-pockets${buildQuery(params)}`, body);
   },
-  updateLockedPocket(id, body) {
-    return request("PUT", `/api/locked-pockets/${id}`, body);
+  updateLockedPocket(id, body, params = {}) {
+    return request("PUT", `/api/locked-pockets/${id}${buildQuery(params)}`, body);
   },
-  deleteLockedPocket(id) {
-    return request("DELETE", `/api/locked-pockets/${id}`);
+  useLockedPocket(id, body, params = {}) {
+    return request("POST", `/api/locked-pockets/${id}/use${buildQuery(params)}`, body);
+  },
+  releaseLockedPocket(id, params = {}) {
+    return request("POST", `/api/locked-pockets/${id}/release${buildQuery(params)}`, {});
+  },
+  deleteLockedPocket(id, params = {}) {
+    return request("DELETE", `/api/locked-pockets/${id}${buildQuery(params)}`);
   },
 
   /* Kalender */
@@ -114,6 +120,12 @@ export const api = {
   },
   getCalendarDay(params) {
     return request("GET", `/api/calendar/day${buildQuery(params)}`);
+  },
+  saveCalendarOverrides(body) {
+    return request("PUT", "/api/calendar/overrides", body);
+  },
+  applyCalendarPreset(body) {
+    return request("POST", "/api/calendar/overrides/preset", body);
   },
 
   /* Catat Cepat, Scan Struk & Transaksi */
@@ -226,6 +238,9 @@ export const api = {
   getWallets(params) {
     return request("GET", `/api/wallets${buildQuery(params)}`);
   },
+  getAccountMutations(accountId, params = {}) {
+    return request("GET", `/api/wallets/accounts/${accountId}/mutations${buildQuery(params)}`);
+  },
   createAccount(body) {
     return request("POST", "/api/wallets/accounts", body);
   },
@@ -246,6 +261,9 @@ export const api = {
   },
   createTransfer(body) {
     return request("POST", "/api/wallets/transfers", body);
+  },
+  updateTransfer(id, body) {
+    return request("PUT", `/api/wallets/transfers/${id}`, body);
   },
   deleteTransfer(id) {
     return request("DELETE", `/api/wallets/transfers/${id}`);

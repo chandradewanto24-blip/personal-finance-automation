@@ -39,7 +39,7 @@ def test_healthz_and_spa_index_served(web_client) -> None:
     assert "text/html" in home.headers["content-type"]
     assert "Catatan Keuangan" in home.text
     assert 'data-menu="dashboard"' in home.text
-    assert 'data-menu="calendar"' in home.text
+    assert 'data-menu="budget"' in home.text
     assert 'data-menu="transactions"' in home.text
     assert 'data-menu="wallets"' in home.text
     assert 'data-menu="settings"' in home.text

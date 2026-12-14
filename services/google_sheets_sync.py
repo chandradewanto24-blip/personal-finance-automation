@@ -50,6 +50,7 @@ from models.domain import (
     BalanceReconciliation,
     BudgetAllocation,
     BudgetFundingSource,
+    DailyBudgetOverride,
     RecurringOccurrence,
     WealthAssetMovement,
 )
@@ -180,6 +181,7 @@ BUDGET_ALLOC_HEADERS: list[str] = [
 ]
 
 SECTION_FUNDING_MARKER = "SUMBER_DANA_BUDGET"
+SECTION_DAILY_OVERRIDES_MARKER = "JATAH_HARIAN_CUSTOM"
 
 LOCKED_POCKET_HEADERS: list[str] = [
     "Nama Pos",
@@ -335,6 +337,7 @@ REASON_TABS_MAP: dict[str, tuple[str, ...]] = {
     "delete_income": (TAB_SUMMARY, TAB_CALENDAR, TAB_TRANSACTIONS, TAB_ACCOUNTS),
     "restore_income": (TAB_SUMMARY, TAB_CALENDAR, TAB_TRANSACTIONS, TAB_ACCOUNTS),
     "create_transfer": (TAB_SUMMARY, TAB_CALENDAR, TAB_TRANSACTIONS, TAB_ACCOUNTS),
+    "update_transfer": (TAB_SUMMARY, TAB_CALENDAR, TAB_TRANSACTIONS, TAB_ACCOUNTS),
     "delete_transfer": (TAB_SUMMARY, TAB_CALENDAR, TAB_TRANSACTIONS, TAB_ACCOUNTS),
     "disburse_reward": (TAB_SUMMARY, TAB_CALENDAR, TAB_TRANSACTIONS, TAB_ACCOUNTS),
     "save_budget_period": (TAB_SUMMARY, TAB_CALENDAR, TAB_SETTINGS),
@@ -342,6 +345,7 @@ REASON_TABS_MAP: dict[str, tuple[str, ...]] = {
     "close_period": (TAB_SUMMARY, TAB_CALENDAR, TAB_SETTINGS),
     "reopen_period": (TAB_SUMMARY, TAB_CALENDAR, TAB_SETTINGS),
     "save_budget_planner": (TAB_SUMMARY, TAB_CALENDAR, TAB_SETTINGS, TAB_BUDGET_ALLOC),
+    "save_daily_overrides": (TAB_SUMMARY, TAB_CALENDAR, TAB_BUDGET_ALLOC),
     "save_defaults": (TAB_SETTINGS,),
     "ai_config": (TAB_SETTINGS,),
     "save_checkup_assumptions": (TAB_SETTINGS,),
@@ -1315,6 +1319,20 @@ def _build_sheet_payloads(
                     to_money_number(src.drawn_amount),
                 ]
             )
+        daily_overrides = service.list_all_daily_overrides()
+        alloc_rows.append([])
+        alloc_rows.append([SECTION_DAILY_OVERRIDES_MARKER])
+        alloc_rows.append(["Bulan", "Tahun", "Tanggal", "Jatah Custom", "Catatan"])
+        for ov in daily_overrides:
+            alloc_rows.append(
+                [
+                    int(ov.month),
+                    int(ov.year),
+                    ov.target_date.isoformat(),
+                    to_money_number(ov.custom_amount),
+                    _clean_text(ov.notes),
+                ]
+            )
         result[TAB_BUDGET_ALLOC] = alloc_rows
 
     # ------------------------------------------------------------------
@@ -1781,10 +1799,13 @@ def _parse_recurring_from_settings(rows: list[list[str]]) -> tuple[list[dict[str
     return templates, occurrences
 
 
-def _parse_budget_alloc_sheet(rows: list[list[str]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Mengurai tab Alokasi_Budget menjadi (category_allocations, funding_sources)."""
+def _parse_budget_alloc_sheet(
+    rows: list[list[str]],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    """Mengurai tab Alokasi_Budget menjadi (category_allocations, funding_sources, daily_overrides)."""
     allocs: list[dict[str, Any]] = []
     sources: list[dict[str, Any]] = []
+    overrides: list[dict[str, Any]] = []
     section = "allocs"
     skip_next = False
 
@@ -1795,6 +1816,10 @@ def _parse_budget_alloc_sheet(rows: list[list[str]]) -> tuple[list[dict[str, Any
         first = row[0]
         if first == SECTION_FUNDING_MARKER:
             section = "sources"
+            skip_next = True
+            continue
+        if first == SECTION_DAILY_OVERRIDES_MARKER:
+            section = "overrides"
             skip_next = True
             continue
         if idx == 0 and first.lower() == "bulan":
@@ -1808,6 +1833,24 @@ def _parse_budget_alloc_sheet(rows: list[list[str]]) -> tuple[list[dict[str, Any
         year = _parse_int_cell(row[1] if len(row) > 1 else "", default=0)
         if month is None or not (2000 <= year <= 2100):
             continue
+
+        if section == "overrides":
+            tdate = _parse_date_cell(row[2] if len(row) > 2 else "")
+            if tdate is None:
+                continue
+            cust_amt = max(0, _parse_amount_cell(row[3] if len(row) > 3 else "0", default=0))
+            note = _clean_text(row[4] if len(row) > 4 else "")
+            overrides.append(
+                {
+                    "year": year,
+                    "month": month,
+                    "target_date": tdate,
+                    "custom_amount": cust_amt,
+                    "notes": note,
+                }
+            )
+            continue
+
         label = _clean_text(row[2] if len(row) > 2 else "")
         pct = min(100, max(0, _parse_int_cell(row[3] if len(row) > 3 else "0", default=0)))
         amt = max(0, _parse_amount_cell(row[4] if len(row) > 4 else "0", default=0))
@@ -1818,7 +1861,7 @@ def _parse_budget_alloc_sheet(rows: list[list[str]]) -> tuple[list[dict[str, Any
         else:
             sources.append({"year": year, "month": month, "account": label, "percentage": pct, "drawn_amount": amt})
 
-    return allocs, sources
+    return allocs, sources, overrides
 
 
 def _parse_locked_pockets_sheet(rows: list[list[str]]) -> list[dict[str, Any]]:
@@ -2478,6 +2521,7 @@ def _clear_sqlite_operational_tables(db_path: Path) -> None:
         conn.execute("DELETE FROM split_bills;")
         conn.execute("DELETE FROM budget_funding_sources;")
         conn.execute("DELETE FROM budget_allocations;")
+        conn.execute("DELETE FROM daily_budget_overrides;")
         conn.execute("DELETE FROM balance_reconciliations;")
         conn.execute("DELETE FROM account_transfers;")
         conn.execute("DELETE FROM income_entries;")
@@ -2520,6 +2564,7 @@ def _clear_postgres_operational_tables() -> None:
         cur.execute("DELETE FROM public.split_bills;")
         cur.execute("DELETE FROM public.budget_funding_sources;")
         cur.execute("DELETE FROM public.budget_allocations;")
+        cur.execute("DELETE FROM public.daily_budget_overrides;")
         cur.execute("DELETE FROM public.balance_reconciliations;")
         cur.execute("DELETE FROM public.account_transfers;")
         cur.execute("DELETE FROM public.income_entries;")
@@ -2695,7 +2740,7 @@ def pull_from_sheets(
             parsed_periods, parsed_categories, meta_map = _parse_settings_sheet(raw_settings)
             parsed_accounts = _parse_accounts_sheet(raw_accounts)
             parsed_txs = _parse_transactions_sheet(raw_txs)
-            parsed_allocs, parsed_sources = _parse_budget_alloc_sheet(raw_allocs)
+            parsed_allocs, parsed_sources, parsed_overrides = _parse_budget_alloc_sheet(raw_allocs)
             parsed_pockets = _parse_locked_pockets_sheet(raw_pockets)
             parsed_reimbs = _parse_reimbursements_sheet(raw_reimbs)
             parsed_profiles = _parse_person_profiles_section(raw_reimbs)
@@ -2959,6 +3004,21 @@ def pull_from_sheets(
                     )
                 for (sy, sm), items in sources_by_ym.items():
                     svc.planner_repo.replace_funding_sources(sy, sm, items)
+
+                overrides_by_ym: dict[tuple[int, int], list[DailyBudgetOverride]] = {}
+                for ov in parsed_overrides:
+                    overrides_by_ym.setdefault((ov["year"], ov["month"]), []).append(
+                        DailyBudgetOverride(
+                            id=None,
+                            year=ov["year"],
+                            month=ov["month"],
+                            target_date=ov["target_date"],
+                            custom_amount=ov["custom_amount"],
+                            notes=ov["notes"],
+                        )
+                    )
+                for (oy, om), ov_items in overrides_by_ym.items():
+                    svc.planner_repo.upsert_daily_overrides(oy, om, ov_items)
 
             # 4c0. Pulihkan profil orang beserta alias sebelum Split Bill dan Utang/Piutang
             if svc.person_profile_repo is not None:

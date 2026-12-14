@@ -36,6 +36,7 @@ from models.domain import (
     BudgetFundingSource,
     BudgetPeriod,
     Category,
+    DailyBudgetOverride,
     DashboardSnapshot,
     FinancialGoal,
     FinancialGoalContribution,
@@ -134,6 +135,7 @@ from services.budget_engine import (
     calculate_monthly_summary,
     calculate_projection_insights,
     calculate_weekly_summaries,
+    resolve_dynamic_daily_budget_plan,
 )
 from services.person_ledger import (
     build_person_ledger,
@@ -156,6 +158,7 @@ from services.wealth_engine import (
 from utils.date_utils import (
     get_days_in_month,
     get_month_date_range,
+    get_month_dates,
     get_today_wib,
     resolve_active_days_count,
     resolve_effective_start_date,
@@ -163,6 +166,7 @@ from utils.date_utils import (
     shift_year_month,
 )
 from utils.formatting import (
+    format_indonesian_date,
     format_month_year,
     format_rupiah,
     format_signed_rupiah,
@@ -906,6 +910,68 @@ class BudgetControlService:
             )
         return repo.delete(pocket_id)
 
+    def use_locked_pocket(
+        self,
+        pocket_id: int,
+        *,
+        amount: MoneyAmount,
+        transaction_date: date | str | None = None,
+        account_id: int | None = None,
+        category_id: int | None = None,
+        description: str = "",
+    ) -> tuple[Transaction, LockedPocket]:
+        """Mencatat pemakaian dana Pos Terkunci: memotong saldo dompet + sisa pos tanpa menyentuh budget harian."""
+        repo = self._require_locked_pocket_repo()
+        pocket = repo.get_by_id(pocket_id)
+        if pocket is None:
+            raise LookupError("Pos Terkunci tidak ditemukan.")
+        target_account_id = account_id if account_id is not None else pocket.account_id
+        if target_account_id is None:
+            raise ValidationError("Pilih dompet/rekening sumber dana untuk mencatat pemakaian Pos Terkunci.")
+        cat_id = category_id if category_id is not None else self._resolve_default_expense_category_id()
+        tx_date = (
+            validate_date_value(transaction_date, "Tanggal pemakaian pos")
+            if transaction_date is not None and str(transaction_date).strip()
+            else get_today_wib()
+        )
+        desc = validate_description(description) or f"Pakai Pos Terkunci: {pocket.name}"
+        tx = self.record_expense(
+            transaction_date=tx_date,
+            amount=amount,
+            category_id=cat_id,
+            description=desc[:200],
+            is_reward=False,
+            is_complete=True,
+            account_id=target_account_id,
+            locked_pocket_id=pocket_id,
+        )
+        updated_pocket = repo.get_by_id(pocket_id) or pocket
+        return tx, updated_pocket
+
+    def release_locked_pocket(self, pocket_id: int) -> dict[str, Any]:
+        """Menutup Pos Terkunci dan mengembalikan sisa alokasi yang belum terpakai ke Dana Bebas Murni."""
+        repo = self._require_locked_pocket_repo()
+        existing = repo.get_by_id(pocket_id)
+        if existing is None:
+            raise LookupError("Pos Terkunci tidak ditemukan.")
+        released_d = max(Decimal("0.00"), to_money_decimal(existing.remaining_amount))
+        spent_d = max(Decimal("0.00"), to_money_decimal(existing.spent_amount))
+        updated = repo.update(
+            LockedPocket(
+                id=pocket_id,
+                name=existing.name,
+                pocket_type=existing.pocket_type,
+                allocated_amount=to_money_number(spent_d),
+                account_id=existing.account_id,
+                notes=existing.notes,
+                is_active=False,
+            )
+        )
+        return {
+            "pocket": updated,
+            "released_amount": to_money_number(released_d),
+        }
+
     # ------------------------------------------------------------------
     # Transactions (Create, Read, Update, Soft Delete, Restore)
     # ------------------------------------------------------------------
@@ -1272,6 +1338,106 @@ class BudgetControlService:
             active_payables_total=to_money_number(active_pay_d),
         )
 
+    def get_cash_three_layers_summary(
+        self,
+        year: int | None = None,
+        month: int | None = None,
+        as_of_date: date | None = None,
+    ) -> dict[str, Any]:
+        """Sumber kebenaran tunggal Kas 3 Lapis:
+        total_saldo_kas = sisa_budget_operasional + sisa_pos_terkunci + dana_bebas_murni.
+        """
+        ref_date = as_of_date or get_today_wib()
+        y = year if year is not None else ref_date.year
+        m = month if month is not None else ref_date.month
+
+        ledger = self.get_ledger_summary()
+        active_pockets = self.list_locked_pockets(active_only=True)
+        total_saldo_kas_d = to_money_decimal(ledger.total_net_worth)
+        sisa_pos_terkunci_d = sum(
+            (to_money_decimal(p.remaining_amount) for p in active_pockets),
+            Decimal("0.00"),
+        )
+
+        period_obj = self.get_budget_period(y, m)
+        period_exists = period_obj is not None
+        if period_obj is not None:
+            cutoff = resolve_effective_start_date(y, m, period_obj.effective_start_date)
+            _, p_status = resolve_elapsed_days(y, m, ref_date, effective_start_date=cutoff)
+            txs = self.list_month_transactions(y, m, include_deleted=False)
+            eligible_spent_d = Decimal("0.00")
+            if p_status != "future":
+                for tx in txs:
+                    if (
+                        tx.deleted_at is None
+                        and tx.transaction_type == "expense"
+                        and not tx.is_reward
+                        and getattr(tx, "locked_pocket_id", None) is None
+                        and tx.transaction_date >= cutoff
+                        and (p_status == "past" or tx.transaction_date <= ref_date)
+                    ):
+                        eligible_spent_d += to_money_decimal(tx.amount)
+            monthly_target_d = max(Decimal("0.00"), to_money_decimal(period_obj.monthly_budget))
+            sisa_budget_operasional_d = max(Decimal("0.00"), monthly_target_d - eligible_spent_d)
+        else:
+            sisa_budget_operasional_d = Decimal("0.00")
+
+        dana_bebas_murni_d = total_saldo_kas_d - sisa_budget_operasional_d - sisa_pos_terkunci_d
+        is_cash_deficit = dana_bebas_murni_d < Decimal("0.00")
+
+        # Perincian per dompet untuk badge `Terkunci RpX | Bebas RpY`
+        locked_by_acc: dict[int, Decimal] = {}
+        count_by_acc: dict[int, int] = {}
+        for p in active_pockets:
+            if p.account_id is not None:
+                aid = int(p.account_id)
+                locked_by_acc[aid] = locked_by_acc.get(aid, Decimal("0.00")) + max(
+                    Decimal("0.00"), to_money_decimal(p.remaining_amount)
+                )
+                count_by_acc[aid] = count_by_acc.get(aid, 0) + 1
+
+        account_breakdown: dict[int, dict[str, Any]] = {}
+        for acc in ledger.accounts:
+            if acc.id is None:
+                continue
+            aid = int(acc.id)
+            bal_d = to_money_decimal(acc.current_balance)
+            l_d = locked_by_acc.get(aid, Decimal("0.00"))
+            f_d = bal_d - l_d
+            account_breakdown[aid] = {
+                "locked_amount": to_money_number(l_d),
+                "locked_amount_formatted": format_rupiah(l_d),
+                "free_amount": to_money_number(f_d),
+                "free_amount_formatted": format_signed_rupiah(f_d) if f_d < Decimal("0.00") else format_rupiah(f_d),
+                "linked_pocket_count": count_by_acc.get(aid, 0),
+                "is_deficit": f_d < Decimal("0.00"),
+            }
+
+        return {
+            "year": y,
+            "month": m,
+            "reference_date": ref_date.isoformat(),
+            "period_exists": period_exists,
+            "total_saldo_kas": to_money_number(total_saldo_kas_d),
+            "total_saldo_kas_formatted": format_rupiah(total_saldo_kas_d),
+            "sisa_budget_operasional": to_money_number(sisa_budget_operasional_d),
+            "sisa_budget_operasional_formatted": format_rupiah(sisa_budget_operasional_d),
+            "sisa_pos_terkunci": to_money_number(sisa_pos_terkunci_d),
+            "sisa_pos_terkunci_formatted": format_rupiah(sisa_pos_terkunci_d),
+            "dana_bebas_murni": to_money_number(dana_bebas_murni_d),
+            "dana_bebas_murni_formatted": (
+                format_signed_rupiah(dana_bebas_murni_d)
+                if is_cash_deficit
+                else format_rupiah(dana_bebas_murni_d)
+            ),
+            "is_cash_deficit": is_cash_deficit,
+            "deficit_amount": to_money_number(abs(dana_bebas_murni_d)) if is_cash_deficit else 0,
+            "deficit_amount_formatted": (
+                format_rupiah(abs(dana_bebas_murni_d)) if is_cash_deficit else format_rupiah(0)
+            ),
+            "account_breakdown": account_breakdown,
+        }
+
     def record_income(
         self,
         *,
@@ -1516,6 +1682,460 @@ class BudgetControlService:
         if deleted:
             self._recalculate_accounts(existing.from_account_id, existing.to_account_id)
         return deleted
+
+    def update_transfer(
+        self,
+        transfer_id: int,
+        *,
+        from_account_id: int,
+        to_account_id: int,
+        transfer_date: date | str,
+        amount: MoneyAmount,
+        fee_amount: MoneyAmount = 0,
+        notes: str = "",
+    ) -> AccountTransfer:
+        """Memperbarui transfer antar-akun beserta biaya admin dan menghitung ulang kedua rekening."""
+        account_repo, _, transfer_repo, _ = self._require_ledger_repos()
+        existing = transfer_repo.get_by_id(transfer_id)
+        if existing is None:
+            raise LookupError("Catatan transfer tidak ditemukan.")
+
+        validated = validate_transfer_input(
+            from_account_id=from_account_id,
+            to_account_id=to_account_id,
+            transfer_date=transfer_date,
+            amount=amount,
+            fee_amount=fee_amount,
+            notes=notes,
+        )
+        from_acc = account_repo.get_by_id(validated["from_account_id"])
+        to_acc = account_repo.get_by_id(validated["to_account_id"])
+        if from_acc is None or not from_acc.is_active:
+            raise ValidationError("Akun asal transfer tidak ditemukan atau tidak aktif.")
+        if to_acc is None or not to_acc.is_active:
+            raise ValidationError("Akun tujuan transfer tidak ditemukan atau tidak aktif.")
+
+        tr_date: date = validated["transfer_date"]
+        fee_tx_id = existing.fee_transaction_id
+        existing_fee_tx = (
+            self.transaction_repo.get_by_id(fee_tx_id, include_deleted=False)
+            if fee_tx_id is not None
+            else None
+        )
+
+        if validated["fee_amount"] > 0:
+            self._assert_period_is_open(
+                tr_date.year, tr_date.month, "mengubah biaya admin transfer"
+            )
+            fee_cat_id = self._resolve_transfer_fee_category_id()
+            fee_desc = f"Biaya admin transfer {from_acc.name} ke {to_acc.name}"
+            if validated["notes"]:
+                fee_desc = f"{fee_desc} ({validated['notes']})"
+            if existing_fee_tx is not None and existing_fee_tx.id is not None:
+                self._assert_period_is_open(
+                    existing_fee_tx.transaction_date.year,
+                    existing_fee_tx.transaction_date.month,
+                    "mengubah biaya admin transfer",
+                )
+                self.transaction_repo.update(
+                    Transaction(
+                        id=existing_fee_tx.id,
+                        transaction_date=tr_date,
+                        transaction_type="expense",
+                        amount=validated["fee_amount"],
+                        category_id=fee_cat_id,
+                        description=fee_desc[:200],
+                        is_reward=False,
+                        is_complete=True,
+                        account_id=validated["from_account_id"],
+                    )
+                )
+            else:
+                new_fee_tx = self.transaction_repo.create(
+                    Transaction(
+                        id=None,
+                        transaction_date=tr_date,
+                        transaction_type="expense",
+                        amount=validated["fee_amount"],
+                        category_id=fee_cat_id,
+                        description=fee_desc[:200],
+                        is_reward=False,
+                        is_complete=True,
+                        account_id=validated["from_account_id"],
+                    )
+                )
+                fee_tx_id = new_fee_tx.id
+        elif existing_fee_tx is not None and existing_fee_tx.id is not None:
+            self._assert_period_is_open(
+                existing_fee_tx.transaction_date.year,
+                existing_fee_tx.transaction_date.month,
+                "menghapus biaya admin transfer",
+            )
+            self.transaction_repo.soft_delete(existing_fee_tx.id)
+            fee_tx_id = None
+
+        updated = transfer_repo.update(
+            AccountTransfer(
+                id=transfer_id,
+                from_account_id=validated["from_account_id"],
+                to_account_id=validated["to_account_id"],
+                transfer_date=tr_date,
+                amount=validated["amount"],
+                fee_amount=validated["fee_amount"],
+                notes=validated["notes"],
+                fee_transaction_id=fee_tx_id,
+            )
+        )
+        self._recalculate_accounts(
+            existing.from_account_id,
+            existing.to_account_id,
+            updated.from_account_id,
+            updated.to_account_id,
+        )
+        return updated
+
+    def get_account_mutations(
+        self,
+        account_id: int,
+        *,
+        year: int | None = None,
+        month: int | None = None,
+        mutation_type: str = "all",
+    ) -> dict[str, Any]:
+        """Menghasilkan mutasi kronologis bergaya m-Banking lengkap untuk satu rekening."""
+        account_repo, income_repo, transfer_repo, recon_repo = self._require_ledger_repos()
+        account = account_repo.get_by_id(account_id)
+        if account is None:
+            raise LookupError("Rekening/dompet tidak ditemukan.")
+
+        raw_events: list[dict[str, Any]] = []
+
+        # 1. Pengeluaran (`transactions` yang terhubung ke rekening ini)
+        all_txs = self.transaction_repo.list_by_date_range(
+            date(2000, 1, 1), date(2100, 12, 31), include_deleted=False
+        )
+        for tx in all_txs:
+            if tx.account_id != account_id or tx.deleted_at is not None:
+                continue
+            is_locked = getattr(tx, "locked_pocket_id", None) is not None
+            if is_locked:
+                kind = "locked"
+                badge = f"Pos: {getattr(tx, 'locked_pocket_name', '') or 'Terkunci'}"
+            elif tx.is_reward:
+                kind = "reward"
+                badge = "Reward"
+            else:
+                kind = "expense"
+                badge = tx.category_name or "Pengeluaran"
+            amt = to_money_number(tx.amount)
+            raw_events.append(
+                {
+                    "date": tx.transaction_date,
+                    "sort_order": 40,
+                    "entity_type": "transaction",
+                    "entity_id": tx.id,
+                    "parent_id": None,
+                    "kind": kind,
+                    "badge": badge,
+                    "title": tx.description or tx.category_name or "Pengeluaran",
+                    "subtitle": f"{tx.category_name or 'Tanpa Kategori'}",
+                    "delta_amount": -amt,
+                    "editable": True,
+                    "deletable": True,
+                }
+            )
+
+        # 2. Pemasukan (`income_entries`)
+        all_incomes = income_repo.list_by_date_range(date(2000, 1, 1), date(2100, 12, 31), include_deleted=False)
+        for inc in all_incomes:
+            if inc.account_id != account_id or inc.is_deleted:
+                continue
+            amt = to_money_number(inc.amount)
+            raw_events.append(
+                {
+                    "date": inc.entry_date,
+                    "sort_order": 10,
+                    "entity_type": "income",
+                    "entity_id": inc.id,
+                    "parent_id": None,
+                    "kind": "income",
+                    "badge": "Pemasukan",
+                    "title": inc.source or "Pemasukan",
+                    "subtitle": inc.notes or "Kas masuk rekening",
+                    "delta_amount": amt,
+                    "editable": False,
+                    "deletable": True,
+                }
+            )
+
+        # 3. Transfer Masuk & Keluar (`account_transfers`)
+        all_transfers = transfer_repo.list_all()
+        for tr in all_transfers:
+            if tr.from_account_id != account_id and tr.to_account_id != account_id:
+                continue
+            amt = to_money_number(tr.amount)
+            from_name = tr.from_account_name or f"Akun #{tr.from_account_id}"
+            to_name = tr.to_account_name or f"Akun #{tr.to_account_id}"
+            fee_v = to_money_number(tr.fee_amount)
+            fee_note = f" | Admin {format_rupiah(fee_v)}" if fee_v > 0 else ""
+            if tr.from_account_id == account_id:
+                raw_events.append(
+                    {
+                        "date": tr.transfer_date,
+                        "sort_order": 30,
+                        "entity_type": "transfer",
+                        "entity_id": tr.id,
+                        "parent_id": None,
+                        "kind": "transfer",
+                        "badge": "Transfer Keluar",
+                        "title": f"{from_name} -> {to_name}",
+                        "subtitle": (tr.notes or "Pindah dana antar rekening") + fee_note,
+                        "delta_amount": -amt,
+                        "editable": True,
+                        "deletable": True,
+                    }
+                )
+            if tr.to_account_id == account_id:
+                raw_events.append(
+                    {
+                        "date": tr.transfer_date,
+                        "sort_order": 20,
+                        "entity_type": "transfer",
+                        "entity_id": tr.id,
+                        "parent_id": None,
+                        "kind": "transfer",
+                        "badge": "Transfer Masuk",
+                        "title": f"{from_name} -> {to_name}",
+                        "subtitle": (tr.notes or "Terima transfer antar rekening") + fee_note,
+                        "delta_amount": amt,
+                        "editable": True,
+                        "deletable": True,
+                    }
+                )
+
+        # 4. Cocokkan Saldo (`balance_reconciliations`)
+        for rec in recon_repo.list_all(account_id=account_id):
+            disc = to_money_number(rec.discrepancy_amount)
+            raw_events.append(
+                {
+                    "date": rec.reconciliation_date,
+                    "sort_order": 90,
+                    "entity_type": "reconciliation",
+                    "entity_id": rec.id,
+                    "parent_id": None,
+                    "kind": "reconciliation",
+                    "badge": "Cocokkan Saldo",
+                    "title": f"Penyesuaian saldo aktual {format_rupiah(rec.actual_balance)}",
+                    "subtitle": rec.notes or f"Selisih sistem {format_signed_rupiah(disc)}",
+                    "delta_amount": disc,
+                    "editable": False,
+                    "deletable": True,
+                }
+            )
+
+        # 5. Otomatisasi Bunga / Admin Non-Budget (`account_automation_logs`)
+        if self.automation_repo is not None:
+            for log in self.automation_repo.list_logs(account_id=account_id, include_skipped=False):
+                if log.status != "applied" or log.linked_transaction_id is not None:
+                    continue
+                net_v = to_money_number(log.net_amount)
+                is_interest = log.rule_type == "interest"
+                raw_events.append(
+                    {
+                        "date": log.effective_date,
+                        "sort_order": 80,
+                        "entity_type": "automation_log",
+                        "entity_id": log.id,
+                        "parent_id": None,
+                        "kind": "automation",
+                        "badge": "Bunga Otomatis" if is_interest else "Biaya Admin",
+                        "title": (
+                            f"Bunga rekening (gross {format_rupiah(log.gross_amount)}, pajak {format_rupiah(log.tax_amount)})"
+                            if is_interest
+                            else "Potongan biaya admin bulanan"
+                        ),
+                        "subtitle": log.notes or "Otomatisasi aturan rekening",
+                        "delta_amount": net_v,
+                        "editable": False,
+                        "deletable": True,
+                    }
+                )
+
+        # 6. Utang/Piutang & Cicilan (`reimbursements`)
+        if self.reimbursement_repo is not None:
+            for r in self.reimbursement_repo.list_all(include_deleted=False):
+                if r.direction == "receivable" and r.account_id == account_id and to_money_decimal(r.reimbursable_amount) > Decimal("0.00"):
+                    out_amt = to_money_number(r.reimbursable_amount)
+                    raw_events.append(
+                        {
+                            "date": r.transaction_date,
+                            "sort_order": 50,
+                            "entity_type": "reimbursement",
+                            "entity_id": r.id,
+                            "parent_id": None,
+                            "kind": "debt",
+                            "badge": "Talangan / Piutang",
+                            "title": f"Talangan ke {r.counterparty}",
+                            "subtitle": r.description or "Dana keluar sementara untuk piutang",
+                            "delta_amount": -out_amt,
+                            "editable": False,
+                            "deletable": False,
+                        }
+                    )
+                for pay in getattr(r, "payments", []) or []:
+                    if pay.account_id != account_id:
+                        continue
+                    p_amt = to_money_number(pay.amount)
+                    is_in = r.direction == "receivable"
+                    raw_events.append(
+                        {
+                            "date": pay.payment_date,
+                            "sort_order": 55,
+                            "entity_type": "reimbursement_payment",
+                            "entity_id": pay.id,
+                            "parent_id": r.id,
+                            "kind": "settlement",
+                            "badge": "Pelunasan Masuk" if is_in else "Bayar Utang",
+                            "title": (
+                                f"Pelunasan dari {r.counterparty}"
+                                if is_in
+                                else f"Pembayaran utang ke {r.counterparty}"
+                            ),
+                            "subtitle": pay.notes or r.description or "Cicilan / pelunasan",
+                            "delta_amount": p_amt if is_in else -p_amt,
+                            "editable": False,
+                            "deletable": True,
+                        }
+                    )
+
+        # 7. Mutasi Aset Kekayaan & Kontribusi Target (`wealth_repo`)
+        if self.wealth_repo is not None:
+            for mv in self.wealth_repo.list_asset_movements():
+                if mv.account_id != account_id:
+                    continue
+                m_amt = to_money_number(mv.amount)
+                if mv.movement_type == "topup":
+                    delta = -m_amt
+                    badge = "Top-Up Aset"
+                elif mv.movement_type == "withdraw":
+                    delta = m_amt
+                    badge = "Tarik Aset"
+                else:
+                    continue
+                raw_events.append(
+                    {
+                        "date": mv.movement_date or get_today_wib(),
+                        "sort_order": 60,
+                        "entity_type": "wealth_movement",
+                        "entity_id": mv.id,
+                        "parent_id": mv.asset_id,
+                        "kind": "wealth",
+                        "badge": badge,
+                        "title": mv.notes or badge,
+                        "subtitle": "Integrasi aset kekayaan",
+                        "delta_amount": delta,
+                        "editable": False,
+                        "deletable": False,
+                    }
+                )
+            for gc in self.wealth_repo.list_goal_contributions():
+                if gc.account_id != account_id:
+                    continue
+                g_amt = to_money_number(gc.amount)
+                raw_events.append(
+                    {
+                        "date": gc.contribution_date or get_today_wib(),
+                        "sort_order": 65,
+                        "entity_type": "goal_contribution",
+                        "entity_id": gc.id,
+                        "parent_id": gc.goal_id,
+                        "kind": "wealth",
+                        "badge": "Target Finansial",
+                        "title": gc.notes or "Setor dana target finansial",
+                        "subtitle": "Alokasi target kekayaan",
+                        "delta_amount": -g_amt,
+                        "editable": False,
+                        "deletable": False,
+                    }
+                )
+
+        # Urutkan kronologis dari terlama untuk menghitung running_balance yang 100% akurat
+        raw_events.sort(
+            key=lambda e: (e["date"], e["sort_order"], int(e["entity_id"] or 0))
+        )
+        running_d = to_money_decimal(account.initial_balance)
+        enriched_events: list[dict[str, Any]] = []
+        for idx, ev in enumerate(raw_events, start=1):
+            delta_d = to_money_decimal(ev["delta_amount"])
+            running_d += delta_d
+            enriched_events.append(
+                {
+                    **ev,
+                    "seq": idx,
+                    "date": ev["date"].isoformat(),
+                    "date_label": format_indonesian_date(ev["date"]),
+                    "delta_amount": to_money_number(delta_d),
+                    "delta_formatted": format_signed_rupiah(delta_d),
+                    "running_balance": to_money_number(running_d),
+                    "running_balance_formatted": format_rupiah(running_d),
+                }
+            )
+
+        # Filter periode & jenis mutasi
+        clean_type = (mutation_type or "all").strip().lower()
+        filtered: list[dict[str, Any]] = []
+        for item in enriched_events:
+            item_date = date.fromisoformat(item["date"])
+            if year is not None and item_date.year != year:
+                continue
+            if month is not None and item_date.month != month:
+                continue
+            if clean_type != "all" and item["kind"] != clean_type:
+                continue
+            filtered.append(item)
+
+        # Tampilkan terbaru di atas bergaya m-Banking
+        filtered.sort(key=lambda item: (item["date"], item["seq"]), reverse=True)
+
+        total_in_d = sum(
+            (to_money_decimal(i["delta_amount"]) for i in filtered if to_money_decimal(i["delta_amount"]) > Decimal("0.00")),
+            Decimal("0.00"),
+        )
+        total_out_d = sum(
+            (abs(to_money_decimal(i["delta_amount"])) for i in filtered if to_money_decimal(i["delta_amount"]) < Decimal("0.00")),
+            Decimal("0.00"),
+        )
+        net_d = total_in_d - total_out_d
+
+        linked_pockets = [
+            p for p in self.list_locked_pockets(active_only=True) if p.account_id == account_id
+        ]
+        locked_acc_d = sum(
+            (max(Decimal("0.00"), to_money_decimal(p.remaining_amount)) for p in linked_pockets),
+            Decimal("0.00"),
+        )
+        free_acc_d = to_money_decimal(account.current_balance) - locked_acc_d
+
+        return {
+            "account": account,
+            "locked_amount": to_money_number(locked_acc_d),
+            "locked_amount_formatted": format_rupiah(locked_acc_d),
+            "free_amount": to_money_number(free_acc_d),
+            "free_amount_formatted": (
+                format_signed_rupiah(free_acc_d) if free_acc_d < Decimal("0.00") else format_rupiah(free_acc_d)
+            ),
+            "linked_pockets": linked_pockets,
+            "summary": {
+                "count": len(filtered),
+                "total_in": to_money_number(total_in_d),
+                "total_in_formatted": format_rupiah(total_in_d),
+                "total_out": to_money_number(total_out_d),
+                "total_out_formatted": format_rupiah(total_out_d),
+                "net_change": to_money_number(net_d),
+                "net_change_formatted": format_signed_rupiah(net_d),
+            },
+            "mutations": filtered,
+        }
 
     def delete_reconciliation(self, reconciliation_id: int) -> bool:
         """Menghapus satu entri Cocokkan Saldo dan menghitung ulang saldo rekening secara bersih."""
@@ -1819,7 +2439,13 @@ class BudgetControlService:
         adherence_thresholds = self.get_adherence_thresholds()
         reward_policy = self.get_reward_policy()
 
-        daily_summaries = calculate_daily_summaries(period, transactions, ref_date)
+        daily_overrides = self.list_daily_overrides(year, month)
+        daily_summaries = calculate_daily_summaries(
+            period,
+            transactions,
+            ref_date,
+            daily_overrides=daily_overrides,
+        )
         weekly_summaries = calculate_weekly_summaries(
             year, month, daily_summaries, adherence_thresholds
         )
@@ -1928,6 +2554,158 @@ class BudgetControlService:
         if self.planner_repo is None:
             return []
         return self.planner_repo.list_all_funding_sources()
+
+    def list_daily_overrides(self, year: int, month: int) -> list[DailyBudgetOverride]:
+        if self.planner_repo is None:
+            return []
+        return self.planner_repo.list_daily_overrides(year, month)
+
+    def list_all_daily_overrides(self) -> list[DailyBudgetOverride]:
+        if self.planner_repo is None:
+            return []
+        return self.planner_repo.list_all_daily_overrides()
+
+    def get_dynamic_daily_plan(self, year: int, month: int) -> dict[str, Any]:
+        """Mengembalikan ringkasan rencana jatah harian dinamis dan auto-rebalance untuk periode aktif."""
+        period, period_exists = self.get_or_default_budget_period(year, month)
+        overrides = self.list_daily_overrides(year, month)
+        plan = resolve_dynamic_daily_budget_plan(period, overrides)
+        plan["period_exists"] = period_exists
+        plan["monthly_budget"] = to_money_number(period.monthly_budget)
+        plan["default_daily_budget"] = to_money_number(period.default_daily_budget)
+        plan["overrides"] = [
+            {
+                "date": ov.target_date.isoformat(),
+                "custom_amount": to_money_number(ov.custom_amount),
+                "custom_amount_formatted": format_rupiah(ov.custom_amount),
+                "notes": ov.notes,
+            }
+            for ov in overrides
+        ]
+        return plan
+
+    def save_daily_overrides(
+        self,
+        *,
+        year: int,
+        month: int,
+        target_dates: list[date | str],
+        custom_amount: MoneyAmount | None = None,
+        reset_to_auto: bool = False,
+        notes: str = "",
+    ) -> dict[str, Any]:
+        """Menetapkan atau mereset jatah harian custom pada 1 atau beberapa tanggal sekaligus."""
+        planner_repo = self._require_planner_repo()
+        self._assert_period_is_open(year, month, "mengubah jatah harian kalender")
+        if not target_dates:
+            raise ValidationError("Pilih minimal 1 tanggal untuk diatur jatah hariannya.")
+
+        period, _ = self.get_or_default_budget_period(year, month)
+        cutoff = resolve_effective_start_date(year, month, period.effective_start_date)
+
+        parsed_dates: list[date] = []
+        seen: set[date] = set()
+        for raw_d in target_dates:
+            d = raw_d if isinstance(raw_d, date) else validate_date_value(raw_d, "Tanggal target")
+            if d.year != year or d.month != month:
+                raise ValidationError(
+                    f"Tanggal {d.isoformat()} tidak berada di periode {format_month_year(year, month)}."
+                )
+            if d < cutoff:
+                raise ValidationError(
+                    f"Tanggal {d.isoformat()} berada sebelum tanggal mulai efektif ({cutoff.isoformat()})."
+                )
+            if d not in seen:
+                seen.add(d)
+                parsed_dates.append(d)
+
+        if reset_to_auto or custom_amount is None:
+            planner_repo.delete_daily_overrides(year, month, parsed_dates)
+        else:
+            clean_amt = validate_rupiah_amount(custom_amount, "Jatah harian custom", allow_zero=True)
+            clean_note = validate_description(notes)
+            items = [
+                DailyBudgetOverride(
+                    id=None,
+                    year=year,
+                    month=month,
+                    target_date=d,
+                    custom_amount=clean_amt,
+                    notes=clean_note,
+                )
+                for d in parsed_dates
+            ]
+            planner_repo.upsert_daily_overrides(year, month, items)
+
+        return self.get_dynamic_daily_plan(year, month)
+
+    def apply_daily_override_preset(
+        self,
+        *,
+        year: int,
+        month: int,
+        preset_type: str = "weekday_weekend",
+        weekday_amount: MoneyAmount | None = None,
+        weekend_amount: MoneyAmount | None = None,
+    ) -> dict[str, Any]:
+        """Menerapkan preset cepat pola Weekday vs Weekend (atau reset total) ke bulan aktif."""
+        planner_repo = self._require_planner_repo()
+        self._assert_period_is_open(year, month, "menerapkan preset jatah harian")
+        clean_type = str(preset_type or "weekday_weekend").strip().lower()
+        if clean_type == "reset_all":
+            planner_repo.delete_daily_overrides(year, month, None)
+            return self.get_dynamic_daily_plan(year, month)
+        if clean_type != "weekday_weekend":
+            raise ValidationError("Tipe preset harus 'weekday_weekend' atau 'reset_all'.")
+
+        period, _ = self.get_or_default_budget_period(year, month)
+        cutoff = resolve_effective_start_date(year, month, period.effective_start_date)
+        active_dates = [d for d in get_month_dates(year, month) if d >= cutoff]
+
+        if weekday_amount is None and weekend_amount is None:
+            raise ValidationError("Isi minimal nominal jatah Weekday atau Weekend.")
+
+        clean_wd = (
+            validate_rupiah_amount(weekday_amount, "Jatah Weekday", allow_zero=True)
+            if weekday_amount is not None
+            else None
+        )
+        clean_we = (
+            validate_rupiah_amount(weekend_amount, "Jatah Weekend", allow_zero=True)
+            if weekend_amount is not None
+            else None
+        )
+
+        planner_repo.delete_daily_overrides(year, month, None)
+        overrides: list[DailyBudgetOverride] = []
+        for d in active_dates:
+            is_weekend = d.weekday() >= 5
+            if is_weekend and clean_we is not None:
+                overrides.append(
+                    DailyBudgetOverride(
+                        id=None,
+                        year=year,
+                        month=month,
+                        target_date=d,
+                        custom_amount=clean_we,
+                        notes="Preset Weekend",
+                    )
+                )
+            elif not is_weekend and clean_wd is not None:
+                overrides.append(
+                    DailyBudgetOverride(
+                        id=None,
+                        year=year,
+                        month=month,
+                        target_date=d,
+                        custom_amount=clean_wd,
+                        notes="Preset Weekday",
+                    )
+                )
+
+        if overrides:
+            planner_repo.upsert_daily_overrides(year, month, overrides)
+        return self.get_dynamic_daily_plan(year, month)
 
     def get_budget_planner_state(
         self,

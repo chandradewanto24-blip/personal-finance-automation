@@ -14,7 +14,7 @@ import {
   showToast,
   toggleTheme,
 } from "./utils.js";
-import { renderCalendarView } from "./views/calendar.js";
+import { renderBudgetView } from "./views/budget.js";
 import { renderDashboardView } from "./views/dashboard.js";
 import { renderSettingsView } from "./views/settings.js";
 import { renderTransactionsView } from "./views/transactions.js";
@@ -23,7 +23,7 @@ import { renderWealthView } from "./views/wealth.js";
 
 const MENU_TITLES = {
   dashboard: "Dashboard",
-  calendar: "Kalender",
+  budget: "Budget",
   transactions: "Transaksi",
   wallets: "Dompet",
   settings: "Pengaturan",
@@ -36,16 +36,17 @@ const WEALTH_TITLES = {
   checkup: "Financial Checkup",
 };
 
-const MENU_ORDER = ["dashboard", "calendar", "transactions", "wallets", "settings"];
+const MENU_ORDER = ["dashboard", "budget", "transactions", "wallets", "settings"];
 
 const state = {
   appMode: "daily", // "daily" | "wealth"
   activeMenu: "dashboard",
   wealthTab: "networth", // "networth" | "cashflow" | "progress" | "checkup"
   dashboardTab: "summary",
+  budgetSubTab: "calendar", // "calendar" | "planner" | "pockets"
   categorySort: "spent", // "spent" | "allocated"
   walletFilter: "all", // "all" | "liquid" | "savings" | "reward"
-  txSubTab: "history",
+  txSubTab: "history", // "history" | "talangan" | "split_bills"
   talanganFilter: "open",
   debtDirection: "all", // "all" | "receivable" | "payable"
   debtStatus: "open", // "open" | "partial" | "settled" | "all"
@@ -53,7 +54,9 @@ const state = {
   debtSearch: "",
   debtExpandedKeys: [],
   txFilters: { search: "", category_id: "", kind: "all", include_deleted: false },
-  walletSubTab: "accounts",
+  walletSubTab: "accounts", // "accounts" | "reconcile"
+  reconcileAccountId: null,
+  settingsSubTab: "categories", // "categories" | "accounts" | "recurring" | "sheets_export"
   selectedCalDate: null,
   year: null,
   month: null,
@@ -348,8 +351,9 @@ async function renderCurrentView() {
   try {
     if (state.appMode === "wealth") {
       await renderWealthView(mainEl, app);
-    } else if (state.activeMenu === "calendar") {
-      await renderCalendarView(mainEl, app);
+    } else if (state.activeMenu === "budget" || state.activeMenu === "calendar") {
+      state.activeMenu = "budget";
+      await renderBudgetView(mainEl, app);
     } else if (state.activeMenu === "transactions") {
       await renderTransactionsView(mainEl, app);
     } else if (state.activeMenu === "wallets") {
@@ -397,8 +401,9 @@ const app = {
 
   async setAppMode(mode, targetMenu = null) {
     state.appMode = mode === "wealth" ? "wealth" : "daily";
-    if (state.appMode === "daily" && targetMenu && MENU_ORDER.includes(targetMenu)) {
-      state.activeMenu = targetMenu;
+    const resolvedMenu = targetMenu === "calendar" ? "budget" : targetMenu;
+    if (state.appMode === "daily" && resolvedMenu && MENU_ORDER.includes(resolvedMenu)) {
+      state.activeMenu = resolvedMenu;
     }
     closeDrawer();
     await renderCurrentView();
@@ -415,12 +420,41 @@ const app = {
   },
 
   async navigate(menu, options = {}) {
-    if (!MENU_ORDER.includes(menu)) return;
+    let targetMenu = menu === "calendar" ? "budget" : menu;
+    if (!MENU_ORDER.includes(targetMenu)) return;
+    if (menu === "calendar" && !options.budgetSubTab) {
+      state.budgetSubTab = "calendar";
+    }
     state.appMode = "daily";
-    state.activeMenu = menu;
+    state.activeMenu = targetMenu;
     if (options.dashboardTab) state.dashboardTab = options.dashboardTab;
-    const targetSubtab = options.walletSubTab || options.subtab;
-    if (targetSubtab) state.walletSubTab = targetSubtab;
+    if (options.budgetSubTab) state.budgetSubTab = options.budgetSubTab;
+    if (options.txSubTab) {
+      if (options.txSubTab === "recurring") {
+        state.activeMenu = "settings";
+        state.settingsSubTab = "recurring";
+      } else {
+        state.txSubTab = options.txSubTab;
+      }
+    }
+    if (options.settingsSubTab) state.settingsSubTab = options.settingsSubTab;
+    if (options.reconcileAccountId !== undefined) state.reconcileAccountId = options.reconcileAccountId;
+    const targetWalletSubtab = options.walletSubTab || (targetMenu === "wallets" ? options.subtab : null);
+    if (targetWalletSubtab) {
+      // Deep link dari Dompet -> Pos Terkunci / Utang / Split Bill langsung diarahkan ke rumah barunya
+      if (targetWalletSubtab === "pockets") {
+        state.activeMenu = "budget";
+        state.budgetSubTab = "pockets";
+      } else if (targetWalletSubtab === "debts") {
+        state.activeMenu = "transactions";
+        state.txSubTab = "talangan";
+      } else if (targetWalletSubtab === "split_bills") {
+        state.activeMenu = "transactions";
+        state.txSubTab = "split_bills";
+      } else {
+        state.walletSubTab = targetWalletSubtab;
+      }
+    }
     if (options.walletFilter) state.walletFilter = options.walletFilter;
     if (options.debtDirection) state.debtDirection = options.debtDirection;
     if (options.debtStatus) state.debtStatus = options.debtStatus;
@@ -549,6 +583,9 @@ function bindGlobalEvents() {
   document.getElementById("btn-topbar-quick")?.addEventListener("click", () => app.openQuickAdd());
   document.getElementById("btn-mobile-quick")?.addEventListener("click", () => app.openQuickAdd());
   document.getElementById("btn-lock-app")?.addEventListener("click", () => app.handleLockNow());
+  document.getElementById("sidebar-storage-card")?.addEventListener("click", () => {
+    app.navigate("settings", { settingsSubTab: "sheets_export" });
+  });
 
   // Drawer Close
   document.getElementById("drawer-close")?.addEventListener("click", closeDrawer);

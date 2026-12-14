@@ -19,6 +19,7 @@ from models.domain import (
     BudgetFundingSource,
     BudgetPeriod,
     Category,
+    DailyBudgetOverride,
     FinancialGoal,
     FinancialGoalContribution,
     IncomeEntry,
@@ -1408,6 +1409,37 @@ class SQLiteTransferRepository(TransferRepository):
             rows = conn.execute(sql, tuple(params)).fetchall()
         return [self._row_to_model(r) for r in rows]
 
+    def update(self, transfer: AccountTransfer) -> AccountTransfer:
+        if transfer.id is None:
+            raise ValueError("ID transfer wajib diisi saat memperbarui.")
+        with self._cm.connection() as conn:
+            cursor = conn.execute(
+                """
+                UPDATE account_transfers
+                SET from_account_id = ?, to_account_id = ?, date = ?,
+                    amount = ?, fee_amount = ?, fee_transaction_id = ?, notes = ?
+                WHERE id = ?;
+                """,
+                (
+                    transfer.from_account_id,
+                    transfer.to_account_id,
+                    transfer.transfer_date.isoformat(),
+                    to_money_number(transfer.amount),
+                    to_money_number(transfer.fee_amount),
+                    transfer.fee_transaction_id,
+                    transfer.notes,
+                    transfer.id,
+                ),
+            )
+            if cursor.rowcount == 0:
+                raise LookupError("Catatan transfer tidak ditemukan.")
+            row = conn.execute(
+                f"{self._BASE_SELECT} WHERE tr.id = ?;",
+                (transfer.id,),
+            ).fetchone()
+        assert row is not None
+        return self._row_to_model(row)
+
     def delete(self, transfer_id: int) -> bool:
         with self._cm.connection() as conn:
             cursor = conn.execute(
@@ -1656,6 +1688,93 @@ class SQLiteBudgetPlannerRepository(BudgetPlannerRepository):
                     ),
                 )
         return self.list_funding_sources(year, month)
+
+    @staticmethod
+    def _row_to_override(row: sqlite3.Row) -> DailyBudgetOverride:
+        return DailyBudgetOverride(
+            id=int(row["id"]),
+            year=int(row["year"]),
+            month=int(row["month"]),
+            target_date=date.fromisoformat(str(row["target_date"])),
+            custom_amount=to_money_number(row["custom_amount"]),
+            notes=str(row["notes"] or ""),
+            updated_at=_parse_dt(row["updated_at"]),
+        )
+
+    def list_daily_overrides(self, year: int, month: int) -> list[DailyBudgetOverride]:
+        with self._cm.connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT *
+                FROM daily_budget_overrides
+                WHERE year = ? AND month = ?
+                ORDER BY target_date ASC;
+                """,
+                (year, month),
+            ).fetchall()
+        return [self._row_to_override(r) for r in rows]
+
+    def list_all_daily_overrides(self) -> list[DailyBudgetOverride]:
+        with self._cm.connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT *
+                FROM daily_budget_overrides
+                ORDER BY year ASC, month ASC, target_date ASC;
+                """
+            ).fetchall()
+        return [self._row_to_override(r) for r in rows]
+
+    def upsert_daily_overrides(
+        self,
+        year: int,
+        month: int,
+        overrides: list[DailyBudgetOverride],
+    ) -> list[DailyBudgetOverride]:
+        now_iso = _utc_now_iso()
+        with self._cm.connection() as conn:
+            for item in overrides:
+                conn.execute(
+                    """
+                    INSERT INTO daily_budget_overrides (
+                        year, month, target_date, custom_amount, notes, updated_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(year, month, target_date) DO UPDATE SET
+                        custom_amount = excluded.custom_amount,
+                        notes = excluded.notes,
+                        updated_at = excluded.updated_at;
+                    """,
+                    (
+                        year,
+                        month,
+                        item.target_date.isoformat(),
+                        to_money_number(item.custom_amount),
+                        item.notes or "",
+                        now_iso,
+                    ),
+                )
+        return self.list_daily_overrides(year, month)
+
+    def delete_daily_overrides(
+        self,
+        year: int,
+        month: int,
+        target_dates: list[date] | None = None,
+    ) -> int:
+        with self._cm.connection() as conn:
+            if not target_dates:
+                cur = conn.execute(
+                    "DELETE FROM daily_budget_overrides WHERE year = ? AND month = ?;",
+                    (year, month),
+                )
+                return int(cur.rowcount)
+            placeholders = ",".join("?" for _ in target_dates)
+            cur = conn.execute(
+                f"DELETE FROM daily_budget_overrides WHERE year = ? AND month = ? AND target_date IN ({placeholders});",
+                (year, month, *[d.isoformat() for d in target_dates]),
+            )
+            return int(cur.rowcount)
 
 
 def _parse_json_list(raw: str | None) -> list[Any]:

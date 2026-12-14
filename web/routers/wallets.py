@@ -8,6 +8,7 @@ from services.budget_service import BudgetControlService
 from utils.date_utils import get_month_date_range
 from utils.formatting import format_month_year, format_rupiah, format_signed_rupiah, sum_money
 from web.deps import (
+    attach_account_cash_breakdown,
     get_service,
     parse_iso_date,
     parse_rupiah_input,
@@ -17,6 +18,7 @@ from web.deps import (
     serialize_automation_log,
     serialize_income,
     serialize_ledger_summary,
+    serialize_locked_pocket,
     serialize_reconciliation,
     serialize_transfer,
     trigger_sheets_sync_after_write,
@@ -53,6 +55,7 @@ def get_wallets(
             trigger_sheets_sync_after_write(service, as_of_date=ref_date, reason="account_automation")
 
     ledger = service.get_ledger_summary()
+    cash_layers = service.get_cash_three_layers_summary(y, m, ref_date)
     all_accounts = service.list_accounts(active_only=False)
 
     accounts_payload = []
@@ -65,6 +68,10 @@ def get_wallets(
         item["reference_count"] = int(ref_count)
         item["can_delete"] = ref_count == 0
         accounts_payload.append(item)
+    accounts_payload = attach_account_cash_breakdown(accounts_payload, cash_layers)
+
+    ledger_payload = serialize_ledger_summary(ledger)
+    ledger_payload["accounts"] = attach_account_cash_breakdown(ledger_payload["accounts"], cash_layers)
 
     incomes = service.list_month_incomes(y, m, include_deleted=False)
     incomes.sort(key=lambda i: (i.entry_date, i.id or 0), reverse=True)
@@ -84,7 +91,8 @@ def get_wallets(
             "month": m,
             "month_label": format_month_year(y, m),
             "period_closed": period_closed,
-            "ledger_summary": serialize_ledger_summary(ledger),
+            "ledger_summary": ledger_payload,
+            "cash_three_layers": cash_layers,
             "accounts": accounts_payload,
             "incomes": [serialize_income(i) for i in incomes],
             "incomes_total": incomes_total,
@@ -240,6 +248,66 @@ def create_transfer(
                 f"Transfer {format_rupiah(created.amount)} berhasil dicatat"
                 + (f" (biaya admin {format_rupiah(created.fee_amount)})." if created.fee_amount > 0 else ".")
             ),
+        }
+    )
+
+
+@router.put("/transfers/{transfer_id}")
+def update_transfer(
+    transfer_id: int,
+    body: TransferCreateRequest,
+    service: BudgetControlService = Depends(get_service),
+) -> dict:
+    tr_dt = parse_iso_date(body.transfer_date, field_name="Tanggal transfer")
+    amt = parse_rupiah_input(body.amount, "Nominal transfer", allow_zero=False)
+    fee = parse_rupiah_input(body.fee_amount, "Biaya admin", allow_zero=True)
+    updated = service.update_transfer(
+        transfer_id,
+        from_account_id=body.from_account_id,
+        to_account_id=body.to_account_id,
+        transfer_date=tr_dt,
+        amount=amt,
+        fee_amount=fee,
+        notes=body.notes,
+    )
+    trigger_sheets_sync_after_write(service, reason="update_transfer")
+    return sanitize_payload(
+        {
+            "ok": True,
+            "transfer": serialize_transfer(updated),
+            "message": "Transfer berhasil diperbarui dan saldo kedua dompet disesuaikan.",
+        }
+    )
+
+
+@router.get("/accounts/{account_id}/mutations")
+def get_account_mutations(
+    account_id: int,
+    year: int | None = Query(default=None),
+    month: int | None = Query(default=None),
+    mutation_type: str = Query(default="all"),
+    as_of_date: str | None = Query(default=None),
+    service: BudgetControlService = Depends(get_service),
+) -> dict:
+    _, _, ref_date = resolve_period_and_date(service, year=year, month=month, as_of_date=as_of_date)
+    data = service.get_account_mutations(
+        account_id,
+        year=year,
+        month=month,
+        mutation_type=mutation_type,
+    )
+    cash_layers = service.get_cash_three_layers_summary(ref_date.year, ref_date.month, ref_date)
+    acc_ser = attach_account_cash_breakdown([serialize_account(data["account"])], cash_layers)[0]
+    return sanitize_payload(
+        {
+            "account": acc_ser,
+            "locked_amount": data["locked_amount"],
+            "locked_amount_formatted": data["locked_amount_formatted"],
+            "free_amount": data["free_amount"],
+            "free_amount_formatted": data["free_amount_formatted"],
+            "linked_pockets": [serialize_locked_pocket(p) for p in data["linked_pockets"]],
+            "summary": data["summary"],
+            "mutations": data["mutations"],
         }
     )
 
