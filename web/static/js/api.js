@@ -412,6 +412,24 @@ export const api = {
   deleteCategory(id) {
     return request("DELETE", `/api/settings/categories/${id}`);
   },
+  patchTransactionCategory(txId, categoryId) {
+    return request("PATCH", `/api/transactions/${txId}/category`, { category_id: categoryId });
+  },
+  getCategoryAnalytics(params) {
+    return request("GET", `/api/analytics/categories${buildQuery(params)}`);
+  },
+  getCategoryDetail(categoryId, params) {
+    return request("GET", `/api/categories/${categoryId}/detail${buildQuery(params)}`);
+  },
+  listCategoryKeywords() {
+    return request("GET", "/api/settings/keywords");
+  },
+  saveCategoryKeyword(body) {
+    return request("POST", "/api/settings/keywords", body);
+  },
+  deleteCategoryKeyword(id) {
+    return request("DELETE", `/api/settings/keywords/${id}`);
+  },
   resetZero() {
     return request("POST", "/api/settings/reset-zero", {});
   },

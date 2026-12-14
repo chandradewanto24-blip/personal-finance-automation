@@ -2,6 +2,7 @@
 
 import { api } from "../api.js";
 import { renderBudgetPlanner } from "../components/budgetPlanner.js";
+import { openCategoryDetailDrawer } from "../components/categoryDrawer.js";
 import { openAccountEditor, openBudgetPeriodEditor, openCategoryEditor } from "../components/editors.js";
 import { renderRecurringSection } from "../components/recurringSection.js";
 import {
@@ -107,12 +108,18 @@ export async function renderSettingsView(container, app) {
 }
 
 function renderCategoriesTab(subBody, data, app) {
+  const keywords = Array.isArray(data.category_keywords) ? data.category_keywords : [];
+  const activeCats = (data.categories || []).filter((c) => c.is_active);
+  const catOptionsHtml = activeCats
+    .map((c) => `<option value="${c.id}">${escapeHtml(c.name)}</option>`)
+    .join("");
+
   subBody.innerHTML = `
     <section class="section-block card">
       <div class="card-title-row">
         <div>
           <h2>Kategori Transaksi (${data.categories.length})</h2>
-          <p class="text-muted" style="font-size:0.8rem;margin-top:2px;">Tambah, ubah nama, nonaktifkan, atau hapus kategori yang belum dipakai.</p>
+          <p class="text-muted" style="font-size:0.8rem;margin-top:2px;">Ketuk kategori mana saja untuk melihat daftar transaksinya bulan ini, atau Edit/Hapus kategori.</p>
         </div>
         <button type="button" class="btn btn-subtle btn-sm" id="btn-cat-goto-planner">Atur Alokasi di Rencana Bulanan</button>
       </div>
@@ -127,13 +134,13 @@ function renderCategoriesTab(subBody, data, app) {
           .map(
             (cat) => `
           <div class="list-row" style="padding:10px 12px;">
-            <div class="list-row-main">
+            <button type="button" class="cat-settings-main-btn" data-open-cat-detail="${cat.id}" aria-label="Lihat transaksi kategori ${escapeHtml(cat.name)}">
               <div class="list-row-title">
-                <span>${escapeHtml(cat.name)}</span>
+                <span class="cat-settings-title">${escapeHtml(cat.name)}</span>
                 ${cat.is_active ? "" : '<span class="badge badge-neutral">Nonaktif</span>'}
               </div>
-              <div class="list-row-sub">${cat.usage_count > 0 ? `${cat.usage_count} transaksi` : "Belum dipakai"}</div>
-            </div>
+              <div class="list-row-sub">${cat.usage_count > 0 ? `${cat.usage_count} transaksi | Lihat rincian ->` : "Belum dipakai"}</div>
+            </button>
             <div class="row-actions">
               <button type="button" class="btn btn-subtle btn-xs" data-edit-cat="${cat.id}">Edit</button>
               <button type="button" class="btn btn-danger-soft btn-xs" data-del-cat="${cat.id}">Hapus</button>
@@ -144,10 +151,59 @@ function renderCategoriesTab(subBody, data, app) {
           .join("")}
       </div>
     </section>
+
+    <section class="section-block card" id="settings-keywords-card">
+      <div class="card-title-row">
+        <div>
+          <h2>Kamus Keyword Otomatis (${keywords.length})</h2>
+          <p class="text-muted" style="font-size:0.8rem;margin-top:2px;">Aturan kata kunci pribadi yang diprioritaskan oleh Catat Cepat 1 Baris agar transaksi tidak masuk ke Lainnya.</p>
+        </div>
+      </div>
+
+      <form id="settings-add-kw-form" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+        <input type="text" id="new-kw-text" name="keyword" class="input" style="flex:1;min-width:180px;" placeholder="Kata kunci, misal: kopken atau shopee" required />
+        <select id="new-kw-cat" name="category_id" class="select" style="min-width:180px;" required>${catOptionsHtml}</select>
+        <button type="submit" class="btn btn-primary btn-sm">+ Simpan Keyword</button>
+      </form>
+
+      ${
+        keywords.length
+          ? `<div class="kw-dict-list">
+              ${keywords
+                .map(
+                  (kw) => `
+                <div class="kw-dict-row" data-kw-row-id="${kw.id}">
+                  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                    <span class="badge badge-neutral">${escapeHtml(kw.keyword)}</span>
+                    <span class="text-muted">-></span>
+                    <span class="badge badge-teal">${escapeHtml(kw.category_name || "Kategori")}</span>
+                  </div>
+                  <button type="button" class="btn btn-danger-soft btn-xs" data-del-kw="${kw.id}">Hapus</button>
+                </div>
+              `
+                )
+                .join("")}
+            </div>`
+          : `<p class="text-muted" style="font-size:0.8rem;margin:12px 0 0;">Belum ada aturan keyword. Kamu bisa menambahkannya di sini atau lewat tombol toast saat mengganti kategori transaksi 1-klik.</p>`
+      }
+    </section>
   `;
 
   subBody.querySelector("#btn-cat-goto-planner")?.addEventListener("click", () => {
     app.navigate("budget", { budgetSubTab: "planner" });
+  });
+
+  subBody.querySelectorAll("[data-open-cat-detail]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const cid = Number(btn.dataset.openCatDetail);
+      if (cid) {
+        openCategoryDetailDrawer({
+          categoryId: cid,
+          app,
+          onMutated: () => app.refreshAll(),
+        });
+      }
+    });
   });
 
   subBody.querySelector("#settings-add-cat-form")?.addEventListener("submit", async (ev) => {
@@ -190,6 +246,40 @@ function renderCategoriesTab(subBody, data, app) {
         await app.refreshAll();
       } catch (err) {
         showToast(err.message, { type: "error" });
+      }
+    });
+  });
+
+  subBody.querySelector("#settings-add-kw-form")?.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const kwInput = subBody.querySelector("#new-kw-text");
+    const catSel = subBody.querySelector("#new-kw-cat");
+    if (!kwInput || !catSel || !catSel.value) return;
+    try {
+      const res = await api.saveCategoryKeyword({
+        keyword: kwInput.value.trim(),
+        category_id: Number(catSel.value),
+      });
+      showToast(res.message || "Keyword tersimpan.", { type: "success" });
+      kwInput.value = "";
+      await app.refreshAll();
+    } catch (err) {
+      showToast(err.message || "Gagal menyimpan keyword.", { type: "error" });
+    }
+  });
+
+  subBody.querySelectorAll("[data-del-kw]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const kwId = Number(btn.dataset.delKw);
+      if (!kwId) return;
+      btn.disabled = true;
+      try {
+        const res = await api.deleteCategoryKeyword(kwId);
+        showToast(res.message || "Keyword dihapus.", { type: "success" });
+        await app.refreshAll();
+      } catch (err) {
+        showToast(err.message || "Gagal menghapus keyword.", { type: "error" });
+        btn.disabled = false;
       }
     });
   });

@@ -369,15 +369,31 @@ def parse_indonesian_amount(token: str) -> MoneyAmount | None:
     return to_money_number(dec_val)
 
 
+def _extract_kw_pair(entry: Any) -> tuple[str, int] | None:
+    if isinstance(entry, tuple) and len(entry) >= 2:
+        kw, cid = str(entry[0] or "").strip().lower(), entry[1]
+        return (kw, int(cid)) if kw and cid is not None else None
+    kw_attr = getattr(entry, "keyword", None)
+    cid_attr = getattr(entry, "category_id", None)
+    if kw_attr and cid_attr is not None:
+        clean_kw = str(kw_attr).strip().lower()
+        return (clean_kw, int(cid_attr)) if clean_kw else None
+    return None
+
+
 def auto_categorize_description(
     description: str,
     categories: list[Category],
     *,
     is_reward: bool = False,
+    custom_keywords: list[Any] | tuple[Any, ...] | None = None,
 ) -> tuple[int | None, str | None]:
-    """Memilih kategori pengeluaran paling relevan berdasarkan kata kunci deskripsi."""
+    """Memilih kategori pengeluaran paling relevan berdasarkan Kamus Keyword pengguna lalu heuristik."""
     by_lower_name = {
         c.name.lower(): c for c in categories if c.is_active and c.id is not None
+    }
+    by_id = {
+        int(c.id): c for c in categories if c.is_active and c.id is not None
     }
     if not by_lower_name:
         return None, None
@@ -387,6 +403,27 @@ def auto_categorize_description(
         return int(cat.id), cat.name  # type: ignore[arg-type]
 
     text_lower = f" {description.lower()} "
+
+    # Prioritas 1: Kamus Keyword pribadi pengguna (diurutkan dari kata kunci terpanjang)
+    if custom_keywords:
+        pairs: list[tuple[str, int]] = []
+        for entry in custom_keywords:
+            extracted = _extract_kw_pair(entry)
+            if extracted is not None and extracted[1] in by_id:
+                pairs.append(extracted)
+        pairs.sort(key=lambda item: (-len(item[0]), item[0]))
+        for kw, cid in pairs:
+            if " " in kw:
+                matched = kw in text_lower
+            else:
+                matched = bool(re.search(rf"\b{re.escape(kw)}\b", text_lower))
+                if not matched and not kw.isalnum():
+                    matched = kw in text_lower
+            if matched:
+                cat = by_id[cid]
+                return int(cat.id), cat.name  # type: ignore[arg-type]
+
+    # Prioritas 2: Heuristik kata kunci bawaan
     for category_name, keywords in CATEGORY_KEYWORDS:
         if category_name.lower() not in by_lower_name:
             continue
@@ -534,6 +571,7 @@ def parse_quick_input(
     categories: list[Category],
     accounts: list[Account],
     reference_date: date | None = None,
+    custom_keywords: list[Any] | tuple[Any, ...] | None = None,
 ) -> ParsedQuickInput:
     """Mengurai teks transaksi natural Bahasa Indonesia menjadi struktur siap pratinjau.
 
@@ -715,6 +753,7 @@ def parse_quick_input(
         clean_desc or raw,
         categories,
         is_reward=is_reward,
+        custom_keywords=custom_keywords,
     )
     if amount is None:
         warnings.append("Nominal pengeluaran belum terdeteksi. Mohon isi nominal sebelum menyimpan.")

@@ -255,6 +255,7 @@ SECTION_ASSET_MOVEMENTS_MARKER = "RIWAYAT_ASET"
 SECTION_GOAL_CONTRIBUTIONS_MARKER = "SETORAN_TARGET"
 
 SECTION_CATEGORIES_MARKER = "DAFTAR_KATEGORI"
+SECTION_CATEGORY_KEYWORDS_MARKER = "KAMUS_KEYWORD"
 SECTION_META_MARKER = "PENGATURAN_SISTEM"
 SECTION_ACCOUNT_RULES_MARKER = "ATURAN_OTOMATISASI_AKUN"
 SECTION_RECONCILIATIONS_MARKER = "RIWAYAT_COCOKKAN_SALDO"
@@ -355,6 +356,8 @@ REASON_TABS_MAP: dict[str, tuple[str, ...]] = {
     "create_category": (TAB_SETTINGS,),
     "update_category": (TAB_SETTINGS, TAB_TRANSACTIONS),
     "delete_category": (TAB_SETTINGS,),
+    "category_keywords": (TAB_SETTINGS,),
+    "update_transaction_category": (TAB_SUMMARY, TAB_CALENDAR, TAB_TRANSACTIONS, TAB_ACCOUNTS),
     "locked_pocket": (TAB_LOCKED_POCKETS, TAB_SUMMARY),
     "create_reimbursement": (TAB_SUMMARY, TAB_CALENDAR, TAB_TRANSACTIONS, TAB_ACCOUNTS, TAB_REIMBURSEMENTS),
     "update_reimbursement": (TAB_SUMMARY, TAB_CALENDAR, TAB_TRANSACTIONS, TAB_ACCOUNTS, TAB_REIMBURSEMENTS),
@@ -1211,6 +1214,15 @@ def _build_sheet_payloads(
         for cat in categories:
             settings_rows.append([_clean_text(cat.name), "Aktif" if cat.is_active else "Nonaktif"])
 
+        category_keywords = service.list_category_keywords()
+        if category_keywords:
+            settings_rows.append([])
+            settings_rows.append([SECTION_CATEGORY_KEYWORDS_MARKER])
+            settings_rows.append(["Keyword", "Kategori"])
+            for kw in category_keywords:
+                if kw.keyword and kw.category_name:
+                    settings_rows.append([_clean_text(kw.keyword), _clean_text(kw.category_name)])
+
         settings_rows.append([])
         settings_rows.append([SECTION_META_MARKER])
         settings_rows.append(["Kunci", "Nilai"])
@@ -1642,6 +1654,10 @@ def _parse_settings_sheet(rows: list[list[str]]) -> tuple[list[dict[str, Any]], 
             section = "categories"
             skip_next_header = True
             continue
+        if first == SECTION_CATEGORY_KEYWORDS_MARKER:
+            section = "category_keywords"
+            skip_next_header = True
+            continue
         if first == SECTION_META_MARKER:
             section = "meta"
             skip_next_header = True
@@ -1742,7 +1758,7 @@ def _parse_recurring_from_settings(rows: list[list[str]]) -> tuple[list[dict[str
             section = "occurrences"
             skip_next_header = True
             continue
-        if first in (SECTION_CATEGORIES_MARKER, SECTION_META_MARKER):
+        if first in (SECTION_CATEGORIES_MARKER, SECTION_CATEGORY_KEYWORDS_MARKER, SECTION_META_MARKER):
             section = ""
             continue
         if skip_next_header:
@@ -1797,6 +1813,43 @@ def _parse_recurring_from_settings(rows: list[list[str]]) -> tuple[list[dict[str
             )
 
     return templates, occurrences
+
+
+def _parse_category_keywords_from_settings(rows: list[list[str]]) -> list[dict[str, str]]:
+    """Mengurai blok KAMUS_KEYWORD pada tab Pengaturan."""
+    keywords: list[dict[str, str]] = []
+    in_section = False
+    skip_next_header = False
+
+    for raw_row in rows:
+        row = [c.strip() for c in raw_row]
+        if not any(row):
+            continue
+        first = row[0]
+        if first == SECTION_CATEGORY_KEYWORDS_MARKER:
+            in_section = True
+            skip_next_header = True
+            continue
+        if first in (
+            SECTION_CATEGORIES_MARKER,
+            SECTION_META_MARKER,
+            SECTION_RECURRING_TEMPLATES_MARKER,
+            SECTION_RECURRING_OCCURRENCES_MARKER,
+        ):
+            in_section = False
+            continue
+        if not in_section:
+            continue
+        if skip_next_header:
+            skip_next_header = False
+            if first.lower() == "keyword":
+                continue
+        kw_text = _clean_text(first).lower()
+        cat_name = _clean_text(row[1] if len(row) > 1 else "")
+        if kw_text and cat_name:
+            keywords.append({"keyword": kw_text, "category_name": cat_name})
+
+    return keywords
 
 
 def _parse_budget_alloc_sheet(
@@ -2513,6 +2566,7 @@ def _clear_sqlite_operational_tables(db_path: Path) -> None:
             "reimbursement_payments",
             "reimbursements",
             "split_bill_items",
+            "category_keywords",
         ):
             conn.execute(f"DELETE FROM {tbl};")
         conn.execute("UPDATE split_bills SET linked_transaction_id = NULL;")
@@ -2556,6 +2610,7 @@ def _clear_postgres_operational_tables() -> None:
             "public.reimbursement_payments",
             "public.reimbursements",
             "public.split_bill_items",
+            "public.category_keywords",
         ):
             cur.execute(f"DELETE FROM {tbl};")
         cur.execute("UPDATE public.split_bills SET linked_transaction_id = NULL;")
@@ -2750,6 +2805,7 @@ def pull_from_sheets(
                 _parse_account_sections(raw_accounts)
             )
             parsed_rec_templates, parsed_rec_occurrences = _parse_recurring_from_settings(raw_settings)
+            parsed_keywords = _parse_category_keywords_from_settings(raw_settings)
 
             # Bersihkan tabel operasional sebelum menerapkan snapshot dari Sheets
             if resolved_db is not None:
@@ -2775,6 +2831,26 @@ def pull_from_sheets(
             elif not existing_cats:
                 for default_name, _ in DEFAULT_CATEGORIES:
                     svc.create_category(default_name)
+
+            # 1b. Sinkronisasi Kamus Keyword
+            if svc.keyword_repo is not None and parsed_keywords:
+                kw_cat_map = {
+                    c.name.lower(): int(c.id)
+                    for c in svc.list_categories(active_only=False)
+                    if c.id is not None
+                }
+                for kw_info in parsed_keywords:
+                    kw_text = kw_info["keyword"].strip().lower()
+                    target_cname = kw_info["category_name"].strip()
+                    if not kw_text or not target_cname:
+                        continue
+                    cid = kw_cat_map.get(target_cname.lower())
+                    if cid is None:
+                        created_kw_cat = svc.create_category(target_cname)
+                        assert created_kw_cat.id is not None
+                        cid = int(created_kw_cat.id)
+                        kw_cat_map[target_cname.lower()] = cid
+                    svc.keyword_repo.upsert(kw_text, cid)
 
             # 2. Sinkronisasi Target Budget (semua dibuat terbuka dulu agar transaksi bulan tutup bisa masuk)
             closed_periods: list[tuple[int, int]] = []

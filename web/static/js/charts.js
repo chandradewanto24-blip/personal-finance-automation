@@ -725,3 +725,341 @@ export function renderCheckupScoreGauge(container, score, status, label) {
     </div>
   `;
 }
+
+const CAT_PALETTE = [
+  "#0F766E",
+  "#2563EB",
+  "#D97706",
+  "#7C3AED",
+  "#DB2777",
+  "#059669",
+  "#DC2626",
+  "#0891B2",
+  "#4F46E5",
+  "#EA580C",
+];
+
+function categoryColor(idx) {
+  return CAT_PALETTE[idx % CAT_PALETTE.length];
+}
+
+function formatMomBadgeHtml(c) {
+  if (!c.has_prev_data) {
+    return c.total_spent > 0
+      ? `<span class="badge badge-neutral">Baru bln ini</span>`
+      : `<span class="badge badge-neutral">Blm ada bln lalu</span>`;
+  }
+  const pct = Number(c.mom_delta_pct || 0);
+  const sign = pct > 0 ? "+" : "";
+  if (c.mom_direction === "up") {
+    return `<span class="badge badge-red num nowrap-val">Naik ${sign}${pct.toLocaleString("id-ID", { maximumFractionDigits: 1 })}%</span>`;
+  }
+  if (c.mom_direction === "down") {
+    return `<span class="badge badge-green num nowrap-val">Turun ${sign}${pct.toLocaleString("id-ID", { maximumFractionDigits: 1 })}%</span>`;
+  }
+  return `<span class="badge badge-neutral num nowrap-val">Stabil 0%</span>`;
+}
+
+/**
+ * 7. Grafik Donat + Ranking Horizontal Interaktif Kategori (Klik -> Buka Drawer Rincian Kategori)
+ */
+export function renderCategoryAnalyticsDistribution(
+  container,
+  categories,
+  totalSpentFormatted,
+  { onSelectCategory = null } = {}
+) {
+  if (!container) return;
+  const rows = (categories || []).filter((c) => Number(c.total_spent || 0) > 0 || Number(c.allocated_amount || 0) > 0);
+  const spentRows = rows.filter((c) => Number(c.total_spent || 0) > 0);
+
+  if (rows.length === 0) {
+    container.innerHTML = emptyChartHtml(
+      "Belum ada transaksi kategori",
+      "Catat pengeluaran bulan ini untuk melihat distribusi, ranking, dan insight per kategori."
+    );
+    return;
+  }
+
+  const totalSpent = spentRows.reduce((acc, r) => acc + Number(r.total_spent || 0), 0);
+  const maxSpent = Math.max(1, ...rows.map((r) => Number(r.total_spent || 0)));
+
+  const R = 72;
+  const C = 2 * Math.PI * R;
+  let offset = 0;
+
+  const slices = spentRows.map((c, i) => {
+    const pct = totalSpent > 0 ? (Number(c.total_spent) / totalSpent) * 100 : 0;
+    const dash = (pct / 100) * C;
+    const color = categoryColor(i);
+    const seg = `<circle
+      cx="100" cy="100" r="${R}" fill="none" stroke="${color}" stroke-width="26"
+      stroke-dasharray="${dash.toFixed(2)} ${(C - dash).toFixed(2)}"
+      stroke-dashoffset="${(-offset).toFixed(2)}"
+      transform="rotate(-90 100 100)"
+      style="cursor:pointer;"
+      data-cat-slice="${c.category_id ?? ""}"
+      tabindex="${c.category_id ? "0" : "-1"}"
+      role="button"
+      aria-label="${escapeHtml(c.category_name)} ${escapeHtml(c.total_spent_formatted)} (${Number(c.share_percentage || 0).toLocaleString("id-ID", { maximumFractionDigits: 1 })}%)"
+    />`;
+    offset += dash;
+    return seg;
+  });
+
+  const rankingHtml = rows
+    .map((c, i) => {
+      const color = categoryColor(i);
+      const barPct = maxSpent > 0 ? Math.min(100, (Number(c.total_spent || 0) / maxSpent) * 100) : 0;
+      const cidAttr = c.category_id != null ? `data-cat-rank-id="${c.category_id}"` : "";
+      const insightParts = [
+        `${c.tx_count}x transaksi`,
+        `Rata-rata ${c.avg_amount_formatted || "Rp0"}`,
+        Number(c.max_amount || 0) > 0 ? `Terbesar ${c.max_amount_formatted}` : null,
+      ].filter(Boolean);
+      return `
+        <button type="button" class="cat-ranking-row" ${cidAttr} ${c.category_id == null ? "disabled" : ""}>
+          <div class="cat-ranking-top">
+            <span class="cat-ranking-name">
+              <span class="slider-swatch" style="background:${color};"></span>
+              <span>${i + 1}. ${escapeHtml(c.category_name)}</span>
+              ${formatMomBadgeHtml(c)}
+            </span>
+            <span class="num nowrap-val" style="font-weight:800;font-size:0.86rem;">
+              ${escapeHtml(c.total_spent_formatted)}
+              <span class="text-muted" style="font-weight:600;font-size:0.74rem;">(${Number(c.share_percentage || 0).toLocaleString("id-ID", { maximumFractionDigits: 1 })}%)</span>
+            </span>
+          </div>
+          <div class="progress-track" style="height:7px;">
+            <div class="progress-fill" style="width:${barPct.toFixed(1)}%;background:${color};"></div>
+          </div>
+          <div class="cat-ranking-meta">
+            <span>${escapeHtml(insightParts.join(" | "))}</span>
+            <span class="text-muted">Ketuk untuk rincian -></span>
+          </div>
+        </button>
+      `;
+    })
+    .join("");
+
+  container.innerHTML = `
+    <div class="cat-donut-ranking-wrap">
+      <div class="donut-svg-wrap" style="margin:0 auto;">
+        <svg viewBox="0 0 200 200" class="chart-svg" role="img" aria-label="Distribusi Belanja Kategori">
+          <circle cx="100" cy="100" r="${R}" fill="none" stroke="var(--bg-surface-hover)" stroke-width="26" />
+          ${slices.join("")}
+          <text x="100" y="94" text-anchor="middle" fill="var(--text-primary)" font-size="14.5" font-weight="800">${escapeHtml(formatCompactAxis(totalSpent))}</text>
+          <text x="100" y="113" text-anchor="middle" fill="var(--text-muted)" font-size="10.5" font-weight="600">Total ${escapeHtml(spentRows.length)} kategori</text>
+        </svg>
+      </div>
+      <div class="cat-ranking-list">${rankingHtml}</div>
+    </div>
+  `;
+
+  if (typeof onSelectCategory === "function") {
+    container.querySelectorAll("[data-cat-rank-id]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const cid = Number(btn.dataset.catRankId);
+        if (cid) onSelectCategory(cid);
+      });
+    });
+    container.querySelectorAll("[data-cat-slice]").forEach((el) => {
+      const cid = Number(el.dataset.catSlice);
+      if (!cid) return;
+      el.addEventListener("click", () => onSelectCategory(cid));
+      el.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" || ev.key === " ") {
+          ev.preventDefault();
+          onSelectCategory(cid);
+        }
+      });
+    });
+  }
+}
+
+/**
+ * 8. Grafik Tren Belanja per Kategori (Mingguan & Antar Bulan, dengan filter multi-kategori)
+ */
+export function renderCategoryTrendChart(
+  container,
+  {
+    weeklyTrends = [],
+    monthlyTrends = [],
+    categories = [],
+    mode = "monthly",
+    selectedCategoryIds = [],
+    onModeChange = null,
+    onToggleCategory = null,
+  } = {}
+) {
+  if (!container) return;
+  const activeMode = mode === "weekly" ? "weekly" : "monthly";
+  const seriesSource = activeMode === "weekly" ? weeklyTrends : monthlyTrends;
+  const topCats = (categories || []).filter((c) => c.category_id != null).slice(0, 8);
+  const selectedSet = new Set((selectedCategoryIds || []).map(Number));
+
+  const chipsHtml = topCats
+    .map((c, idx) => {
+      const isSelected = selectedSet.has(Number(c.category_id));
+      const color = categoryColor(idx);
+      return `
+        <button
+          type="button"
+          class="cat-filter-chip"
+          data-trend-cat-id="${c.category_id}"
+          aria-pressed="${isSelected ? "true" : "false"}"
+        >
+          <span class="slider-swatch" style="background:${color};"></span>
+          <span>${escapeHtml(c.category_name)}</span>
+        </button>
+      `;
+    })
+    .join("");
+
+  const activeSeriesCats =
+    selectedSet.size > 0
+      ? topCats.filter((c) => selectedSet.has(Number(c.category_id)))
+      : [];
+
+  const points = seriesSource.map((bucket) => {
+    const byCat = bucket.by_category || {};
+    let totalForBucket = 0;
+    if (activeSeriesCats.length > 0) {
+      for (const c of activeSeriesCats) {
+        totalForBucket += Number(byCat[String(c.category_id)] || 0);
+      }
+    } else {
+      totalForBucket = Number(bucket.total || 0);
+    }
+    return {
+      label: bucket.label,
+      total: totalForBucket,
+      totalFormatted: formatRupiah(totalForBucket),
+      perCat: activeSeriesCats.map((c) => ({
+        id: c.category_id,
+        name: c.category_name,
+        val: Number(byCat[String(c.category_id)] || 0),
+      })),
+    };
+  });
+
+  const W = 740;
+  const H = 230;
+  const pad = { top: 22, right: 18, bottom: 34, left: 56 };
+  const plotW = W - pad.left - pad.right;
+  const plotH = H - pad.top - pad.bottom;
+
+  let maxVal = 100_000;
+  if (activeSeriesCats.length > 0) {
+    for (const p of points) {
+      for (const pc of p.perCat) {
+        if (pc.val > maxVal) maxVal = pc.val;
+      }
+    }
+  } else {
+    for (const p of points) {
+      if (p.total > maxVal) maxVal = p.total;
+    }
+  }
+  const niceMax = Math.ceil(maxVal / 50_000) * 50_000 || 100_000;
+  const yScale = (v) => pad.top + plotH - (Math.max(0, v) / niceMax) * plotH;
+
+  const ticks = [0, 0.25, 0.5, 0.75, 1];
+  const gridSvg = ticks
+    .map((t) => {
+      const val = Math.round(niceMax * t);
+      const y = yScale(val);
+      return `
+        <line x1="${pad.left}" y1="${y}" x2="${W - pad.right}" y2="${y}" stroke="var(--chart-grid)" stroke-dasharray="${t === 0 ? "0" : "3 3"}" />
+        <text x="${pad.left - 8}" y="${y + 4}" text-anchor="end" fill="var(--chart-axis)" font-size="10.5">${formatCompactAxis(val)}</text>
+      `;
+    })
+    .join("");
+
+  const stepX = points.length > 0 ? plotW / points.length : plotW;
+  let dataSvg = "";
+
+  if (activeSeriesCats.length > 0 && points.length > 0) {
+    // Multi-line SVG per kategori terpilih
+    dataSvg = activeSeriesCats
+      .map((c) => {
+        const colorIdx = topCats.findIndex((tc) => Number(tc.category_id) === Number(c.category_id));
+        const color = categoryColor(colorIdx >= 0 ? colorIdx : 0);
+        const coords = points.map((p, i) => {
+          const cx = pad.left + i * stepX + stepX / 2;
+          const pc = p.perCat.find((item) => Number(item.id) === Number(c.category_id));
+          const cy = yScale(pc ? pc.val : 0);
+          return { cx, cy, val: pc ? pc.val : 0 };
+        });
+        const pathD = coords.map((pt, idx) => `${idx === 0 ? "M" : "L"} ${pt.cx.toFixed(1)} ${pt.cy.toFixed(1)}`).join(" ");
+        const dots = coords
+          .map(
+            (pt) => `<circle cx="${pt.cx.toFixed(1)}" cy="${pt.cy.toFixed(1)}" r="4.2" fill="${color}" stroke="var(--bg-surface)" stroke-width="1.5"><title>${escapeHtml(c.category_name)}: ${escapeHtml(formatRupiah(pt.val))}</title></circle>`
+          )
+          .join("");
+        return `<path d="${pathD}" fill="none" stroke="${color}" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" />${dots}`;
+      })
+      .join("");
+  } else {
+    // Batang total belanja
+    const barW = Math.min(46, Math.max(18, stepX * 0.5));
+    dataSvg = points
+      .map((p, i) => {
+        const cx = pad.left + i * stepX + stepX / 2;
+        const x = cx - barW / 2;
+        const y = yScale(p.total);
+        const h = Math.max(2, pad.top + plotH - y);
+        return `
+          <rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" rx="5" fill="var(--chart-bar-primary)">
+            <title>${escapeHtml(p.label)}: ${escapeHtml(p.totalFormatted)}</title>
+          </rect>
+          <text x="${cx.toFixed(1)}" y="${Math.max(12, y - 5).toFixed(1)}" text-anchor="middle" fill="var(--text-primary)" font-size="10.5" font-weight="700">${escapeHtml(formatCompactAxis(p.total))}</text>
+        `;
+      })
+      .join("");
+  }
+
+  const xLabelsSvg = points
+    .map((p, i) => {
+      const cx = pad.left + i * stepX + stepX / 2;
+      return `<text x="${cx.toFixed(1)}" y="${H - 10}" text-anchor="middle" fill="var(--chart-axis)" font-size="10.5">${escapeHtml(p.label)}</text>`;
+    })
+    .join("");
+
+  container.innerHTML = `
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+      <div class="tabs-bar" role="tablist" aria-label="Rentang Tren Kategori">
+        <button type="button" class="tab-btn ${activeMode === "weekly" ? "is-active" : ""}" data-trend-mode="weekly">Mingguan</button>
+        <button type="button" class="tab-btn ${activeMode === "monthly" ? "is-active" : ""}" data-trend-mode="monthly">Antar Bulan</button>
+      </div>
+      <button type="button" class="btn btn-subtle btn-xs" data-trend-clear-filter ${selectedSet.size === 0 ? "disabled" : ""}>Semua Kategori (${topCats.length})</button>
+    </div>
+
+    ${topCats.length ? `<div class="cat-filter-chips" role="group" aria-label="Filter kategori tren">${chipsHtml}</div>` : ""}
+
+    <div class="chart-wrap">
+      <svg viewBox="0 0 ${W} ${H}" class="chart-svg" role="img" aria-label="Grafik Tren Pengeluaran Kategori">
+        ${gridSvg}
+        ${dataSvg}
+        ${xLabelsSvg}
+      </svg>
+    </div>
+  `;
+
+  container.querySelectorAll("[data-trend-mode]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (typeof onModeChange === "function") onModeChange(btn.dataset.trendMode);
+    });
+  });
+
+  container.querySelector("[data-trend-clear-filter]")?.addEventListener("click", () => {
+    if (typeof onToggleCategory === "function") onToggleCategory(null);
+  });
+
+  container.querySelectorAll("[data-trend-cat-id]").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      const cid = Number(chip.dataset.trendCatId);
+      if (typeof onToggleCategory === "function" && cid) onToggleCategory(cid);
+    });
+  });
+}

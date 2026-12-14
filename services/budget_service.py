@@ -8,6 +8,8 @@ serta menghitung seluruh metrik secara deterministik.
 
 from __future__ import annotations
 
+import re
+from collections import defaultdict
 from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -36,6 +38,7 @@ from models.domain import (
     BudgetFundingSource,
     BudgetPeriod,
     Category,
+    CategoryKeyword,
     DailyBudgetOverride,
     DashboardSnapshot,
     FinancialGoal,
@@ -91,6 +94,7 @@ from repositories.interfaces import (
     AccountRepository,
     BudgetPeriodRepository,
     BudgetPlannerRepository,
+    CategoryKeywordRepository,
     CategoryRepository,
     IncomeRepository,
     LockedPocketRepository,
@@ -109,6 +113,7 @@ from repositories.sqlite_repositories import (
     SQLiteAccountRepository,
     SQLiteBudgetPeriodRepository,
     SQLiteBudgetPlannerRepository,
+    SQLiteCategoryKeywordRepository,
     SQLiteCategoryRepository,
     SQLiteIncomeRepository,
     SQLiteLockedPocketRepository,
@@ -200,6 +205,7 @@ class BudgetControlService:
         person_profile_repo: PersonProfileRepository | None = None,
         automation_repo: AccountAutomationRepository | None = None,
         recurring_repo: RecurringTransactionRepository | None = None,
+        keyword_repo: CategoryKeywordRepository | None = None,
     ) -> None:
         self.period_repo = period_repo
         self.category_repo = category_repo
@@ -217,6 +223,7 @@ class BudgetControlService:
         self.person_profile_repo = person_profile_repo
         self.automation_repo = automation_repo
         self.recurring_repo = recurring_repo
+        self.keyword_repo = keyword_repo
 
     @classmethod
     def from_sqlite(cls, db_path: str | Path | None = None) -> BudgetControlService:
@@ -240,6 +247,7 @@ class BudgetControlService:
             person_profile_repo=SQLitePersonProfileRepository(cm),
             automation_repo=SQLiteAccountAutomationRepository(cm),
             recurring_repo=SQLiteRecurringTransactionRepository(cm),
+            keyword_repo=SQLiteCategoryKeywordRepository(cm),
         )
 
     @classmethod
@@ -250,6 +258,7 @@ class BudgetControlService:
             PostgresAccountRepository,
             PostgresBudgetPeriodRepository,
             PostgresBudgetPlannerRepository,
+            PostgresCategoryKeywordRepository,
             PostgresCategoryRepository,
             PostgresConnectionManager,
             PostgresIncomeRepository,
@@ -283,6 +292,7 @@ class BudgetControlService:
             person_profile_repo=PostgresPersonProfileRepository(cm),
             automation_repo=PostgresAccountAutomationRepository(cm),
             recurring_repo=PostgresRecurringTransactionRepository(cm),
+            keyword_repo=PostgresCategoryKeywordRepository(cm),
         )
 
 
@@ -1385,6 +1395,175 @@ class BudgetControlService:
         dana_bebas_murni_d = total_saldo_kas_d - sisa_budget_operasional_d - sisa_pos_terkunci_d
         is_cash_deficit = dana_bebas_murni_d < Decimal("0.00")
 
+        # Persentase 3 lapis untuk Stacked Progress Bar
+        pos_budget_d = max(Decimal("0.00"), sisa_budget_operasional_d)
+        pos_locked_d = max(Decimal("0.00"), sisa_pos_terkunci_d)
+        pos_free_d = max(Decimal("0.00"), dana_bebas_murni_d)
+        stack_denom_d = pos_budget_d + pos_locked_d + pos_free_d
+        if stack_denom_d > Decimal("0.00"):
+            sisa_budget_pct = round(float((pos_budget_d * Decimal("100")) / stack_denom_d), 1)
+            sisa_pos_terkunci_pct = round(float((pos_locked_d * Decimal("100")) / stack_denom_d), 1)
+            dana_bebas_pct = max(0.0, round(100.0 - sisa_budget_pct - sisa_pos_terkunci_pct, 1))
+        else:
+            sisa_budget_pct = 0.0
+            sisa_pos_terkunci_pct = 0.0
+            dana_bebas_pct = 0.0
+
+        # Ringkasan progress Pos Terkunci aktif
+        locked_pockets_summary: list[dict[str, Any]] = []
+        total_locked_target_d = Decimal("0.00")
+        for p in active_pockets:
+            target_d = max(Decimal("0.00"), to_money_decimal(p.allocated_amount))
+            used_d = max(Decimal("0.00"), to_money_decimal(p.spent_amount))
+            rem_d = max(Decimal("0.00"), to_money_decimal(p.remaining_amount))
+            total_locked_target_d += target_d
+            pct_remaining = round(float((rem_d * Decimal("100")) / target_d), 1) if target_d > Decimal("0.00") else 0.0
+            pct_used = round(float((used_d * Decimal("100")) / target_d), 1) if target_d > Decimal("0.00") else 0.0
+            locked_pockets_summary.append(
+                {
+                    "id": p.id,
+                    "name": p.name,
+                    "pocket_type": p.pocket_type,
+                    "pocket_type_label": LOCKED_POCKET_TYPE_LABELS.get(p.pocket_type, p.pocket_type),
+                    "target_amount": to_money_number(target_d),
+                    "target_amount_formatted": format_rupiah(target_d),
+                    "used_amount": to_money_number(used_d),
+                    "used_amount_formatted": format_rupiah(used_d),
+                    "remaining_amount": to_money_number(rem_d),
+                    "remaining_amount_formatted": format_rupiah(rem_d),
+                    "pct_remaining": pct_remaining,
+                    "pct_used": min(100.0, pct_used),
+                    "account_id": p.account_id,
+                    "account_name": p.account_name or "",
+                }
+            )
+
+        # Saldo Efektif (+Piutang / -Utang)
+        if self.reimbursement_repo is not None:
+            person_summary = self.get_person_ledger()["summary"]
+            piutang_aktif_d = to_money_decimal(person_summary.get("receivable_open_total", 0))
+            utang_aktif_d = to_money_decimal(person_summary.get("payable_open_total", 0))
+            net_piutang_utang_d = to_money_decimal(person_summary.get("net_open_total", 0))
+        else:
+            piutang_aktif_d = Decimal("0.00")
+            utang_aktif_d = Decimal("0.00")
+            net_piutang_utang_d = Decimal("0.00")
+        saldo_efektif_d = total_saldo_kas_d + net_piutang_utang_d
+
+        # Arus Kas Bersih Bulan Ini (Net Cashflow) + Burn Rate + Cash Runway + Proyeksi Saldo Nyata EOM
+        cutoff_eff = resolve_effective_start_date(
+            y, m, period_obj.effective_start_date if period_obj is not None else None
+        )
+        elapsed_days_cash, period_status_cash = resolve_elapsed_days(
+            y, m, ref_date, effective_start_date=cutoff_eff
+        )
+        active_days_cash = resolve_active_days_count(y, m, cutoff_eff)
+        remaining_days_cash = max(0, active_days_cash - elapsed_days_cash)
+
+        month_incomes = self.list_month_incomes(y, m, include_deleted=False)
+        month_txs = self.list_month_transactions(y, m, include_deleted=False)
+        total_masuk_d = Decimal("0.00")
+        keluar_operasional_d = Decimal("0.00")
+        keluar_pos_terkunci_d = Decimal("0.00")
+        keluar_reward_d = Decimal("0.00")
+
+        if period_status_cash != "future":
+            for inc in month_incomes:
+                if inc.is_deleted:
+                    continue
+                if period_status_cash == "current" and inc.entry_date > ref_date:
+                    continue
+                total_masuk_d += to_money_decimal(inc.amount)
+
+            for tx in month_txs:
+                if tx.deleted_at is not None or tx.transaction_type != "expense":
+                    continue
+                if period_status_cash == "current" and tx.transaction_date > ref_date:
+                    continue
+                amt_d = to_money_decimal(tx.amount)
+                if getattr(tx, "locked_pocket_id", None) is not None:
+                    keluar_pos_terkunci_d += amt_d
+                elif tx.is_reward:
+                    keluar_reward_d += amt_d
+                else:
+                    keluar_operasional_d += amt_d
+
+        total_keluar_riil_d = keluar_operasional_d + keluar_pos_terkunci_d + keluar_reward_d
+        net_cashflow_d = total_masuk_d - total_keluar_riil_d
+        if net_cashflow_d > Decimal("0.00"):
+            net_cashflow_status = "surplus"
+        elif net_cashflow_d < Decimal("0.00"):
+            net_cashflow_status = "defisit"
+        else:
+            net_cashflow_status = "impas"
+
+        # Burn rate operasional & budget dasar untuk Runway + Proyeksi Saldo Nyata EOM
+        if period_status_cash != "future" and elapsed_days_cash > 0:
+            op_spent_since_cutoff_d = Decimal("0.00")
+            for tx in month_txs:
+                if (
+                    tx.deleted_at is None
+                    and tx.transaction_type == "expense"
+                    and not tx.is_reward
+                    and getattr(tx, "locked_pocket_id", None) is None
+                    and tx.transaction_date >= cutoff_eff
+                    and (period_status_cash == "past" or tx.transaction_date <= ref_date)
+                ):
+                    op_spent_since_cutoff_d += to_money_decimal(tx.amount)
+            burn_rate_daily_d = (op_spent_since_cutoff_d / Decimal(elapsed_days_cash)).quantize(
+                Decimal("0.01")
+            )
+        else:
+            burn_rate_daily_d = Decimal("0.00")
+
+        base_daily_d = (
+            to_money_decimal(period_obj.default_daily_budget)
+            if period_obj is not None
+            else to_money_decimal(DEFAULT_BUDGET_CONFIG.default_daily_budget)
+        )
+
+        kas_cair_d = max(Decimal("0.00"), total_saldo_kas_d)
+        kas_operasional_d = max(Decimal("0.00"), total_saldo_kas_d - sisa_pos_terkunci_d)
+        runway_burn_days = (
+            round(float(kas_cair_d / burn_rate_daily_d), 1)
+            if burn_rate_daily_d > Decimal("0.00")
+            else None
+        )
+        runway_budget_days = (
+            round(float(kas_cair_d / base_daily_d), 1)
+            if base_daily_d > Decimal("0.00")
+            else None
+        )
+        op_runway_burn_days = (
+            round(float(kas_operasional_d / burn_rate_daily_d), 1)
+            if burn_rate_daily_d > Decimal("0.00")
+            else None
+        )
+        op_runway_budget_days = (
+            round(float(kas_operasional_d / base_daily_d), 1)
+            if base_daily_d > Decimal("0.00")
+            else None
+        )
+
+        # Proyeksi Saldo Kas Nyata Akhir Bulan (2 Skenario)
+        if period_status_cash == "past" or remaining_days_cash == 0:
+            proj_spend_patuh_d = Decimal("0.00")
+            proj_spend_burn_d = Decimal("0.00")
+        elif period_status_cash == "future":
+            proj_spend_patuh_d = (
+                max(Decimal("0.00"), to_money_decimal(period_obj.monthly_budget))
+                if period_obj is not None
+                else Decimal("0.00")
+            )
+            proj_spend_burn_d = Decimal("0.00")
+        else:
+            proj_spend_patuh_d = sisa_budget_operasional_d
+            proj_spend_burn_d = burn_rate_daily_d * Decimal(remaining_days_cash)
+
+        projected_cash_patuh_d = total_saldo_kas_d - proj_spend_patuh_d
+        projected_cash_burn_d = total_saldo_kas_d - proj_spend_burn_d
+        delta_patuh_vs_burn_d = projected_cash_patuh_d - projected_cash_burn_d
+
         # Perincian per dompet untuk badge `Terkunci RpX | Bebas RpY`
         locked_by_acc: dict[int, Decimal] = {}
         count_by_acc: dict[int, int] = {}
@@ -1422,19 +1601,87 @@ class BudgetControlService:
             "total_saldo_kas_formatted": format_rupiah(total_saldo_kas_d),
             "sisa_budget_operasional": to_money_number(sisa_budget_operasional_d),
             "sisa_budget_operasional_formatted": format_rupiah(sisa_budget_operasional_d),
+            "sisa_budget_pct": sisa_budget_pct,
             "sisa_pos_terkunci": to_money_number(sisa_pos_terkunci_d),
             "sisa_pos_terkunci_formatted": format_rupiah(sisa_pos_terkunci_d),
+            "sisa_pos_terkunci_pct": sisa_pos_terkunci_pct,
             "dana_bebas_murni": to_money_number(dana_bebas_murni_d),
             "dana_bebas_murni_formatted": (
                 format_signed_rupiah(dana_bebas_murni_d)
                 if is_cash_deficit
                 else format_rupiah(dana_bebas_murni_d)
             ),
+            "dana_bebas_pct": dana_bebas_pct,
             "is_cash_deficit": is_cash_deficit,
             "deficit_amount": to_money_number(abs(dana_bebas_murni_d)) if is_cash_deficit else 0,
             "deficit_amount_formatted": (
                 format_rupiah(abs(dana_bebas_murni_d)) if is_cash_deficit else format_rupiah(0)
             ),
+            "active_locked_pockets_count": len(locked_pockets_summary),
+            "total_locked_target": to_money_number(total_locked_target_d),
+            "total_locked_target_formatted": format_rupiah(total_locked_target_d),
+            "locked_pockets_summary": locked_pockets_summary,
+            "piutang_aktif": to_money_number(piutang_aktif_d),
+            "piutang_aktif_formatted": format_rupiah(piutang_aktif_d),
+            "utang_aktif": to_money_number(utang_aktif_d),
+            "utang_aktif_formatted": format_rupiah(utang_aktif_d),
+            "piutang_utang_bersih": to_money_number(net_piutang_utang_d),
+            "piutang_utang_bersih_formatted": format_signed_rupiah(net_piutang_utang_d),
+            "saldo_efektif": to_money_number(saldo_efektif_d),
+            "saldo_efektif_formatted": (
+                format_signed_rupiah(saldo_efektif_d)
+                if saldo_efektif_d < Decimal("0.00")
+                else format_rupiah(saldo_efektif_d)
+            ),
+            "net_cashflow": {
+                "total_masuk": to_money_number(total_masuk_d),
+                "total_masuk_formatted": format_rupiah(total_masuk_d),
+                "total_keluar_riil": to_money_number(total_keluar_riil_d),
+                "total_keluar_riil_formatted": format_rupiah(total_keluar_riil_d),
+                "keluar_operasional": to_money_number(keluar_operasional_d),
+                "keluar_pos_terkunci": to_money_number(keluar_pos_terkunci_d),
+                "keluar_reward": to_money_number(keluar_reward_d),
+                "net_amount": to_money_number(net_cashflow_d),
+                "net_amount_formatted": format_signed_rupiah(net_cashflow_d),
+                "status": net_cashflow_status,
+            },
+            "cash_runway": {
+                "liquid_cash": to_money_number(kas_cair_d),
+                "liquid_cash_formatted": format_rupiah(kas_cair_d),
+                "operational_cash": to_money_number(kas_operasional_d),
+                "operational_cash_formatted": format_rupiah(kas_operasional_d),
+                "burn_rate_daily": to_money_number(burn_rate_daily_d),
+                "burn_rate_daily_formatted": format_rupiah(burn_rate_daily_d),
+                "base_daily_budget": to_money_number(base_daily_d),
+                "base_daily_budget_formatted": format_rupiah(base_daily_d),
+                "days_on_burn_rate": runway_burn_days,
+                "days_on_base_budget": runway_budget_days,
+                "op_days_on_burn_rate": op_runway_burn_days,
+                "op_days_on_base_budget": op_runway_budget_days,
+            },
+            "cash_projection": {
+                "current_cash": to_money_number(total_saldo_kas_d),
+                "current_cash_formatted": format_rupiah(total_saldo_kas_d),
+                "remaining_days": remaining_days_cash,
+                "projected_spend_patuh_budget": to_money_number(proj_spend_patuh_d),
+                "projected_spend_patuh_budget_formatted": format_rupiah(proj_spend_patuh_d),
+                "projected_spend_burn_rate": to_money_number(proj_spend_burn_d),
+                "projected_spend_burn_rate_formatted": format_rupiah(proj_spend_burn_d),
+                "projected_end_patuh_budget": to_money_number(projected_cash_patuh_d),
+                "projected_end_patuh_budget_formatted": (
+                    format_signed_rupiah(projected_cash_patuh_d)
+                    if projected_cash_patuh_d < Decimal("0.00")
+                    else format_rupiah(projected_cash_patuh_d)
+                ),
+                "projected_end_burn_rate": to_money_number(projected_cash_burn_d),
+                "projected_end_burn_rate_formatted": (
+                    format_signed_rupiah(projected_cash_burn_d)
+                    if projected_cash_burn_d < Decimal("0.00")
+                    else format_rupiah(projected_cash_burn_d)
+                ),
+                "delta_patuh_vs_burn": to_money_number(delta_patuh_vs_burn_d),
+                "delta_patuh_vs_burn_formatted": format_signed_rupiah(delta_patuh_vs_burn_d),
+            },
             "account_breakdown": account_breakdown,
         }
 
@@ -1837,6 +2084,9 @@ class BudgetControlService:
                     "parent_id": None,
                     "kind": kind,
                     "badge": badge,
+                    "category_id": tx.category_id,
+                    "category_name": tx.category_name or "Tanpa Kategori",
+                    "description": tx.description or "",
                     "title": tx.description or tx.category_name or "Pengeluaran",
                     "subtitle": f"{tx.category_name or 'Tanpa Kategori'}",
                     "delta_amount": -amt,
@@ -5731,5 +5981,536 @@ class BudgetControlService:
                 linked_income_id=None,
             )
         )
+
+    # ------------------------------------------------------------------
+    # Kamus Keyword Otomatis & Ganti Kategori 1-Klik (Sesi 3)
+    # ------------------------------------------------------------------
+    def _require_keyword_repo(self) -> CategoryKeywordRepository:
+        if self.keyword_repo is None:
+            raise RuntimeError("Repository Kamus Keyword belum dikonfigurasi pada BudgetControlService.")
+        return self.keyword_repo
+
+    def list_category_keywords(self) -> list[CategoryKeyword]:
+        """Mengembalikan seluruh aturan Kamus Keyword tersimpan."""
+        if self.keyword_repo is None:
+            return []
+        return self.keyword_repo.list_all()
+
+    def save_category_keyword(self, keyword: str, category_id: int) -> CategoryKeyword:
+        """Menyimpan atau memperbarui aturan pemetaan kata kunci ke kategori."""
+        repo = self._require_keyword_repo()
+        clean_kw = re.sub(r"\s+", " ", str(keyword or "").strip().lower())
+        if len(clean_kw) < 2:
+            raise ValidationError("Kata kunci minimal terdiri dari 2 karakter.")
+        if len(clean_kw) > 60:
+            raise ValidationError("Kata kunci maksimal 60 karakter.")
+        cat = self.category_repo.get_by_id(int(category_id))
+        if cat is None:
+            raise ValidationError("Kategori tujuan tidak ditemukan.")
+        return repo.upsert(clean_kw, int(category_id))
+
+    def delete_category_keyword(self, keyword_id: int) -> bool:
+        """Menghapus satu aturan Kamus Keyword berdasarkan ID."""
+        repo = self._require_keyword_repo()
+        return repo.delete(int(keyword_id))
+
+    @staticmethod
+    def extract_suggested_keyword(description: str) -> str | None:
+        """Mengekstrak kata kunci merchant/item utama dari deskripsi transaksi."""
+        text = str(description or "").strip().lower()
+        if not text:
+            return None
+        stop_words = {
+            "beli",
+            "bayar",
+            "pembayaran",
+            "belanja",
+            "transaksi",
+            "pengeluaran",
+            "transfer",
+            "topup",
+            "top-up",
+            "dana",
+            "uang",
+            "biaya",
+            "harga",
+            "untuk",
+            "dari",
+            "yang",
+            "dan",
+            "atau",
+            "dengan",
+            "pada",
+            "pakai",
+            "via",
+            "oleh",
+            "hari",
+            "bulan",
+            "minggu",
+            "tahun",
+            "rp",
+            "idr",
+        }
+        tokens = re.findall(r"[a-z0-9][a-z0-9\-']{1,}", text)
+        for token in tokens:
+            clean = token.strip("-'")
+            if len(clean) < 3:
+                continue
+            if clean.isdigit():
+                continue
+            if clean in stop_words:
+                continue
+            if re.fullmatch(r"\d+(?:k|rb|ribu|jt|juta)", clean):
+                continue
+            return clean[:40]
+        return None
+
+    def update_transaction_category(
+        self,
+        transaction_id: int,
+        category_id: int,
+    ) -> dict[str, Any]:
+        """Mengubah kategori sebuah transaksi secara instan (1-klik) dan menawarkan saran keyword."""
+        existing = self.transaction_repo.get_by_id(transaction_id, include_deleted=False)
+        if existing is None:
+            raise ValidationError("Transaksi tidak ditemukan atau sudah dihapus.")
+
+        self._assert_period_is_open(
+            existing.transaction_date.year,
+            existing.transaction_date.month,
+            "mengubah kategori transaksi",
+        )
+        cat = self.category_repo.get_by_id(int(category_id))
+        if cat is None:
+            raise ValidationError("Kategori yang dipilih tidak ditemukan.")
+
+        updated_model = Transaction(
+            id=existing.id,
+            transaction_date=existing.transaction_date,
+            amount=existing.amount,
+            category_id=int(category_id),
+            category_name=cat.name,
+            description=existing.description,
+            is_reward=existing.is_reward,
+            is_complete=existing.is_complete,
+            transaction_type=existing.transaction_type,
+            account_id=existing.account_id,
+            idempotency_hash=existing.idempotency_hash,
+            locked_pocket_id=existing.locked_pocket_id,
+            locked_pocket_name=existing.locked_pocket_name,
+            split_bill_id=existing.split_bill_id,
+            deleted_at=existing.deleted_at,
+        )
+        saved = self.transaction_repo.update(updated_model)
+
+        suggested_kw = self.extract_suggested_keyword(saved.description or "")
+        if suggested_kw and self.keyword_repo is not None:
+            existing_kw = self.keyword_repo.get_by_keyword(suggested_kw)
+            if existing_kw is not None and int(existing_kw.category_id) == int(category_id):
+                suggested_kw = None
+
+        return {
+            "transaction": saved,
+            "category": cat,
+            "suggested_keyword": suggested_kw,
+        }
+
+    # ------------------------------------------------------------------
+    # Analitik Kategori, MoM & Drill-Down Transaksi Kategori (Sesi 3)
+    # ------------------------------------------------------------------
+    def _filter_operational_month_expenses(
+        self,
+        transactions: list[Transaction],
+        year: int,
+        month: int,
+        as_of_date: date,
+        *,
+        effective_start_date: date | None = None,
+    ) -> list[Transaction]:
+        month_start, month_end = get_month_date_range(year, month)
+        cutoff_date = resolve_effective_start_date(year, month, effective_start_date)
+        _, period_status = resolve_elapsed_days(
+            year, month, as_of_date, effective_start_date=cutoff_date
+        )
+        if period_status == "future":
+            return []
+
+        eligible: list[Transaction] = []
+        for tx in transactions:
+            if (
+                tx.deleted_at is not None
+                or tx.transaction_type != "expense"
+                or tx.is_reward
+                or getattr(tx, "locked_pocket_id", None) is not None
+            ):
+                continue
+            if tx.transaction_date < cutoff_date or tx.transaction_date < month_start or tx.transaction_date > month_end:
+                continue
+            if period_status == "current" and tx.transaction_date > as_of_date:
+                continue
+            eligible.append(tx)
+        return eligible
+
+    def get_category_detail(
+        self,
+        category_id: int,
+        year: int,
+        month: int,
+        as_of_date: date | None = None,
+    ) -> dict[str, Any]:
+        """Mengembalikan rincian target dan daftar seluruh transaksi satu kategori dalam satu bulan."""
+        ref_date = as_of_date or get_today_wib()
+        cat = self.category_repo.get_by_id(int(category_id))
+        if cat is None:
+            raise LookupError("Kategori tidak ditemukan.")
+
+        period, _ = self.get_or_default_budget_period(year, month)
+        month_txs = self.list_month_transactions(year, month, include_deleted=False)
+        allocations = self.list_budget_allocations(year, month)
+        monthly_budget_d = max(Decimal("0.00"), to_money_decimal(period.monthly_budget))
+
+        allocated_pct = 0.0
+        for alloc in allocations:
+            if alloc.category_id is not None and int(alloc.category_id) == int(category_id):
+                allocated_pct = float(alloc.percentage)
+                break
+        allocated_amount_d = (
+            (monthly_budget_d * Decimal(str(allocated_pct)) / Decimal("100")).quantize(Decimal("1"))
+            if allocated_pct > 0 and monthly_budget_d > Decimal("0.00")
+            else Decimal("0.00")
+        )
+
+        cat_txs = [
+            tx
+            for tx in month_txs
+            if tx.deleted_at is None
+            and tx.transaction_type == "expense"
+            and tx.category_id is not None
+            and int(tx.category_id) == int(category_id)
+        ]
+        cat_txs.sort(key=lambda t: (t.transaction_date.toordinal(), t.id or 0), reverse=True)
+
+        op_txs = self._filter_operational_month_expenses(
+            cat_txs, year, month, ref_date, effective_start_date=period.effective_start_date
+        )
+        operational_spent_d = sum((to_money_decimal(tx.amount) for tx in op_txs), Decimal("0.00"))
+        all_spent_d = sum((to_money_decimal(tx.amount) for tx in cat_txs), Decimal("0.00"))
+        base_for_avg = op_txs if op_txs else cat_txs
+        spent_for_stats_d = operational_spent_d if op_txs else all_spent_d
+
+        avg_d = (
+            (spent_for_stats_d / Decimal(len(base_for_avg))).quantize(Decimal("0.01"))
+            if base_for_avg
+            else Decimal("0.00")
+        )
+        max_d = max((to_money_decimal(tx.amount) for tx in base_for_avg), default=Decimal("0.00"))
+
+        pct_of_target = (
+            round(float((operational_spent_d * Decimal("100")) / allocated_amount_d), 1)
+            if allocated_amount_d > Decimal("0.00")
+            else None
+        )
+        pct_of_monthly_budget = (
+            round(float((operational_spent_d * Decimal("100")) / monthly_budget_d), 1)
+            if monthly_budget_d > Decimal("0.00")
+            else 0.0
+        )
+
+        return {
+            "category": cat,
+            "year": int(year),
+            "month": int(month),
+            "month_label": format_month_year(year, month),
+            "allocated_percentage": allocated_pct,
+            "allocated_amount": to_money_number(allocated_amount_d),
+            "allocated_amount_formatted": format_rupiah(allocated_amount_d),
+            "operational_spent": to_money_number(operational_spent_d),
+            "operational_spent_formatted": format_rupiah(operational_spent_d),
+            "total_spent": to_money_number(all_spent_d),
+            "total_spent_formatted": format_rupiah(all_spent_d),
+            "tx_count": len(cat_txs),
+            "operational_tx_count": len(op_txs),
+            "avg_amount": to_money_number(avg_d),
+            "avg_amount_formatted": format_rupiah(avg_d),
+            "max_amount": to_money_number(max_d),
+            "max_amount_formatted": format_rupiah(max_d),
+            "pct_of_target": pct_of_target,
+            "pct_of_monthly_budget": pct_of_monthly_budget,
+            "transactions": cat_txs,
+        }
+
+    def get_category_analytics(
+        self,
+        year: int,
+        month: int,
+        as_of_date: date | None = None,
+        *,
+        months_back: int = 4,
+    ) -> dict[str, Any]:
+        """Menghitung analitik kategori interaktif: ranking, budget vs realisasi, MoM, tren mingguan & bulanan."""
+        ref_date = as_of_date or get_today_wib()
+        period, _ = self.get_or_default_budget_period(year, month)
+        monthly_budget_d = max(Decimal("0.00"), to_money_decimal(period.monthly_budget))
+        allocations = self.list_budget_allocations(year, month)
+        all_categories = self.list_categories(active_only=False)
+        cat_lookup: dict[int, Category] = {
+            int(c.id): c for c in all_categories if c.id is not None
+        }
+        alloc_pct_map: dict[int, float] = {
+            int(a.category_id): float(a.percentage)
+            for a in allocations
+            if a.category_id is not None and float(a.percentage) > 0
+        }
+
+        cur_txs_all = self.list_month_transactions(year, month, include_deleted=False)
+        cur_op_txs = self._filter_operational_month_expenses(
+            cur_txs_all, year, month, ref_date, effective_start_date=period.effective_start_date
+        )
+
+        prev_y, prev_m = shift_year_month(year, month, -1)
+        prev_period = self.get_budget_period(prev_y, prev_m)
+        prev_cutoff = prev_period.effective_start_date if prev_period is not None else None
+        prev_txs_all = self.list_month_transactions(prev_y, prev_m, include_deleted=False)
+        _, prev_end = get_month_date_range(prev_y, prev_m)
+        prev_op_txs = self._filter_operational_month_expenses(
+            prev_txs_all, prev_y, prev_m, prev_end, effective_start_date=prev_cutoff
+        )
+
+        cur_totals: dict[int | None, Decimal] = defaultdict(lambda: Decimal("0.00"))
+        cur_counts: dict[int | None, int] = defaultdict(int)
+        cur_max_tx: dict[int | None, Transaction] = {}
+        cur_names: dict[int | None, str] = {}
+
+        for tx in cur_op_txs:
+            cid = int(tx.category_id) if tx.category_id is not None else None
+            amt_d = to_money_decimal(tx.amount)
+            cur_totals[cid] += amt_d
+            cur_counts[cid] += 1
+            if cid is not None and cid in cat_lookup:
+                cur_names[cid] = cat_lookup[cid].name
+            else:
+                cur_names[cid] = tx.category_name or "Tanpa Kategori"
+            prev_best = cur_max_tx.get(cid)
+            if prev_best is None or amt_d > to_money_decimal(prev_best.amount):
+                cur_max_tx[cid] = tx
+
+        prev_totals: dict[int | None, Decimal] = defaultdict(lambda: Decimal("0.00"))
+        prev_counts: dict[int | None, int] = defaultdict(int)
+        for tx in prev_op_txs:
+            cid = int(tx.category_id) if tx.category_id is not None else None
+            prev_totals[cid] += to_money_decimal(tx.amount)
+            prev_counts[cid] += 1
+            if cid not in cur_names:
+                if cid is not None and cid in cat_lookup:
+                    cur_names[cid] = cat_lookup[cid].name
+                else:
+                    cur_names[cid] = tx.category_name or "Tanpa Kategori"
+
+        for cid, pct in alloc_pct_map.items():
+            if pct > 0 and cid not in cur_names and cid in cat_lookup:
+                cur_names[cid] = cat_lookup[cid].name
+
+        grand_cur_d = sum(cur_totals.values(), Decimal("0.00"))
+        grand_prev_d = sum(prev_totals.values(), Decimal("0.00"))
+        has_prev_month_data = grand_prev_d > Decimal("0.00") or len(prev_op_txs) > 0
+
+        candidate_ids = set(cur_totals.keys()) | set(prev_totals.keys()) | set(alloc_pct_map.keys())
+        category_rows: list[dict[str, Any]] = []
+        for cid in candidate_ids:
+            cname = cur_names.get(cid) or "Tanpa Kategori"
+            cur_d = cur_totals.get(cid, Decimal("0.00"))
+            prev_d = prev_totals.get(cid, Decimal("0.00"))
+            cnt = cur_counts.get(cid, 0)
+            prev_cnt = prev_counts.get(cid, 0)
+            alloc_pct = alloc_pct_map.get(cid, 0.0) if cid is not None else 0.0
+            alloc_amt_d = (
+                (monthly_budget_d * Decimal(str(alloc_pct)) / Decimal("100")).quantize(Decimal("1"))
+                if alloc_pct > 0 and monthly_budget_d > Decimal("0.00")
+                else Decimal("0.00")
+            )
+            util_pct = (
+                round(float((cur_d * Decimal("100")) / alloc_amt_d), 1)
+                if alloc_amt_d > Decimal("0.00")
+                else None
+            )
+            if alloc_amt_d <= Decimal("0.00"):
+                alloc_status = "unallocated"
+            elif util_pct is not None and util_pct > 100.0:
+                alloc_status = "over_limit"
+            elif util_pct is not None and util_pct >= 80.0:
+                alloc_status = "near_limit"
+            else:
+                alloc_status = "safe"
+
+            share_pct = (
+                round(float((cur_d * Decimal("100")) / grand_cur_d), 1)
+                if grand_cur_d > Decimal("0.00")
+                else 0.0
+            )
+            avg_d = (cur_d / Decimal(cnt)).quantize(Decimal("0.01")) if cnt > 0 else Decimal("0.00")
+            max_tx = cur_max_tx.get(cid)
+            max_amt_d = to_money_decimal(max_tx.amount) if max_tx is not None else Decimal("0.00")
+
+            delta_d = cur_d - prev_d
+            if not has_prev_month_data or (prev_d == Decimal("0.00") and cur_d > Decimal("0.00")):
+                mom_pct = None
+                mom_dir = "no_prev"
+            elif prev_d == Decimal("0.00") and cur_d == Decimal("0.00"):
+                mom_pct = 0.0
+                mom_dir = "flat"
+            else:
+                mom_pct = round(float((delta_d * Decimal("100")) / prev_d), 1)
+                if delta_d > Decimal("0.00"):
+                    mom_dir = "up"
+                elif delta_d < Decimal("0.00"):
+                    mom_dir = "down"
+                else:
+                    mom_dir = "flat"
+
+            category_rows.append(
+                {
+                    "category_id": cid,
+                    "category_name": cname,
+                    "total_spent": to_money_number(cur_d),
+                    "total_spent_formatted": format_rupiah(cur_d),
+                    "share_percentage": share_pct,
+                    "allocated_percentage": alloc_pct,
+                    "allocated_amount": to_money_number(alloc_amt_d),
+                    "allocated_amount_formatted": format_rupiah(alloc_amt_d),
+                    "budget_utilization_pct": util_pct,
+                    "allocation_status": alloc_status,
+                    "tx_count": cnt,
+                    "avg_amount": to_money_number(avg_d),
+                    "avg_amount_formatted": format_rupiah(avg_d),
+                    "max_amount": to_money_number(max_amt_d),
+                    "max_amount_formatted": format_rupiah(max_amt_d),
+                    "max_tx_description": (max_tx.description or cname) if max_tx is not None else "",
+                    "max_tx_date": max_tx.transaction_date.isoformat() if max_tx is not None else None,
+                    "prev_month_spent": to_money_number(prev_d),
+                    "prev_month_spent_formatted": format_rupiah(prev_d),
+                    "prev_month_tx_count": prev_cnt,
+                    "has_prev_data": prev_d > Decimal("0.00"),
+                    "mom_delta": to_money_number(delta_d),
+                    "mom_delta_formatted": format_signed_rupiah(delta_d),
+                    "mom_delta_pct": mom_pct,
+                    "mom_direction": mom_dir,
+                }
+            )
+
+        category_rows.sort(
+            key=lambda r: (-float(r["total_spent"]), -float(r["allocated_amount"]), r["category_name"])
+        )
+
+        # MoM Summary keseluruhan
+        mom_total_delta_d = grand_cur_d - grand_prev_d
+        if not has_prev_month_data or grand_prev_d == Decimal("0.00"):
+            mom_total_pct = None
+            mom_direction = "no_prev" if grand_cur_d > Decimal("0.00") else "flat"
+        else:
+            mom_total_pct = round(float((mom_total_delta_d * Decimal("100")) / grand_prev_d), 1)
+            if mom_total_delta_d > Decimal("0.00"):
+                mom_direction = "up"
+            elif mom_total_delta_d < Decimal("0.00"):
+                mom_direction = "down"
+            else:
+                mom_direction = "flat"
+
+        gainers = [r for r in category_rows if r["has_prev_data"] and r["mom_delta"] > 0]
+        savers = [r for r in category_rows if r["has_prev_data"] and r["mom_delta"] < 0]
+        top_gainer = max(gainers, key=lambda r: r["mom_delta"]) if gainers else None
+        top_saver = min(savers, key=lambda r: r["mom_delta"]) if savers else None
+
+        # Tren Mingguan per Kategori di bulan aktif (Minggu 1..5)
+        days_in_month = get_days_in_month(year, month)
+        week_ranges = [(1, 7), (8, 14), (15, 21), (22, 28)]
+        if days_in_month >= 29:
+            week_ranges.append((29, days_in_month))
+
+        weekly_trends: list[dict[str, Any]] = []
+        for idx, (start_day, end_day) in enumerate(week_ranges, start=1):
+            w_start = date(year, month, start_day)
+            w_end = date(year, month, min(end_day, days_in_month))
+            w_by_cat: dict[str, Decimal] = defaultdict(lambda: Decimal("0.00"))
+            w_total_d = Decimal("0.00")
+            for tx in cur_op_txs:
+                if w_start <= tx.transaction_date <= w_end:
+                    key = str(tx.category_id) if tx.category_id is not None else "none"
+                    amt_d = to_money_decimal(tx.amount)
+                    w_by_cat[key] += amt_d
+                    w_total_d += amt_d
+            weekly_trends.append(
+                {
+                    "week_index": idx,
+                    "label": f"M{idx} ({start_day}-{min(end_day, days_in_month)})",
+                    "start_date": w_start.isoformat(),
+                    "end_date": w_end.isoformat(),
+                    "total": to_money_number(w_total_d),
+                    "total_formatted": format_rupiah(w_total_d),
+                    "by_category": {k: to_money_number(v) for k, v in w_by_cat.items()},
+                }
+            )
+
+        # Tren Antar Bulan (multi-month) per Kategori
+        monthly_trends: list[dict[str, Any]] = []
+        safe_months_back = max(2, min(12, int(months_back)))
+        for offset in range(-(safe_months_back - 1), 1):
+            ty, tm = shift_year_month(year, month, offset)
+            if ty == year and tm == month:
+                m_op_txs = cur_op_txs
+            else:
+                t_period = self.get_budget_period(ty, tm)
+                t_cutoff = t_period.effective_start_date if t_period is not None else None
+                _, t_end = get_month_date_range(ty, tm)
+                t_all = self.list_month_transactions(ty, tm, include_deleted=False)
+                m_op_txs = self._filter_operational_month_expenses(
+                    t_all, ty, tm, min(ref_date, t_end) if (ty == ref_date.year and tm == ref_date.month) else t_end,
+                    effective_start_date=t_cutoff,
+                )
+            m_by_cat: dict[str, Decimal] = defaultdict(lambda: Decimal("0.00"))
+            m_total_d = Decimal("0.00")
+            for tx in m_op_txs:
+                key = str(tx.category_id) if tx.category_id is not None else "none"
+                amt_d = to_money_decimal(tx.amount)
+                m_by_cat[key] += amt_d
+                m_total_d += amt_d
+            monthly_trends.append(
+                {
+                    "year": ty,
+                    "month": tm,
+                    "label": format_month_year(ty, tm),
+                    "total": to_money_number(m_total_d),
+                    "total_formatted": format_rupiah(m_total_d),
+                    "by_category": {k: to_money_number(v) for k, v in m_by_cat.items()},
+                }
+            )
+
+        return {
+            "year": int(year),
+            "month": int(month),
+            "month_label": format_month_year(year, month),
+            "total_spent": to_money_number(grand_cur_d),
+            "total_spent_formatted": format_rupiah(grand_cur_d),
+            "monthly_budget": to_money_number(monthly_budget_d),
+            "monthly_budget_formatted": format_rupiah(monthly_budget_d),
+            "categories": category_rows,
+            "mom_summary": {
+                "current_month_label": format_month_year(year, month),
+                "prev_month_label": format_month_year(prev_y, prev_m),
+                "current_total": to_money_number(grand_cur_d),
+                "current_total_formatted": format_rupiah(grand_cur_d),
+                "prev_total": to_money_number(grand_prev_d),
+                "prev_total_formatted": format_rupiah(grand_prev_d),
+                "has_prev_month_data": has_prev_month_data,
+                "delta_amount": to_money_number(mom_total_delta_d),
+                "delta_amount_formatted": format_signed_rupiah(mom_total_delta_d),
+                "delta_pct": mom_total_pct,
+                "direction": mom_direction,
+                "top_gainer": top_gainer,
+                "top_saver": top_saver,
+            },
+            "weekly_trends": weekly_trends,
+            "monthly_trends": monthly_trends,
+        }
+
 
 

@@ -32,6 +32,7 @@ from models.domain import (
     ReimbursementEntry,
     ReimbursementPayment,
     SplitBill,
+    CategoryKeyword,
     Transaction,
     WealthAsset,
     WealthAssetMovement,
@@ -758,3 +759,24 @@ class RecurringTransactionRepository(ABC):
     @abstractmethod
     def delete_occurrence(self, occurrence_id: int) -> bool:
         """Menghapus log status bulan tertentu."""
+
+
+class CategoryKeywordRepository(ABC):
+    """Kontrak penyimpanan kamus keyword auto-kategorisasi transaksi."""
+
+    @abstractmethod
+    def list_all(self) -> list[CategoryKeyword]:
+        """Mengambil seluruh aturan kamus keyword terurut."""
+
+    @abstractmethod
+    def get_by_keyword(self, keyword: str) -> CategoryKeyword | None:
+        """Mencari aturan kamus berdasarkan kata kunci (case-insensitive)."""
+
+    @abstractmethod
+    def upsert(self, keyword: str, category_id: int) -> CategoryKeyword:
+        """Menyimpan atau memperbarui aturan kata kunci -> kategori."""
+
+    @abstractmethod
+    def delete(self, keyword_id: int) -> bool:
+        """Menghapus aturan kata kunci berdasarkan ID."""
+

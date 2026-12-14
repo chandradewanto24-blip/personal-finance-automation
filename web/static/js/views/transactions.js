@@ -3,6 +3,10 @@
 import { api } from "../api.js";
 import { openTransferDrawer } from "../components/accountMutationsDrawer.js";
 import {
+  bindInlineCategorySelects,
+  renderInlineCategorySelectHtml,
+} from "../components/categoryDrawer.js";
+import {
   buildKnownPeopleDatalistOptions,
   renderDebtLedgerSection,
   resolveAliasHint,
@@ -233,6 +237,24 @@ async function renderHistoryTab(subBody, app) {
       return '<span class="badge badge-teal">Budget</span>';
     };
 
+    const activeCategories = state.meta?.categories || [];
+
+    const renderCategoryChipOrDropdown = (item) => {
+      if (item.entity_type !== "transaction" || item.is_deleted || res.period_closed) {
+        return item.category_name && item.entry_kind !== "transfer" && item.entry_kind !== "income"
+          ? `<span class="badge badge-neutral">${escapeHtml(item.category_name)}</span>`
+          : "";
+      }
+      return renderInlineCategorySelectHtml({
+        txId: item.entity_id || item.id,
+        categoryId: item.category_id,
+        categoryName: item.category_name,
+        categories: activeCategories,
+        disabled: Boolean(res.period_closed),
+        compact: true,
+      });
+    };
+
     const renderAmount = (item) => {
       const sign = item.direction_sign || "-";
       if (item.entry_kind === "transfer") {
@@ -274,7 +296,6 @@ async function renderHistoryTab(subBody, app) {
                 : item.description || item.category_name;
             const subParts = [
               item.date_label,
-              item.category_name,
               item.entry_kind === "transfer" ? item.notes || "Transfer antar rekening" : item.account_name,
             ].filter(Boolean);
             if (item.entry_kind === "transfer" && Number(item.fee_amount || 0) > 0) {
@@ -286,6 +307,7 @@ async function renderHistoryTab(subBody, app) {
               <div class="list-row-title">
                 <span>${escapeHtml(titleText)}</span>
                 ${renderEntryBadge(item)}
+                ${renderCategoryChipOrDropdown(item)}
                 ${item.split_bill_id ? '<span class="badge badge-teal">Split Bill</span>' : ""}
                 ${item.is_deleted ? '<span class="badge badge-red">Dihapus</span>' : ""}
               </div>
@@ -303,6 +325,14 @@ async function renderHistoryTab(subBody, app) {
           .join("")}
       </div>
     `;
+
+    bindInlineCategorySelects(listEl, {
+      app,
+      onUpdated: async () => {
+        await app.refreshMeta();
+        await loadList();
+      },
+    });
 
     const findItemByKey = (key) =>
       res.items.find((it) => (it.timeline_key || `${it.entity_type}-${it.entity_id}`) === key);

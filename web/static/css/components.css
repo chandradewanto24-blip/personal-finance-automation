@@ -1081,30 +1081,43 @@ body.modal-open .toast-container {
    Precision Personal Fintech: Hero Lega + Rincian Padat Data
    ============================================================ */
 .hero-card.is-precision {
+  width: 100%;
   display: flex;
   flex-direction: column;
   gap: 16px;
   background: var(--bg-hero);
   color: #FFFFFF;
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.14);
   border-radius: var(--radius-lg);
   padding: 20px 22px;
   box-shadow: var(--shadow-sm);
 }
 
 .hero-top-bar {
+  width: 100%;
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 12px;
+  gap: 16px;
   flex-wrap: wrap;
 }
 
 .hero-focus {
+  flex: 1 1 280px;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  align-items: flex-start;
+  text-align: left;
+  gap: 6px;
   min-width: 0;
+}
+
+.hero-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  width: 100%;
 }
 
 .hero-kicker {
@@ -1115,12 +1128,13 @@ body.modal-open .toast-container {
 }
 
 .hero-focus-amount {
-  font-size: clamp(1.9rem, 3.6vw, 2.55rem);
+  font-size: clamp(1.85rem, 3.6vw, 2.55rem);
   font-weight: 800;
   line-height: 1.08;
   letter-spacing: -0.025em;
   color: #FFFFFF;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .hero-focus-note {
@@ -1130,8 +1144,11 @@ body.modal-open .toast-container {
 }
 
 .hero-actions-row {
+  flex-shrink: 0;
+  margin-left: auto;
   display: flex;
   align-items: center;
+  justify-content: flex-end;
   gap: 8px;
   flex-wrap: wrap;
 }
@@ -1157,17 +1174,19 @@ body.modal-open .toast-container {
 }
 
 .hero-metric-strip {
+  width: 100%;
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 10px;
-  padding-top: 12px;
+  gap: 12px;
+  padding-top: 14px;
   border-top: 1px solid rgba(255, 255, 255, 0.14);
 }
 
 .hero-metric-cell {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  align-items: flex-start;
+  gap: 3px;
   min-width: 0;
 }
 
@@ -1178,13 +1197,15 @@ body.modal-open .toast-container {
 }
 
 .hero-metric-val {
-  font-size: 0.96rem;
+  font-size: clamp(0.84rem, 1.3vw, 0.98rem);
   font-weight: 800;
   color: #FFFFFF;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .hero-guardrail-bar {
+  width: 100%;
   padding: 8px 12px;
   border-radius: var(--radius-sm);
   background: rgba(255, 255, 255, 0.08);
@@ -1215,17 +1236,25 @@ body.modal-open .toast-container {
 }
 
 .compact-stat-value {
-  font-size: 0.96rem;
+  font-size: clamp(0.76rem, 1.05vw, 0.94rem);
   font-weight: 800;
   color: var(--text-primary);
-  margin-top: 2px;
+  margin-top: 3px;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .compact-stat-sub {
-  font-size: 0.72rem;
+  font-size: clamp(0.65rem, 0.85vw, 0.73rem);
   color: var(--text-secondary);
-  margin-top: 2px;
+  margin-top: 3px;
+  line-height: 1.35;
+}
+
+.nowrap-val {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  display: inline-block;
 }
 
 /* Daftar Kategori Terpadu */
@@ -1253,6 +1282,22 @@ body.modal-open .toast-container {
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-subtle);
   background: var(--bg-surface);
+  width: 100%;
+  text-align: left;
+}
+
+button.cat-unified-row.is-clickable {
+  cursor: pointer;
+  font: inherit;
+  color: inherit;
+  transition: border-color 0.14s ease, background 0.14s ease, transform 0.1s ease;
+}
+
+button.cat-unified-row.is-clickable:hover,
+button.cat-unified-row.is-clickable:focus-visible {
+  border-color: var(--brand-accent);
+  background: var(--bg-surface-soft);
+  outline: none;
 }
 
 .cat-unified-top {
@@ -3913,5 +3958,440 @@ button.wallet-kpi-card.is-selected {
     padding: 0 4px;
   }
 }
+
+/* ============================================================
+   Sesi 3: Posisi Kas 3 Lapis, Proyeksi Nyata, Drawer Quick Bar,
+   Ganti Kategori 1-Klik, Kamus Keyword & Analitik Kategori
+   ============================================================ */
+.cash-stack-wrap {
+  margin: 10px 0 14px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  background: var(--bg-surface-soft);
+  border: 1px solid var(--border-subtle);
+}
+
+.cash-stack-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--text-secondary);
+}
+
+.cash-stack-track {
+  display: flex;
+  width: 100%;
+  height: 14px;
+  border-radius: var(--radius-pill);
+  overflow: hidden;
+  background: var(--bg-surface-hover);
+  border: 1px solid var(--border-subtle);
+}
+
+.cash-stack-seg {
+  height: 100%;
+  transition: width 0.24s ease;
+  min-width: 0;
+}
+
+.cash-stack-seg.is-budget {
+  background: #0F766E;
+}
+
+.cash-stack-seg.is-locked {
+  background: #2563EB;
+}
+
+.cash-stack-seg.is-free {
+  background: #15803D;
+}
+
+[data-theme="dark"] .cash-stack-seg.is-budget {
+  background: #14B8A6;
+}
+
+[data-theme="dark"] .cash-stack-seg.is-locked {
+  background: #60A5FA;
+}
+
+[data-theme="dark"] .cash-stack-seg.is-free {
+  background: #34D399;
+}
+
+.cash-stack-legend {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.cash-stack-legend-item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 0.75rem;
+  color: var(--text-secondary);
+  min-width: 0;
+}
+
+.cash-stack-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  flex-shrink: 0;
+}
+
+.cash-stack-dot.is-budget {
+  background: #0F766E;
+}
+
+.cash-stack-dot.is-locked {
+  background: #2563EB;
+}
+
+.cash-stack-dot.is-free {
+  background: #15803D;
+}
+
+[data-theme="dark"] .cash-stack-dot.is-budget {
+  background: #14B8A6;
+}
+
+[data-theme="dark"] .cash-stack-dot.is-locked {
+  background: #60A5FA;
+}
+
+[data-theme="dark"] .cash-stack-dot.is-free {
+  background: #34D399;
+}
+
+.cash-efektif-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface-soft);
+  border: 1px solid var(--border-subtle);
+}
+
+.cash-insights-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.cash-insight-box {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface-soft);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.cash-locked-pockets-mini {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.cash-locked-mini-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.cash-locked-mini-chip {
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface-soft);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.cash-proj-compare {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border-subtle);
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.cash-proj-scenario {
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface-soft);
+  border: 1px solid var(--border-subtle);
+  min-width: 0;
+}
+
+.cash-proj-scenario.is-safe {
+  border-left: 3px solid var(--tone-green-bar);
+}
+
+.cash-proj-scenario.is-burn {
+  border-left: 3px solid var(--tone-amber-bar);
+}
+
+/* Catat Cepat 1 Baris di Dalam Drawer */
+.qa-quickbar-wrap {
+  padding: 12px;
+  margin-bottom: 14px;
+  border-radius: var(--radius-md);
+  background: var(--bg-surface-soft);
+  border: 1px solid var(--border-subtle);
+}
+
+.qa-quickbar-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.qa-quickbar-title {
+  font-size: 0.84rem;
+  font-weight: 800;
+  color: var(--text-primary);
+}
+
+.qa-quickbar-row {
+  display: flex;
+  gap: 8px;
+  align-items: stretch;
+}
+
+.qa-quickbar-row .input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.qa-quickbar-preview {
+  margin-top: 10px;
+  padding: 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  border: 1px solid var(--brand-accent);
+}
+
+/* Dropdown Ganti Kategori 1-Klik langsung pada badge transaksi */
+.cat-inline-select {
+  appearance: auto;
+  display: inline-flex;
+  align-items: center;
+  max-width: 195px;
+  min-height: 28px;
+  padding: 3px 8px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface-soft);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 0.74rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.cat-inline-select:hover,
+.cat-inline-select:focus-visible {
+  border-color: var(--brand-accent);
+  background: var(--brand-accent-soft);
+  color: var(--brand-accent-soft-text);
+  outline: 2px solid var(--brand-focus-ring);
+  outline-offset: 1px;
+}
+
+/* Analitik Kategori Interaktif & Drawer Rincian Kategori */
+.cat-donut-ranking-wrap {
+  display: grid;
+  grid-template-columns: 230px minmax(0, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+
+.cat-ranking-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cat-ranking-row {
+  width: 100%;
+  text-align: left;
+  padding: 9px 11px;
+  min-height: 44px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface-soft);
+  cursor: pointer;
+  font: inherit;
+  color: inherit;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.cat-ranking-row:hover,
+.cat-ranking-row:focus-visible {
+  border-color: var(--brand-accent);
+  background: var(--bg-surface);
+  outline: none;
+}
+
+.cat-ranking-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.cat-ranking-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-weight: 700;
+  font-size: 0.84rem;
+  color: var(--text-primary);
+}
+
+.cat-ranking-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 0.72rem;
+  color: var(--text-secondary);
+}
+
+.cat-filter-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.cat-filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  min-height: 32px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface-soft);
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 0.74rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.cat-filter-chip[aria-pressed="true"] {
+  background: var(--brand-accent-soft);
+  color: var(--brand-accent-soft-text);
+  border-color: var(--brand-accent);
+}
+
+.cat-drawer-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.cat-settings-main-btn {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 44px;
+  text-align: left;
+  background: transparent;
+  border: none;
+  padding: 2px 4px;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  border-radius: var(--radius-sm);
+}
+
+.cat-settings-main-btn:hover .cat-settings-title,
+.cat-settings-main-btn:focus-visible .cat-settings-title {
+  color: var(--brand-accent);
+  text-decoration: underline;
+}
+
+.kw-dict-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-top: 12px;
+}
+
+.kw-dict-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 11px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface-soft);
+}
+
+.dash-card-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 36px;
+  font-weight: 700;
+}
+
+@media (max-width: 768px) {
+  .cash-stack-legend,
+  .cash-insights-grid,
+  .cash-proj-compare,
+  .cat-donut-ranking-wrap,
+  .cat-drawer-stats {
+    grid-template-columns: 1fr;
+  }
+
+  .qa-quickbar-row {
+    flex-direction: column;
+  }
+
+  .cat-inline-select {
+    min-height: 44px;
+    max-width: 100%;
+    font-size: 0.82rem;
+    padding: 6px 10px;
+  }
+
+  .cat-filter-chip,
+  .dash-card-link,
+  button.cat-unified-row.is-clickable {
+    min-height: 44px;
+  }
+}
+
 
 

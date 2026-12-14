@@ -37,6 +37,7 @@ from models.domain import (
     BalanceReconciliation,
     BudgetPeriod,
     Category,
+    CategoryKeyword,
     FinancialCheckupReport,
     FinancialGoal,
     FinancialGoalContribution,
@@ -367,6 +368,17 @@ def serialize_category(cat: Category) -> dict[str, Any]:
         "name": cat.name,
         "transaction_type": cat.transaction_type,
         "is_active": bool(cat.is_active),
+    }
+
+
+def serialize_category_keyword(kw: CategoryKeyword) -> dict[str, Any]:
+    return {
+        "id": kw.id,
+        "keyword": kw.keyword,
+        "category_id": kw.category_id,
+        "category_name": sanitize_copy(kw.category_name or ""),
+        "created_at": _iso_dt(kw.created_at),
+        "updated_at": _iso_dt(kw.updated_at),
     }
 
 
@@ -1209,6 +1221,9 @@ def build_meta_payload(service: BudgetControlService, *, as_of_date: date | None
             },
             "periods": serialized_periods,
             "categories": [serialize_category(c) for c in categories_active],
+            "category_keywords": [
+                serialize_category_keyword(k) for k in service.list_category_keywords()
+            ],
             "accounts": [serialize_account(a) for a in accounts_active],
             "locked_pockets": [serialize_locked_pocket(p) for p in locked_pockets_active],
             "locked_pocket_types": [

@@ -36,6 +36,7 @@ from web.schemas import (
     CsvCommitRequest,
     QuickInputCommitRequest,
     QuickInputParseRequest,
+    TransactionCategoryPatchRequest,
     TransactionCreateRequest,
     TransactionUpdateRequest,
 )
@@ -112,11 +113,13 @@ def quick_input_parse(
     )
     categories = service.list_categories(active_only=True)
     accounts = service.list_accounts(active_only=True)
+    custom_keywords = service.list_category_keywords()
     parsed = parse_quick_input(
         body.text,
         categories=categories,
         accounts=accounts,
         reference_date=ref_date,
+        custom_keywords=custom_keywords,
     )
     parsed_amt = to_money_number(parsed.amount) if parsed.amount is not None else None
     parsed_fee = to_money_number(parsed.fee_amount)
@@ -570,6 +573,28 @@ def update_transaction(
         {
             "transaction": serialize_transaction(updated),
             "message": f"Perubahan transaksi ({format_rupiah(updated.amount)}) berhasil disimpan.",
+        }
+    )
+
+
+@router.patch("/transactions/{tx_id}/category")
+def patch_transaction_category(
+    tx_id: int,
+    body: TransactionCategoryPatchRequest,
+    service: BudgetControlService = Depends(get_service),
+) -> dict:
+    result = service.update_transaction_category(tx_id, body.category_id)
+    saved = result["transaction"]
+    cat = result["category"]
+    suggested_kw = result["suggested_keyword"]
+    trigger_sheets_sync_after_write(service, reason="update_transaction_category")
+    return sanitize_payload(
+        {
+            "transaction": serialize_transaction(saved),
+            "category_id": int(cat.id) if cat.id is not None else None,
+            "category_name": cat.name,
+            "suggested_keyword": suggested_kw,
+            "message": f"Kategori diubah menjadi '{cat.name}'.",
         }
     )
 

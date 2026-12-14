@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from decimal import Decimal
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 
 from services.budget_service import BudgetControlService
 from utils.budget_calendar import (
@@ -31,12 +31,14 @@ from web.deps import (
     sanitize_copy,
     sanitize_payload,
     serialize_account,
+    serialize_category,
     serialize_kpi,
     serialize_ledger_summary,
     serialize_locked_pocket,
     serialize_period,
     serialize_projection,
     serialize_recurring_status_item,
+    serialize_transaction,
     trigger_sheets_sync_after_write,
 )
 from web.schemas import ClosePeriodRequest, DisburseRequest
@@ -567,6 +569,7 @@ def get_dashboard(
             "monthly_summary": monthly_summary_payload,
             "ledger_summary": ledger_payload,
             "cash_three_layers": cash_layers,
+            "category_analytics": service.get_category_analytics(y, m, as_of_date=ref_date),
             "charts": {
                 "daily": daily_rows,
                 "weekly": weekly_rows,
@@ -663,3 +666,62 @@ def disburse_period(
             ),
         }
     )
+
+
+@router.get("/analytics/categories")
+def get_category_analytics_endpoint(
+    year: int | None = Query(default=None),
+    month: int | None = Query(default=None),
+    as_of_date: str | None = Query(default=None),
+    months_back: int = Query(default=4, ge=2, le=12),
+    service: BudgetControlService = Depends(get_service),
+) -> dict:
+    y, m, ref_date = resolve_period_and_date(service, year=year, month=month, as_of_date=as_of_date)
+    analytics = service.get_category_analytics(
+        y,
+        m,
+        as_of_date=ref_date,
+        months_back=months_back,
+    )
+    return sanitize_payload(analytics)
+
+
+@router.get("/categories/{category_id}/detail")
+def get_category_detail_endpoint(
+    category_id: int,
+    year: int | None = Query(default=None),
+    month: int | None = Query(default=None),
+    as_of_date: str | None = Query(default=None),
+    service: BudgetControlService = Depends(get_service),
+) -> dict:
+    y, m, ref_date = resolve_period_and_date(service, year=year, month=month, as_of_date=as_of_date)
+    try:
+        detail = service.get_category_detail(category_id, y, m, as_of_date=ref_date)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    return sanitize_payload(
+        {
+            "category": serialize_category(detail["category"]),
+            "year": detail["year"],
+            "month": detail["month"],
+            "month_label": detail["month_label"],
+            "allocated_percentage": detail["allocated_percentage"],
+            "allocated_amount": detail["allocated_amount"],
+            "allocated_amount_formatted": detail["allocated_amount_formatted"],
+            "operational_spent": detail["operational_spent"],
+            "operational_spent_formatted": detail["operational_spent_formatted"],
+            "total_spent": detail["total_spent"],
+            "total_spent_formatted": detail["total_spent_formatted"],
+            "tx_count": detail["tx_count"],
+            "operational_tx_count": detail["operational_tx_count"],
+            "avg_amount": detail["avg_amount"],
+            "avg_amount_formatted": detail["avg_amount_formatted"],
+            "max_amount": detail["max_amount"],
+            "max_amount_formatted": detail["max_amount_formatted"],
+            "pct_of_target": detail["pct_of_target"],
+            "pct_of_monthly_budget": detail["pct_of_monthly_budget"],
+            "transactions": [serialize_transaction(tx) for tx in detail["transactions"]],
+        }
+    )
+

@@ -485,3 +485,13 @@ class RecurringActionRequest(BaseModel):
     action_date: str | None = None
 
 
+class TransactionCategoryPatchRequest(BaseModel):
+    category_id: int
+
+
+class CategoryKeywordSaveRequest(BaseModel):
+    keyword: str
+    category_id: int
+
+
+

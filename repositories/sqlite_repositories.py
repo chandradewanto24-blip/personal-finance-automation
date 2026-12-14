@@ -19,6 +19,7 @@ from models.domain import (
     BudgetFundingSource,
     BudgetPeriod,
     Category,
+    CategoryKeyword,
     DailyBudgetOverride,
     FinancialGoal,
     FinancialGoalContribution,
@@ -45,6 +46,7 @@ from repositories.interfaces import (
     BudgetPeriodRepository,
     BudgetPlannerRepository,
     CategoryRepository,
+    CategoryKeywordRepository,
     IncomeRepository,
     LockedPocketRepository,
     PersonProfileRepository,
@@ -4055,6 +4057,90 @@ class SQLiteRecurringTransactionRepository(RecurringTransactionRepository):
         with self._cm.connection() as conn:
             cursor = conn.execute("DELETE FROM recurring_occurrences WHERE id = ?;", (occurrence_id,))
             return cursor.rowcount > 0
+
+
+class SQLiteCategoryKeywordRepository(CategoryKeywordRepository):
+    """Implementasi SQLite untuk `category_keywords`."""
+
+    def __init__(self, conn_manager: SQLiteConnectionManager) -> None:
+        self._cm = conn_manager
+
+    @staticmethod
+    def _row_to_model(row: sqlite3.Row) -> CategoryKeyword:
+        keys = row.keys()
+        return CategoryKeyword(
+            id=int(row["id"]),
+            keyword=str(row["keyword"]),
+            category_id=int(row["category_id"]),
+            category_name=str(row["category_name"]) if "category_name" in keys and row["category_name"] is not None else None,
+            created_at=_parse_dt(row["created_at"]) if "created_at" in keys else None,
+            updated_at=_parse_dt(row["updated_at"]) if "updated_at" in keys else None,
+        )
+
+    def list_all(self) -> list[CategoryKeyword]:
+        with self._cm.connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT ck.id, ck.keyword, ck.category_id, c.name AS category_name,
+                       ck.created_at, ck.updated_at
+                FROM category_keywords ck
+                LEFT JOIN categories c ON c.id = ck.category_id
+                ORDER BY ck.keyword ASC;
+                """
+            ).fetchall()
+        return [self._row_to_model(r) for r in rows]
+
+    def get_by_keyword(self, keyword: str) -> CategoryKeyword | None:
+        clean_kw = str(keyword or "").strip().lower()
+        if not clean_kw:
+            return None
+        with self._cm.connection() as conn:
+            row = conn.execute(
+                """
+                SELECT ck.id, ck.keyword, ck.category_id, c.name AS category_name,
+                       ck.created_at, ck.updated_at
+                FROM category_keywords ck
+                LEFT JOIN categories c ON c.id = ck.category_id
+                WHERE LOWER(ck.keyword) = LOWER(?);
+                """,
+                (clean_kw,),
+            ).fetchone()
+        return self._row_to_model(row) if row else None
+
+    def upsert(self, keyword: str, category_id: int) -> CategoryKeyword:
+        clean_kw = str(keyword or "").strip().lower()
+        if not clean_kw:
+            raise ValueError("Kata kunci tidak boleh kosong.")
+        now_iso = _utc_now_iso()
+        with self._cm.connection() as conn:
+            conn.execute(
+                """
+                INSERT INTO category_keywords (keyword, category_id, created_at, updated_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(keyword) DO UPDATE SET
+                    category_id = excluded.category_id,
+                    updated_at = excluded.updated_at;
+                """,
+                (clean_kw, int(category_id), now_iso, now_iso),
+            )
+            row = conn.execute(
+                """
+                SELECT ck.id, ck.keyword, ck.category_id, c.name AS category_name,
+                       ck.created_at, ck.updated_at
+                FROM category_keywords ck
+                LEFT JOIN categories c ON c.id = ck.category_id
+                WHERE ck.keyword = ?;
+                """,
+                (clean_kw,),
+            ).fetchone()
+        assert row is not None
+        return self._row_to_model(row)
+
+    def delete(self, keyword_id: int) -> bool:
+        with self._cm.connection() as conn:
+            cursor = conn.execute("DELETE FROM category_keywords WHERE id = ?;", (int(keyword_id),))
+            return cursor.rowcount > 0
+
 
 
 

@@ -181,6 +181,8 @@ def reset_to_clean_zero(db_path: str | Path | None = None) -> dict[str, int | st
             "locked_pockets",
             "budget_funding_sources",
             "budget_allocations",
+            "daily_budget_overrides",
+            "category_keywords",
             "balance_reconciliations",
             "account_transfers",
             "income_entries",

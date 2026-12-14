@@ -26,6 +26,7 @@ from models.domain import (
     BudgetFundingSource,
     BudgetPeriod,
     Category,
+    CategoryKeyword,
     DailyBudgetOverride,
     FinancialGoal,
     FinancialGoalContribution,
@@ -52,6 +53,7 @@ from repositories.interfaces import (
     BudgetPeriodRepository,
     BudgetPlannerRepository,
     CategoryRepository,
+    CategoryKeywordRepository,
     IncomeRepository,
     LockedPocketRepository,
     PersonProfileRepository,
@@ -3671,6 +3673,97 @@ class PostgresRecurringTransactionRepository(RecurringTransactionRepository):
         with self._cm.cursor() as cur:
             cur.execute("DELETE FROM public.recurring_occurrences WHERE id = %s;", (occurrence_id,))
             return bool(cur.rowcount > 0)
+
+
+class PostgresCategoryKeywordRepository(CategoryKeywordRepository):
+    """Implementasi PostgreSQL / Supabase untuk `public.category_keywords`."""
+
+    def __init__(self, conn_manager: PostgresConnectionManager) -> None:
+        self._cm = conn_manager
+
+    @staticmethod
+    def _row_to_model(row: dict[str, Any]) -> CategoryKeyword:
+        return CategoryKeyword(
+            id=int(row["id"]),
+            keyword=str(row["keyword"]),
+            category_id=int(row["category_id"]),
+            category_name=str(row["category_name"]) if row.get("category_name") is not None else None,
+            created_at=_as_dt(row.get("created_at")),
+            updated_at=_as_dt(row.get("updated_at")),
+        )
+
+    def list_all(self) -> list[CategoryKeyword]:
+        with self._cm.cursor() as cur:
+            cur.execute(
+                """
+                SELECT ck.id, ck.keyword, ck.category_id, c.name AS category_name,
+                       ck.created_at, ck.updated_at
+                FROM public.category_keywords ck
+                LEFT JOIN public.categories c ON c.id = ck.category_id
+                ORDER BY ck.keyword ASC;
+                """
+            )
+            rows = cur.fetchall()
+        return [self._row_to_model(r) for r in rows]
+
+    def get_by_keyword(self, keyword: str) -> CategoryKeyword | None:
+        clean_kw = str(keyword or "").strip().lower()
+        if not clean_kw:
+            return None
+        with self._cm.cursor() as cur:
+            cur.execute(
+                """
+                SELECT ck.id, ck.keyword, ck.category_id, c.name AS category_name,
+                       ck.created_at, ck.updated_at
+                FROM public.category_keywords ck
+                LEFT JOIN public.categories c ON c.id = ck.category_id
+                WHERE LOWER(ck.keyword) = LOWER(%s)
+                LIMIT 1;
+                """,
+                (clean_kw,),
+            )
+            row = cur.fetchone()
+        return self._row_to_model(row) if row else None
+
+    def upsert(self, keyword: str, category_id: int) -> CategoryKeyword:
+        clean_kw = str(keyword or "").strip().lower()
+        if not clean_kw:
+            raise ValueError("Kata kunci tidak boleh kosong.")
+        now = _utc_now()
+        with self._cm.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO public.category_keywords (keyword, category_id, created_at, updated_at)
+                VALUES (%s, %s, %s, %s)
+                ON CONFLICT (user_id, keyword)
+                DO UPDATE SET
+                    category_id = EXCLUDED.category_id,
+                    updated_at = EXCLUDED.updated_at
+                RETURNING id;
+                """,
+                (clean_kw, int(category_id), now, now),
+            )
+            inserted = cur.fetchone()
+            assert inserted is not None
+            cur.execute(
+                """
+                SELECT ck.id, ck.keyword, ck.category_id, c.name AS category_name,
+                       ck.created_at, ck.updated_at
+                FROM public.category_keywords ck
+                LEFT JOIN public.categories c ON c.id = ck.category_id
+                WHERE ck.id = %s;
+                """,
+                (int(inserted["id"]),),
+            )
+            row = cur.fetchone()
+        assert row is not None
+        return self._row_to_model(row)
+
+    def delete(self, keyword_id: int) -> bool:
+        with self._cm.cursor() as cur:
+            cur.execute("DELETE FROM public.category_keywords WHERE id = %s;", (int(keyword_id),))
+            return bool(cur.rowcount > 0)
+
 
 
 

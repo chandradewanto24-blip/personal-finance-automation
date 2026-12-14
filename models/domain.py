@@ -805,3 +805,16 @@ class DailyBudgetOverride:
     notes: str = ""
     updated_at: datetime | None = None
 
+
+@dataclass
+class CategoryKeyword:
+    """Aturan kamus keyword otomatis untuk memetakan kata kunci deskripsi ke kategori."""
+
+    id: int | None
+    keyword: str
+    category_id: int
+    category_name: str | None = None
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+
+

@@ -27,6 +27,7 @@ from web.deps import (
     sanitize_copy,
     sanitize_payload,
     serialize_category,
+    serialize_category_keyword,
     serialize_period,
     parse_iso_date,
     trigger_sheets_sync_after_write,
@@ -37,6 +38,7 @@ from web.schemas import (
     AiConfigSaveRequest,
     BudgetPeriodSaveRequest,
     CategoryCreateRequest,
+    CategoryKeywordSaveRequest,
     CategoryUpdateRequest,
     LoadDemoRequest,
     SystemDefaultsSaveRequest,
@@ -129,6 +131,9 @@ def get_settings(
             "periods": [serialize_period(p, exists=True) for p in saved_periods],
             "defaults": defaults,
             "categories": categories_payload,
+            "category_keywords": [
+                serialize_category_keyword(k) for k in service.list_category_keywords()
+            ],
             "storage": get_storage_info(service),
             "sync_status": get_sync_status_payload(base_url=base_url),
             "receipt_scanner": get_receipt_scanner_info(service),
@@ -309,6 +314,51 @@ def delete_category(
             "deleted": True,
             "id": category_id,
             "message": "Kategori berhasil dihapus permanen.",
+        }
+    )
+
+
+@router.get("/keywords")
+def list_category_keywords(
+    service: BudgetControlService = Depends(get_service),
+) -> dict:
+    items = service.list_category_keywords()
+    return sanitize_payload(
+        {
+            "keywords": [serialize_category_keyword(k) for k in items],
+        }
+    )
+
+
+@router.post("/keywords")
+def save_category_keyword(
+    body: CategoryKeywordSaveRequest,
+    service: BudgetControlService = Depends(get_service),
+) -> dict:
+    saved = service.save_category_keyword(body.keyword, body.category_id)
+    trigger_sheets_sync_after_write(service, reason="category_keywords")
+    return sanitize_payload(
+        {
+            "keyword": serialize_category_keyword(saved),
+            "message": f"Kamus keyword '{saved.keyword}' -> '{saved.category_name}' berhasil disimpan.",
+        }
+    )
+
+
+@router.delete("/keywords/{keyword_id}")
+def delete_category_keyword(
+    keyword_id: int,
+    service: BudgetControlService = Depends(get_service),
+) -> dict:
+    deleted = service.delete_category_keyword(keyword_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Aturan keyword tidak ditemukan.")
+    trigger_sheets_sync_after_write(service, reason="category_keywords")
+    return sanitize_payload(
+        {
+            "deleted": True,
+            "id": keyword_id,
+            "message": "Aturan kamus keyword berhasil dihapus.",
         }
     )
 

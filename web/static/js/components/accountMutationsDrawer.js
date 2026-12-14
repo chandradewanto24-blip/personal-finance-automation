@@ -1,6 +1,10 @@
 /* Drawer Cepat Dompet: Catat Pemasukan, Transfer (Tambah & Edit), & Mutasi Rekening Bergaya m-Banking */
 
 import { api } from "../api.js";
+import {
+  bindInlineCategorySelects,
+  renderInlineCategorySelectHtml,
+} from "./categoryDrawer.js";
 import { openTransactionEditor } from "./editors.js";
 import {
   closeDrawer,
@@ -325,12 +329,22 @@ export async function openAccountMutationsDrawer({
                   .map((m, idx) => {
                     const isPos = Number(m.delta_amount || 0) > 0;
                     const amtCls = isPos ? "text-pos" : "text-neg";
+                    const badgeHtml =
+                      m.entity_type === "transaction" && m.editable
+                        ? renderInlineCategorySelectHtml({
+                            txId: m.entity_id,
+                            categoryId: m.category_id,
+                            categoryName: m.category_name || m.badge,
+                            categories: state.meta?.categories || [],
+                            compact: true,
+                          })
+                        : `<span class="badge ${isPos ? "badge-green" : m.kind === "transfer" ? "badge-neutral" : "badge-teal"}">${escapeHtml(m.badge)}</span>`;
                     return `
                   <div class="list-row mutasi-row" data-mut-idx="${idx}">
                     <div class="list-row-main">
                       <div class="list-row-title">
                         <span>${escapeHtml(m.title)}</span>
-                        <span class="badge ${isPos ? "badge-green" : m.kind === "transfer" ? "badge-neutral" : "badge-teal"}">${escapeHtml(m.badge)}</span>
+                        ${badgeHtml}
                       </div>
                       <div class="list-row-sub">
                         ${escapeHtml(m.date_label)} | ${escapeHtml(m.subtitle)} | <strong class="num">Saldo ${escapeHtml(m.running_balance_formatted)}</strong>
@@ -359,6 +373,13 @@ export async function openAccountMutationsDrawer({
         }
       `,
       onMount(bodyEl) {
+        bindInlineCategorySelects(bodyEl, {
+          app,
+          onUpdated: async () => {
+            await refreshUnderlying();
+            await renderContent();
+          },
+        });
         bodyEl.querySelector("#mut-period-select")?.addEventListener("change", async (ev) => {
           usePeriod = ev.target.value === "month";
           await renderContent();

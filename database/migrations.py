@@ -1343,6 +1343,27 @@ def _apply_migration_009_session2_features(conn: sqlite3.Connection) -> None:
     )
 
 
+def _apply_migration_010_category_keywords(conn: sqlite3.Connection) -> None:
+    """Migrasi 010 (Sesi 3): Tabel Kamus Keyword otomatis untuk auto-kategorisasi Catat Cepat."""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS category_keywords (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            keyword TEXT NOT NULL UNIQUE,
+            category_id INTEGER NOT NULL REFERENCES categories(id) ON DELETE CASCADE,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        """
+    )
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_category_keywords_cat
+        ON category_keywords (category_id);
+        """
+    )
+
+
 PYTHON_MIGRATIONS: tuple[tuple[str, str, object], ...] = (
     ("002", "add_period_closing_fields", _apply_migration_002_period_closing),
     ("003", "add_phase2_ledger_and_automation", _apply_migration_003_phase2_ledger),
@@ -1352,6 +1373,7 @@ PYTHON_MIGRATIONS: tuple[tuple[str, str, object], ...] = (
     ("007", "person_profiles_and_netting", _apply_migration_007_person_profiles_and_netting),
     ("008", "automation_recurring_and_recon_fix", _apply_migration_008_automation_recurring_and_recon_fix),
     ("009", "session2_dynamic_daily_overrides", _apply_migration_009_session2_features),
+    ("010", "session3_category_keywords", _apply_migration_010_category_keywords),
 )
 
 
