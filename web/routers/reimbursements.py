@@ -19,6 +19,7 @@ from web.deps import (
     trigger_sheets_sync_after_write,
 )
 from web.schemas import (
+    OrphanCleanupRequest,
     PersonMergeRequest,
     PersonProfileSaveRequest,
     PersonSettleRequest,
@@ -93,6 +94,59 @@ def list_reimbursements(
             ],
             "summary": ledger["summary"],
             "accounts": [serialize_account(a) for a in accounts],
+        }
+    )
+
+
+@router.get("/orphans")
+def list_orphan_reimbursements(
+    account_id: int | None = Query(default=None),
+    service: BudgetControlService = Depends(get_service),
+) -> dict:
+    detected = service.find_orphan_split_bill_records(account_id=account_id)
+    total_amt = detected["total_amount"]
+    return sanitize_payload(
+        {
+            "count": int(detected["count"]),
+            "total_amount": total_amt,
+            "total_amount_formatted": format_rupiah(total_amt),
+            "items": [serialize_reimbursement(item) for item in detected["orphan_reimbursements"]],
+        }
+    )
+
+
+@router.post("/cleanup-orphans")
+def cleanup_orphan_reimbursements(
+    body: OrphanCleanupRequest | None = None,
+    service: BudgetControlService = Depends(get_service),
+) -> dict:
+    reimb_ids = body.reimbursement_ids if body is not None else None
+    account_id = body.account_id if body is not None else None
+    result = service.cleanup_orphan_split_bill_records(
+        reimbursement_ids=reimb_ids,
+        account_id=account_id,
+    )
+    if result["cleaned_count"] > 0:
+        trigger_sheets_sync_after_write(service, reason="cleanup_orphan_reimbursements")
+        msg = (
+            f"{result['cleaned_count']} data sisa Talangan/Piutang ({result['cleaned_total_formatted']}) "
+            f"berhasil dibersihkan dan saldo dompet telah dipulihkan."
+        )
+    else:
+        msg = "Tidak ada data sisa Talangan/Piutang Split Bill yang perlu dibersihkan."
+    return sanitize_payload(
+        {
+            "cleaned_count": int(result["cleaned_count"]),
+            "cleaned_ids": result["cleaned_ids"],
+            "deleted_reimbursement_ids": result["deleted_reimbursement_ids"],
+            "deleted_split_bill_ids": result["deleted_split_bill_ids"],
+            "cleaned_total": result["cleaned_total"],
+            "cleaned_total_formatted": result["cleaned_total_formatted"],
+            "touched_account_ids": result["touched_account_ids"],
+            "updated_accounts": [serialize_account(a) for a in result["updated_accounts"]],
+            "summary": _build_reimbursement_summary(service),
+            "ledger_summary": serialize_ledger_summary(service.get_ledger_summary()),
+            "message": msg,
         }
     )
 

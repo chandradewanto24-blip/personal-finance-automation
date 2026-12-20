@@ -63,6 +63,11 @@ def get_dashboard(
     service: BudgetControlService = Depends(get_service),
 ) -> dict:
     y, m, ref_date = resolve_period_and_date(service, year=year, month=month, as_of_date=as_of_date)
+    pre_accounts = service.list_accounts(active_only=True)
+    if any(a.interest_enabled or a.admin_fee_enabled for a in pre_accounts):
+        auto_res = service.run_account_automation(as_of_date=ref_date)
+        if auto_res.get("interest_created", 0) > 0 or auto_res.get("admin_fee_created", 0) > 0:
+            trigger_sheets_sync_after_write(service, as_of_date=ref_date, reason="account_automation")
     saved_period = service.get_budget_period(y, m)
     period_exists = saved_period is not None
     all_periods = service.list_budget_periods()

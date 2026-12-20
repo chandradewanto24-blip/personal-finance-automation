@@ -291,6 +291,10 @@ class IncomeRepository(ABC):
         """Mengambil daftar pemasukan dalam rentang tanggal inklusif."""
 
     @abstractmethod
+    def update(self, income: IncomeEntry) -> IncomeEntry:
+        """Memperbarui catatan pemasukan aktif (tanggal, nominal, sumber, akun, catatan)."""
+
+    @abstractmethod
     def soft_delete(self, income_id: int) -> bool:
         """Menandai pemasukan sebagai terhapus (`is_deleted = 1`)."""
 
@@ -483,6 +487,10 @@ class ReimbursementRepository(ABC):
         """Menghapus catatan secara lembut (`deleted_at`)."""
 
     @abstractmethod
+    def restore(self, reimb_id: int) -> bool:
+        """Memulihkan catatan utang/piutang yang sebelumnya dihapus lembut."""
+
+    @abstractmethod
     def rename_counterparties(self, source_keys: list[str], target_name: str) -> int:
         """Mengganti nama counterparty secara konsisten saat penggabungan atau edit profil orang."""
 
@@ -503,8 +511,16 @@ class SplitBillRepository(ABC):
         """Menyimpan Split Bill baru beserta daftar item struk secara atomik."""
 
     @abstractmethod
+    def update(self, split_bill: SplitBill) -> SplitBill:
+        """Memperbarui Split Bill beserta daftar item struk secara atomik."""
+
+    @abstractmethod
     def soft_delete(self, split_bill_id: int) -> bool:
         """Menandai Split Bill terhapus secara lembut."""
+
+    @abstractmethod
+    def restore(self, split_bill_id: int) -> bool:
+        """Memulihkan Split Bill yang sebelumnya dihapus lembut."""
 
     @abstractmethod
     def list_known_participants(self) -> list[str]:

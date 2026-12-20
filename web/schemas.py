@@ -97,6 +97,14 @@ class IncomeCreateRequest(BaseModel):
     notes: str = ""
 
 
+class IncomeUpdateRequest(BaseModel):
+    account_id: int
+    entry_date: str
+    amount: int | float | str
+    source: str
+    notes: str = ""
+
+
 class TransferCreateRequest(BaseModel):
     from_account_id: int
     to_account_id: int
@@ -346,6 +354,15 @@ class SplitBillCreateRequest(BaseModel):
     destination_account_info: str = ""
     notes: str = ""
     due_date: str | None = None
+
+
+class SplitBillUpdateRequest(SplitBillCreateRequest):
+    pass
+
+
+class OrphanCleanupRequest(BaseModel):
+    reimbursement_ids: list[int] | None = None
+    account_id: int | None = None
 
 
 class WealthCustomCategorySaveRequest(BaseModel):

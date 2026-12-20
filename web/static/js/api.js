@@ -183,11 +183,17 @@ export const api = {
   listSplitBills() {
     return request("GET", "/api/split-bills");
   },
+  getSplitBill(id) {
+    return request("GET", `/api/split-bills/${id}`);
+  },
   listSplitBillParticipants() {
     return request("GET", "/api/split-bills/participants");
   },
   createSplitBill(body) {
     return request("POST", "/api/split-bills", body);
+  },
+  updateSplitBill(id, body) {
+    return request("PUT", `/api/split-bills/${id}`, body);
   },
   deleteSplitBill(id) {
     return request("DELETE", `/api/split-bills/${id}`);
@@ -196,6 +202,12 @@ export const api = {
   /* Buku Utang & Piutang */
   listReimbursements(params) {
     return request("GET", `/api/reimbursements${buildQuery(params)}`);
+  },
+  getOrphanReimbursements(params) {
+    return request("GET", `/api/reimbursements/orphans${buildQuery(params)}`);
+  },
+  cleanupOrphanReimbursements(body = {}) {
+    return request("POST", "/api/reimbursements/cleanup-orphans", body);
   },
   createReimbursement(body) {
     return request("POST", "/api/reimbursements", body);
@@ -252,6 +264,9 @@ export const api = {
   },
   createIncome(body) {
     return request("POST", "/api/wallets/incomes", body);
+  },
+  updateIncome(id, body) {
+    return request("PUT", `/api/wallets/incomes/${id}`, body);
   },
   deleteIncome(id) {
     return request("DELETE", `/api/wallets/incomes/${id}`);

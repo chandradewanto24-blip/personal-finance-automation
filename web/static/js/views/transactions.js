@@ -1,7 +1,7 @@
 /* Menu 3: Transaksi (3 Sub-tab Bersih: Riwayat | Utang & Piutang | Split Bill + Drawer Catat Manual & Impor CSV) */
 
 import { api } from "../api.js";
-import { openTransferDrawer } from "../components/accountMutationsDrawer.js";
+import { openIncomeDrawer, openTransferDrawer } from "../components/accountMutationsDrawer.js";
 import {
   bindInlineCategorySelects,
   renderInlineCategorySelectHtml,
@@ -12,6 +12,7 @@ import {
   resolveAliasHint,
 } from "../components/debtLedger.js";
 import { openTransactionEditor } from "../components/editors.js";
+import { openSplitBillEditor } from "../components/quickAddModal.js";
 import { renderQuickInputWidget } from "../components/quickInput.js";
 import {
   closeDrawer,
@@ -338,7 +339,7 @@ async function renderHistoryTab(subBody, app) {
       res.items.find((it) => (it.timeline_key || `${it.entity_type}-${it.entity_id}`) === key);
 
     listEl.querySelectorAll("[data-edit-item]").forEach((btn) => {
-      btn.addEventListener("click", () => {
+      btn.addEventListener("click", async () => {
         const item = findItemByKey(btn.dataset.editItem);
         if (!item) return;
         if (item.entity_type === "transfer") {
@@ -353,7 +354,29 @@ async function renderHistoryTab(subBody, app) {
           });
           return;
         }
+        if (item.entity_type === "income") {
+          openIncomeDrawer({
+            accounts: state.meta?.accounts || [],
+            income: item,
+            state,
+            onSaved: async () => {
+              await app.refreshMeta();
+              await loadList();
+            },
+          });
+          return;
+        }
         if (item.entity_type === "transaction") {
+          if (item.split_bill_id) {
+            await openSplitBillEditor(item.split_bill_id, {
+              app,
+              onSaved: async () => {
+                await app.refreshMeta();
+                await loadList();
+              },
+            });
+            return;
+          }
           openTransactionEditor(item, {
             state,
             onSaved: async () => {
@@ -438,11 +461,14 @@ async function renderHistoryTab(subBody, app) {
           return;
         }
 
-        // Default: Pengeluaran / Pos Terkunci / Reward
+        // Default: Pengeluaran / Pos Terkunci / Reward / Split Bill
+        const isSplit = Boolean(item.split_bill_id);
         const ok = await confirmDialog({
-          title: "Hapus transaksi ini?",
-          message: "Saldo dompet dan sisa budget/pos terkait akan dikembalikan otomatis.",
-          okLabel: "Hapus",
+          title: isSplit ? "Hapus Split Bill ini beserta seluruh talangan?" : "Hapus transaksi ini?",
+          message: isSplit
+            ? "Induk Split Bill, porsi pengeluaran pribadi, seluruh catatan Talangan/Piutang teman, dan semua jejak mutasinya akan dihapus tuntas."
+            : "Saldo dompet dan sisa budget/pos terkait akan dikembalikan otomatis.",
+          okLabel: isSplit ? "Hapus Split Bill" : "Hapus",
           danger: true,
         });
         if (!ok) return;
@@ -455,7 +481,9 @@ async function renderHistoryTab(subBody, app) {
               await api.restoreTransaction(item.entity_id);
               await app.refreshMeta();
               await loadList();
-              showToast("Transaksi dipulihkan kembali.", { type: "success" });
+              showToast(isSplit ? "Split Bill dipulihkan kembali." : "Transaksi dipulihkan kembali.", {
+                type: "success",
+              });
             },
           });
           await app.refreshMeta();
@@ -566,6 +594,7 @@ async function renderSplitBillsTab(subBody, app) {
                       <span>${escapeHtml(sb.merchant)}</span>
                       <span class="badge badge-teal">${escapeHtml(sb.category_name || "Patungan")}</span>
                       <span class="badge badge-neutral">Dibayar: ${escapeHtml(sb.payer_name || "Saya")}</span>
+                      ${sb.account_name ? `<span class="badge badge-neutral">Via ${escapeHtml(sb.account_name)}</span>` : ""}
                     </div>
                     <div class="list-row-sub" style="margin-top:4px;">
                       ${escapeHtml(sb.date_label)} | Total Tagihan <strong class="num">${escapeHtml(sb.grand_total_formatted)}</strong> | Porsi Pribadi <strong class="num">${escapeHtml(sb.personal_share_formatted)}</strong>
@@ -577,6 +606,7 @@ async function renderSplitBillsTab(subBody, app) {
                     }
                   </div>
                   <div class="row-actions">
+                    <button type="button" class="btn btn-subtle btn-xs" data-sb-edit="${sb.id}">Edit</button>
                     <button type="button" class="btn btn-subtle btn-xs" data-sb-copy="${sb.id}">Salin Rincian</button>
                     <button type="button" class="btn btn-subtle btn-xs" data-sb-debts="${sb.id}">Lihat Piutang</button>
                     <button type="button" class="btn btn-danger-soft btn-xs" data-sb-del="${sb.id}">Hapus</button>
@@ -596,6 +626,19 @@ async function renderSplitBillsTab(subBody, app) {
 
   subBody.querySelector("#btn-sb-new")?.addEventListener("click", () => {
     app.openQuickAdd({ initialTab: "split_bill" });
+  });
+
+  subBody.querySelectorAll("[data-sb-edit]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const sbId = Number(btn.dataset.sbEdit);
+      const sb = items.find((item) => Number(item.id) === sbId);
+      await openSplitBillEditor(sb || sbId, {
+        app,
+        onSaved: async () => {
+          await app.refreshAll();
+        },
+      });
+    });
   });
 
   subBody.querySelectorAll("[data-sb-debts]").forEach((btn) => {

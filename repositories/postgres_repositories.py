@@ -1007,10 +1007,17 @@ class PostgresAccountRepository(AccountRepository):
             reimb_pay_cnt = int(cur.fetchone()["cnt"])
             cur.execute("SELECT COUNT(*) AS cnt FROM public.locked_pockets WHERE account_id = %s;", (account_id,))
             pocket_cnt = int(cur.fetchone()["cnt"])
+            cur.execute(
+                "SELECT COUNT(*) AS cnt FROM public.split_bills WHERE deleted_at IS NULL AND account_id = %s;",
+                (account_id,),
+            )
+            split_cnt = int(cur.fetchone()["cnt"])
             cur.execute("SELECT COUNT(*) AS cnt FROM public.wealth_asset_movements WHERE account_id = %s;", (account_id,))
             mov_cnt = int(cur.fetchone()["cnt"])
             cur.execute("SELECT COUNT(*) AS cnt FROM public.financial_goal_contributions WHERE account_id = %s;", (account_id,))
             goal_cnt = int(cur.fetchone()["cnt"])
+            cur.execute("SELECT COUNT(*) AS cnt FROM public.account_automation_logs WHERE account_id = %s;", (account_id,))
+            auto_log_cnt = int(cur.fetchone()["cnt"])
         return {
             "transactions": tx_cnt,
             "incomes": inc_cnt,
@@ -1019,8 +1026,10 @@ class PostgresAccountRepository(AccountRepository):
             "reimbursements": reimb_cnt,
             "reimbursement_payments": reimb_pay_cnt,
             "locked_pockets": pocket_cnt,
-            "asset_movements": mov_cnt,
-            "goal_contributions": goal_cnt,
+            "split_bills": split_cnt,
+            "wealth_asset_movements": mov_cnt,
+            "financial_goal_contributions": goal_cnt,
+            "account_automation_logs": auto_log_cnt,
         }
 
     def delete(self, account_id: int) -> bool:
@@ -1173,6 +1182,38 @@ class PostgresIncomeRepository(IncomeRepository):
             cur.execute(sql, (start_date, end_date))
             rows = cur.fetchall()
         return [self._row_to_model(r) for r in rows]
+
+    def update(self, income: IncomeEntry) -> IncomeEntry:
+        if income.id is None:
+            raise ValueError("ID pemasukan wajib tersedia untuk pembaruan.")
+        with self._cm.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE public.income_entries
+                SET period_id = %s,
+                    account_id = %s,
+                    date = %s,
+                    amount = %s,
+                    source = %s,
+                    notes = %s
+                WHERE id = %s AND is_deleted = FALSE;
+                """,
+                (
+                    income.period_id,
+                    income.account_id,
+                    income.entry_date,
+                    to_money_number(income.amount),
+                    income.source,
+                    income.notes,
+                    income.id,
+                ),
+            )
+            if cur.rowcount == 0:
+                raise LookupError(f"Catatan pemasukan ID {income.id} tidak ditemukan atau sudah dihapus.")
+            cur.execute(f"{self._BASE_SELECT} WHERE i.id = %s;", (income.id,))
+            row = cur.fetchone()
+        assert row is not None
+        return self._row_to_model(row)
 
     def soft_delete(self, income_id: int) -> bool:
         with self._cm.cursor() as cur:
@@ -2221,6 +2262,15 @@ class PostgresReimbursementRepository(ReimbursementRepository):
             )
             return bool(cur.rowcount > 0)
 
+    def restore(self, reimb_id: int) -> bool:
+        now = _utc_now()
+        with self._cm.cursor() as cur:
+            cur.execute(
+                "UPDATE public.reimbursements SET deleted_at = NULL, updated_at = %s WHERE id = %s AND deleted_at IS NOT NULL;",
+                (now, reimb_id),
+            )
+            return bool(cur.rowcount > 0)
+
     def rename_counterparties(self, source_keys: list[str], target_name: str) -> int:
         key_set = {normalize_person_key(k) for k in source_keys if normalize_person_key(k)}
         clean_target = clean_person_label(target_name)
@@ -2429,12 +2479,103 @@ class PostgresSplitBillRepository(SplitBillRepository):
         assert row is not None
         return self._row_to_model(row, items_map.get(new_id, []))
 
+    def update(self, split_bill: SplitBill) -> SplitBill:
+        if split_bill.id is None:
+            raise ValueError("ID Split Bill wajib tersedia untuk pembaruan.")
+        now = _utc_now()
+        participants_json = json.dumps(list(split_bill.participants), ensure_ascii=False)
+        shares_json = json.dumps(list(split_bill.shares), ensure_ascii=False)
+        with self._cm.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE public.split_bills
+                SET transaction_date = %s,
+                    merchant = %s,
+                    category_id = %s,
+                    payer_type = %s,
+                    payer_name = %s,
+                    account_id = %s,
+                    subtotal = %s,
+                    tax_amount = %s,
+                    service_amount = %s,
+                    fee_amount = %s,
+                    discount_amount = %s,
+                    grand_total = %s,
+                    personal_share = %s,
+                    distribution_mode = %s,
+                    participants_json = %s,
+                    shares_json = %s,
+                    linked_transaction_id = %s,
+                    destination_account_info = %s,
+                    notes = %s,
+                    updated_at = %s
+                WHERE id = %s AND deleted_at IS NULL;
+                """,
+                (
+                    split_bill.transaction_date,
+                    split_bill.merchant,
+                    split_bill.category_id,
+                    split_bill.payer_type,
+                    split_bill.payer_name,
+                    split_bill.account_id,
+                    to_money_number(split_bill.subtotal),
+                    to_money_number(split_bill.tax_amount),
+                    to_money_number(split_bill.service_amount),
+                    to_money_number(split_bill.fee_amount),
+                    to_money_number(split_bill.discount_amount),
+                    to_money_number(split_bill.grand_total),
+                    to_money_number(split_bill.personal_share),
+                    split_bill.distribution_mode,
+                    participants_json,
+                    shares_json,
+                    split_bill.linked_transaction_id,
+                    split_bill.destination_account_info,
+                    split_bill.notes,
+                    now,
+                    split_bill.id,
+                ),
+            )
+            if cur.rowcount == 0:
+                raise LookupError(f"Split Bill ID {split_bill.id} tidak ditemukan atau sudah dihapus.")
+            cur.execute("DELETE FROM public.split_bill_items WHERE split_bill_id = %s;", (split_bill.id,))
+            for item in split_bill.items:
+                cur.execute(
+                    """
+                    INSERT INTO public.split_bill_items (
+                        split_bill_id, item_name, qty, unit_price, subtotal, assignments_json
+                    )
+                    VALUES (%s, %s, %s, %s, %s, %s);
+                    """,
+                    (
+                        split_bill.id,
+                        item.item_name,
+                        float(item.qty),
+                        to_money_number(item.unit_price),
+                        to_money_number(item.subtotal),
+                        json.dumps(item.assignments, ensure_ascii=False),
+                    ),
+                )
+            cur.execute(f"{self._BASE_SELECT} WHERE sb.id = %s;", (split_bill.id,))
+            row = cur.fetchone()
+            items_map = self._fetch_items_map(cur, [split_bill.id])
+        assert row is not None
+        return self._row_to_model(row, items_map.get(split_bill.id, []))
+
     def soft_delete(self, split_bill_id: int) -> bool:
         now = _utc_now()
         with self._cm.cursor() as cur:
             cur.execute(
                 "UPDATE public.split_bills SET deleted_at = %s, updated_at = %s WHERE id = %s AND deleted_at IS NULL;",
                 (now, now, split_bill_id),
+            )
+            return bool(cur.rowcount > 0)
+
+    def restore(self, split_bill_id: int) -> bool:
+        now = _utc_now()
+        with self._cm.cursor() as cur:
+            cur.execute(
+                "UPDATE public.split_bills SET deleted_at = NULL, updated_at = %s WHERE id = %s AND deleted_at IS NOT NULL;",
+                (now, split_bill_id),
             )
             return bool(cur.rowcount > 0)
 

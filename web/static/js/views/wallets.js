@@ -197,7 +197,7 @@ function renderAccountsSubTab(slot, data, walletFilter, rootContainer, app) {
                   }
                   <div class="text-muted" style="font-size:0.74rem;margin-top:4px;">
                     Saldo awal ${escapeHtml(acc.initial_balance_formatted)}
-                    ${acc.reference_count > 0 ? ` | ${acc.reference_count} catatan` : ""}
+                    ${Number(acc.mutation_count ?? acc.reference_count ?? 0) > 0 ? ` | ${Number(acc.mutation_count ?? acc.reference_count ?? 0)} mutasi` : ""}
                   </div>
                   ${
                     hasInterest || hasAdminFee

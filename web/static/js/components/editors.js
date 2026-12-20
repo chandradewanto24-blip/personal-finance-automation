@@ -12,6 +12,11 @@ export function openTransactionEditor(tx, { state, onSaved }) {
     title: "Edit Pengeluaran",
     subtitle: `${tx.date_label} (${tx.amount_formatted})`,
     html: `
+      ${
+        tx.split_bill_id
+          ? '<div class="callout" style="margin-bottom:12px;">Transaksi ini terhubung ke <strong>Split Bill</strong>. Perubahan dompet, tanggal, atau kategori akan otomatis disinkronkan ke seluruh catatan Talangan/Piutang tertaut.</div>'
+          : ""
+      }
       <form id="drawer-edit-tx-form">
         <div class="form-grid">
           <div class="field">

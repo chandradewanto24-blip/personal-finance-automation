@@ -1290,11 +1290,47 @@ export function renderDebtLedgerSection(
         </div>
       </div>
 
+      <div id="debt-orphan-banner-slot"></div>
       <div class="list-stack" id="debt-ledger-list-slot" style="margin-top:12px;"></div>
     </section>
   `;
 
   const listSlot = container.querySelector("#debt-ledger-list-slot");
+  const orphanSlot = container.querySelector("#debt-orphan-banner-slot");
+  if (orphanSlot) {
+    api
+      .getOrphanReimbursements()
+      .then((orphRes) => {
+        const count = Number(orphRes?.count || 0);
+        if (!count || !orphanSlot.isConnected) return;
+        orphanSlot.innerHTML = `
+          <div class="callout" style="margin-top:12px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;border-color:rgba(217,119,6,0.35);background:rgba(254,243,199,0.55);">
+            <div style="min-width:220px;font-size:0.82rem;">
+              <strong>Ditemukan ${count} data sisa Split Bill (${escapeHtml(orphRes.total_amount_formatted || "Rp0")}).</strong>
+              <span class="text-muted"> Transaksi induknya sudah dihapus sebelumnya, sehingga catatan ini bisa dibersihkan agar saldo dompet kembali akurat.</span>
+            </div>
+            <button type="button" class="btn btn-danger-soft btn-xs" id="btn-debt-clean-orphans">Bersihkan Data Sisa Split Bill</button>
+          </div>
+        `;
+        orphanSlot.querySelector("#btn-debt-clean-orphans")?.addEventListener("click", async () => {
+          const ok = await confirmDialog({
+            title: "Bersihkan Data Sisa Split Bill?",
+            message: `${count} catatan Talangan/Piutang sisa (${orphRes.total_amount_formatted || "Rp0"}) akan dihapus dan saldo dompet terkait otomatis dipulihkan.`,
+            okLabel: "Bersihkan Sekarang",
+            danger: true,
+          });
+          if (!ok) return;
+          try {
+            const cleanRes = await api.cleanupOrphanReimbursements({});
+            showToast(cleanRes.message || "Data sisa berhasil dibersihkan.", { type: "success" });
+            await app.refreshAll();
+          } catch (err) {
+            showToast(err.message || "Gagal membersihkan data sisa.", { type: "error" });
+          }
+        });
+      })
+      .catch(() => {});
+  }
 
   const bindListEvents = () => {
     listSlot.querySelectorAll("[data-person-details]").forEach((detailsEl) => {

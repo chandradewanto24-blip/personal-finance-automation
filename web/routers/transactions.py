@@ -401,7 +401,7 @@ def list_transactions(
                     "badge_label": "Pemasukan",
                     "badge_tone": "green",
                     "direction_sign": "+",
-                    "editable": False,
+                    "editable": not inc_ser["is_deleted"],
                     "deletable": not inc_ser["is_deleted"],
                     "sort_priority": 10,
                 }
@@ -549,6 +549,33 @@ def create_transaction(
     )
 
 
+def _resolve_tx_sync_reason(
+    service: BudgetControlService,
+    tx_id: int,
+    *,
+    action: str,
+    default_reason: str,
+    include_deleted: bool = False,
+) -> tuple[str, bool]:
+    """Tentukan reason sync Google Sheets dan apakah transaksi tertaut ke Split Bill."""
+    existing_tx = service.transaction_repo.get_by_id(tx_id, include_deleted=include_deleted)
+    if existing_tx is not None and getattr(existing_tx, "split_bill_id", None) is not None:
+        if action == "delete":
+            return "delete_split_bill", True
+        if action == "restore":
+            return "split_bill", True
+        return "update_split_bill", True
+    if service.reimbursement_repo is not None:
+        for r in service.reimbursement_repo.list_all(include_deleted=True):
+            if r.linked_transaction_id == tx_id:
+                if action == "delete":
+                    return "delete_reimbursement", False
+                if action == "restore":
+                    return "create_reimbursement", False
+                return "update_reimbursement", False
+    return default_reason, False
+
+
 @router.put("/transactions/{tx_id}")
 def update_transaction(
     tx_id: int,
@@ -557,6 +584,9 @@ def update_transaction(
 ) -> dict:
     tx_date = parse_iso_date(body.transaction_date, field_name="Tanggal transaksi")
     amount_val = parse_rupiah_input(body.amount, "Nominal", allow_zero=False)
+    sync_reason, is_split = _resolve_tx_sync_reason(
+        service, tx_id, action="update", default_reason="update_transaction"
+    )
     updated = service.update_expense(
         tx_id,
         transaction_date=tx_date,
@@ -568,11 +598,16 @@ def update_transaction(
         account_id=body.account_id,
         locked_pocket_id=body.locked_pocket_id,
     )
-    trigger_sheets_sync_after_write(service, reason="update_transaction")
+    trigger_sheets_sync_after_write(service, reason=sync_reason)
+    msg = (
+        f"Perubahan Split Bill ({format_rupiah(updated.amount)}) beserta talangan & saldo dompet berhasil diperbarui."
+        if is_split
+        else f"Perubahan transaksi ({format_rupiah(updated.amount)}) berhasil disimpan."
+    )
     return sanitize_payload(
         {
             "transaction": serialize_transaction(updated),
-            "message": f"Perubahan transaksi ({format_rupiah(updated.amount)}) berhasil disimpan.",
+            "message": msg,
         }
     )
 
@@ -583,11 +618,14 @@ def patch_transaction_category(
     body: TransactionCategoryPatchRequest,
     service: BudgetControlService = Depends(get_service),
 ) -> dict:
+    sync_reason, _ = _resolve_tx_sync_reason(
+        service, tx_id, action="update", default_reason="update_transaction_category"
+    )
     result = service.update_transaction_category(tx_id, body.category_id)
     saved = result["transaction"]
     cat = result["category"]
     suggested_kw = result["suggested_keyword"]
-    trigger_sheets_sync_after_write(service, reason="update_transaction_category")
+    trigger_sheets_sync_after_write(service, reason=sync_reason)
     return sanitize_payload(
         {
             "transaction": serialize_transaction(saved),
@@ -604,15 +642,23 @@ def delete_transaction(
     tx_id: int,
     service: BudgetControlService = Depends(get_service),
 ) -> dict:
+    sync_reason, is_split = _resolve_tx_sync_reason(
+        service, tx_id, action="delete", default_reason="delete_transaction"
+    )
     deleted = service.soft_delete_transaction(tx_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="Transaksi tidak ditemukan atau sudah dihapus.")
-    trigger_sheets_sync_after_write(service, reason="delete_transaction")
+    trigger_sheets_sync_after_write(service, reason=sync_reason)
+    msg = (
+        "Split Bill beserta seluruh talangan/piutang tertaut berhasil dihapus dan saldo dompet dipulihkan."
+        if is_split
+        else "Transaksi berhasil dihapus. Kamu bisa pulihkan kapan saja."
+    )
     return sanitize_payload(
         {
             "deleted": True,
             "id": tx_id,
-            "message": "Transaksi berhasil dihapus. Kamu bisa pulihkan kapan saja.",
+            "message": msg,
         }
     )
 
@@ -622,15 +668,27 @@ def restore_transaction(
     tx_id: int,
     service: BudgetControlService = Depends(get_service),
 ) -> dict:
+    sync_reason, is_split = _resolve_tx_sync_reason(
+        service,
+        tx_id,
+        action="restore",
+        default_reason="restore_transaction",
+        include_deleted=True,
+    )
     restored = service.restore_transaction(tx_id)
     if not restored:
         raise HTTPException(status_code=404, detail="Transaksi tidak ditemukan atau sudah aktif.")
-    trigger_sheets_sync_after_write(service, reason="restore_transaction")
+    trigger_sheets_sync_after_write(service, reason=sync_reason)
+    msg = (
+        "Split Bill beserta seluruh talangan/piutang tertaut berhasil dipulihkan kembali."
+        if is_split
+        else "Transaksi berhasil dipulihkan kembali."
+    )
     return sanitize_payload(
         {
             "restored": True,
             "id": tx_id,
-            "message": "Transaksi berhasil dipulihkan kembali.",
+            "message": msg,
         }
     )
 

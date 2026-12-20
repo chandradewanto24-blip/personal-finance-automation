@@ -20,6 +20,7 @@ from web.deps import (
     serialize_ledger_summary,
     serialize_locked_pocket,
     serialize_reconciliation,
+    serialize_reimbursement,
     serialize_transfer,
     trigger_sheets_sync_after_write,
 )
@@ -30,6 +31,7 @@ from web.schemas import (
     AccountCreateRequest,
     AccountUpdateRequest,
     IncomeCreateRequest,
+    IncomeUpdateRequest,
     ReconciliationCreateRequest,
     TransferCreateRequest,
 )
@@ -58,6 +60,7 @@ def get_wallets(
     cash_layers = service.get_cash_three_layers_summary(y, m, ref_date)
     all_accounts = service.list_accounts(active_only=False)
 
+    mutation_counts = service.get_account_mutation_counts()
     accounts_payload = []
     for acc in all_accounts:
         item = serialize_account(acc)
@@ -66,6 +69,7 @@ def get_wallets(
             refs = service.account_repo.count_references(acc.id)
             ref_count = sum(refs.values())
         item["reference_count"] = int(ref_count)
+        item["mutation_count"] = int(mutation_counts.get(acc.id, 0)) if acc.id is not None else 0
         item["can_delete"] = ref_count == 0
         accounts_payload.append(item)
     accounts_payload = attach_account_cash_breakdown(accounts_payload, cash_layers)
@@ -188,6 +192,31 @@ def create_income(
     )
 
 
+@router.put("/incomes/{income_id}")
+def update_income(
+    income_id: int,
+    body: IncomeUpdateRequest,
+    service: BudgetControlService = Depends(get_service),
+) -> dict:
+    entry_dt = parse_iso_date(body.entry_date, field_name="Tanggal pemasukan")
+    amt = parse_rupiah_input(body.amount, "Nominal pemasukan", allow_zero=False)
+    updated = service.update_income(
+        income_id,
+        account_id=body.account_id,
+        entry_date=entry_dt,
+        amount=amt,
+        source=body.source,
+        notes=body.notes,
+    )
+    trigger_sheets_sync_after_write(service, reason="update_income")
+    return sanitize_payload(
+        {
+            "income": serialize_income(updated),
+            "message": f"Pemasukan {format_rupiah(updated.amount)} berhasil diperbarui.",
+        }
+    )
+
+
 @router.delete("/incomes/{income_id}")
 def delete_income(
     income_id: int,
@@ -306,6 +335,10 @@ def get_account_mutations(
             "free_amount": data["free_amount"],
             "free_amount_formatted": data["free_amount_formatted"],
             "linked_pockets": [serialize_locked_pocket(p) for p in data["linked_pockets"]],
+            "orphan_count": int(data.get("orphan_count", 0)),
+            "orphan_total": data.get("orphan_total", 0),
+            "orphan_total_formatted": data.get("orphan_total_formatted", "Rp0"),
+            "orphans": [serialize_reimbursement(o) for o in data.get("orphans", [])],
             "summary": data["summary"],
             "mutations": data["mutations"],
         }

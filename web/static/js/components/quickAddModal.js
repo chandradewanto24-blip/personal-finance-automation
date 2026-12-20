@@ -29,14 +29,20 @@ function copyTextFallback(text) {
   return ok;
 }
 
-export function openQuickAddModal(app, { initialTab = "expense", initialDate = null, triggerFilePicker = false } = {}) {
+export function openQuickAddModal(
+  app,
+  { initialTab = "expense", initialDate = null, triggerFilePicker = false, editSplitBill = null, onSaved = null } = {}
+) {
+  const isEditingSplitBill = Boolean(editSplitBill && editSplitBill.id);
   const meta = app.state.meta || {};
   const categories = meta.categories || [];
   const accounts = meta.accounts || [];
   const pockets = meta.locked_pockets || [];
   const incomeSources = meta.income_sources || ["Gaji Bulanan", "Bonus", "Freelance", "Dividen / Bunga", "Lainnya"];
   const scannerConfigured = Boolean(meta.receipt_scanner?.configured);
-  const defaultDate = initialDate || app.state.asOfDate || meta.today || getLocalTodayIso();
+  const defaultDate = isEditingSplitBill
+    ? editSplitBill.transaction_date || app.state.asOfDate || meta.today || getLocalTodayIso()
+    : initialDate || app.state.asOfDate || meta.today || getLocalTodayIso();
 
   const catOptions = categories
     .map((c) => `<option value="${c.id}">${escapeHtml(c.name)}</option>`)
@@ -69,7 +75,11 @@ export function openQuickAddModal(app, { initialTab = "expense", initialDate = n
     .map((src) => `<option value="${escapeHtml(src)}">${escapeHtml(src)}</option>`)
     .join("");
 
-  let activeTab = ["expense", "income", "transfer", "split_bill"].includes(initialTab) ? initialTab : "expense";
+  let activeTab = isEditingSplitBill
+    ? "split_bill"
+    : ["expense", "income", "transfer", "split_bill"].includes(initialTab)
+      ? initialTab
+      : "expense";
   let previewObjectUrl = null;
   let sbPreviewObjectUrl = null;
   let pasteHandler = null;
@@ -99,12 +109,14 @@ export function openQuickAddModal(app, { initialTab = "expense", initialDate = n
   }
 
   openDrawer({
-    title: "Catat Cepat",
-    subtitle: "Scan struk atau screenshot m-Banking, Split Bill ala GoPay, atau catat manual.",
+    title: isEditingSplitBill ? `Edit Split Bill: ${editSplitBill.merchant || "Patungan"}` : "Catat Cepat",
+    subtitle: isEditingSplitBill
+      ? "Perubahan dompet, nominal, item, atau tanggal otomatis memperbarui seluruh talangan/piutang dan saldo dompet terkait."
+      : "Scan struk atau screenshot m-Banking, Split Bill ala GoPay, atau catat manual.",
     html: `
       <div class="qa-wrap">
         <!-- Catat Cepat 1 Baris di Dalam Drawer (Autofokus / Enter) -->
-        <div class="qa-quickbar-wrap" id="qa-drawer-quickbar">
+        <div class="qa-quickbar-wrap" id="qa-drawer-quickbar" ${isEditingSplitBill ? "hidden" : ""}>
           <div class="qa-quickbar-header">
             <span class="qa-quickbar-title">Catat Cepat 1 Baris</span>
             <span class="badge badge-teal">Enter: Pratinjau / Simpan</span>
@@ -124,7 +136,7 @@ export function openQuickAddModal(app, { initialTab = "expense", initialDate = n
         </div>
 
         <!-- Tab Jenis Transaksi -->
-        <div class="tabs-bar qa-tabs" role="tablist" aria-label="Jenis pencatatan">
+        <div class="tabs-bar qa-tabs" role="tablist" aria-label="Jenis pencatatan" ${isEditingSplitBill ? "hidden" : ""}>
           <button type="button" class="tab-btn ${activeTab === "expense" ? "is-active" : ""}" data-qa-tab="expense" id="qa-tab-expense">Pengeluaran</button>
           <button type="button" class="tab-btn ${activeTab === "income" ? "is-active" : ""}" data-qa-tab="income" id="qa-tab-income">Pemasukan</button>
           <button type="button" class="tab-btn ${activeTab === "transfer" ? "is-active" : ""}" data-qa-tab="transfer" id="qa-tab-transfer">Transfer</button>
@@ -760,11 +772,38 @@ export function openQuickAddModal(app, { initialTab = "expense", initialDate = n
       });
 
       /* ================== LOGIKA SPLIT BILL ALA GOPAY ================== */
+      const initialSbParticipants =
+        isEditingSplitBill && Array.isArray(editSplitBill.participants) && editSplitBill.participants.length
+          ? [...editSplitBill.participants]
+          : ["Saya"];
+      if (!initialSbParticipants.some((p) => String(p).toLowerCase() === "saya")) {
+        initialSbParticipants.unshift("Saya");
+      }
+      const initialSbItems =
+        isEditingSplitBill && Array.isArray(editSplitBill.items) && editSplitBill.items.length
+          ? editSplitBill.items.map((it) => {
+              const assigns =
+                Array.isArray(it.assignments) && it.assignments.length
+                  ? it.assignments.map((a) =>
+                      typeof a === "string"
+                        ? { participant: a, qty: 1 }
+                        : { participant: a.participant, qty: Number(a.qty || 1) }
+                    )
+                  : [{ participant: "Saya", qty: 1 }];
+              return {
+                item_name: it.item_name || "",
+                qty: Number(it.qty || 1),
+                unit_price: Number(it.unit_price || 0),
+                assignments: assigns,
+                customQty: assigns.some((a) => Number(a.qty || 1) !== 1),
+              };
+            })
+          : [{ item_name: "", qty: 1, unit_price: 0, assignments: ["Saya"] }];
       const sbState = {
-        participants: ["Saya"],
+        participants: initialSbParticipants,
         knownSuggestions: (meta.known_people || []).map((p) => p.display_name).filter(Boolean),
         knownPeople: Array.isArray(meta.known_people) ? [...meta.known_people] : [],
-        items: [{ item_name: "", qty: 1, unit_price: 0, assignments: ["Saya"] }],
+        items: initialSbItems,
         calcResult: null,
       };
 
@@ -1296,10 +1335,18 @@ export function openQuickAddModal(app, { initialTab = "expense", initialDate = n
             account_id: base.payer_type === "self" && sbAccountSel?.value ? Number(sbAccountSel.value) : null,
             due_date: (sbDueIn?.value || "").trim() || null,
           };
-          const res = await api.createSplitBill(payload);
+          const res = isEditingSplitBill
+            ? await api.updateSplitBill(editSplitBill.id, payload)
+            : await api.createSplitBill(payload);
           closeDrawer();
-          showToast(res.message || "Split Bill tersimpan.", { type: "success" });
-          await app.refreshAll();
+          showToast(res.message || (isEditingSplitBill ? "Split Bill diperbarui." : "Split Bill tersimpan."), {
+            type: "success",
+          });
+          if (typeof onSaved === "function") {
+            await onSaved(res);
+          } else {
+            await app.refreshAll();
+          }
         } catch (err) {
           showToast(err.message, { type: "error" });
         } finally {
@@ -1307,9 +1354,43 @@ export function openQuickAddModal(app, { initialTab = "expense", initialDate = n
         }
       });
 
+      if (isEditingSplitBill) {
+        if (sbMerchantIn) sbMerchantIn.value = editSplitBill.merchant || "";
+        if (sbDateIn && editSplitBill.transaction_date) sbDateIn.value = editSplitBill.transaction_date;
+        if (sbCatSel && editSplitBill.category_id) sbCatSel.value = String(editSplitBill.category_id);
+        if (sbDistSel && editSplitBill.distribution_mode) sbDistSel.value = editSplitBill.distribution_mode;
+        if (sbTaxIn) sbTaxIn.value = Number(editSplitBill.tax_amount) ? formatNominalInputValue(editSplitBill.tax_amount, { keepZero: false }) : "";
+        if (sbServiceIn) sbServiceIn.value = Number(editSplitBill.service_amount) ? formatNominalInputValue(editSplitBill.service_amount, { keepZero: false }) : "";
+        if (sbFeeIn) sbFeeIn.value = Number(editSplitBill.fee_amount) ? formatNominalInputValue(editSplitBill.fee_amount, { keepZero: false }) : "";
+        if (sbDiscountIn) sbDiscountIn.value = Number(editSplitBill.discount_amount) ? formatNominalInputValue(editSplitBill.discount_amount, { keepZero: false }) : "";
+        if (sbDestIn) sbDestIn.value = editSplitBill.destination_account_info || "";
+        if (sbNotesIn) sbNotesIn.value = editSplitBill.notes || "";
+        if (sbDueIn && editSplitBill.due_date) sbDueIn.value = editSplitBill.due_date;
+        if (sbSubmitBtn) sbSubmitBtn.textContent = "Simpan Perubahan Split Bill";
+      }
+
       renderParticipantsBar();
       renderSplitItems();
       updateSbDatalistAndHint();
+
+      if (isEditingSplitBill) {
+        const payerTypeVal = editSplitBill.payer_type === "other" ? "other" : "self";
+        if (sbPayerTypeSel) sbPayerTypeSel.value = payerTypeVal;
+        if (sbSelfAccWrap) sbSelfAccWrap.hidden = payerTypeVal !== "self";
+        if (sbOtherPayerWrap) sbOtherPayerWrap.hidden = payerTypeVal === "self";
+        if (sbAccountSel && editSplitBill.account_id) sbAccountSel.value = String(editSplitBill.account_id);
+        if (sbPayerNameSel && editSplitBill.payer_name && payerTypeVal === "other") {
+          if (!Array.from(sbPayerNameSel.options).some((o) => o.value === editSplitBill.payer_name)) {
+            const opt = document.createElement("option");
+            opt.value = editSplitBill.payer_name;
+            opt.textContent = editSplitBill.payer_name;
+            sbPayerNameSel.appendChild(opt);
+          }
+          sbPayerNameSel.value = editSplitBill.payer_name;
+        }
+        refreshSplitSummary();
+      }
+
       api.listSplitBillParticipants()
         .then((res) => {
           sbState.knownSuggestions = res?.participants || sbState.knownSuggestions;
@@ -1317,11 +1398,16 @@ export function openQuickAddModal(app, { initialTab = "expense", initialDate = n
             sbState.knownPeople = res.known_people;
           }
           renderParticipantsBar();
+          if (isEditingSplitBill && sbPayerNameSel && editSplitBill.payer_type === "other" && editSplitBill.payer_name) {
+            sbPayerNameSel.value = editSplitBill.payer_name;
+          }
           updateSbDatalistAndHint();
         })
         .catch(() => {});
 
-      if (triggerFilePicker && activeTab !== "split_bill") {
+      if (isEditingSplitBill) {
+        setTimeout(() => sbMerchantIn?.focus(), 70);
+      } else if (triggerFilePicker && activeTab !== "split_bill") {
         setTimeout(() => fileInput?.click(), 120);
       } else {
         setTimeout(() => bodyEl.querySelector("#qa-drawer-quick-input")?.focus(), 70);
@@ -1488,4 +1574,22 @@ export function openQuickAddModal(app, { initialTab = "expense", initialDate = n
       });
     },
   });
+}
+
+export async function openSplitBillEditor(sbOrId, { app, onSaved = null } = {}) {
+  let sb = sbOrId;
+  if (typeof sbOrId === "number" || typeof sbOrId === "string") {
+    try {
+      const res = await api.getSplitBill(Number(sbOrId));
+      sb = res?.item || null;
+    } catch (err) {
+      showToast(err.message || "Gagal memuat detail Split Bill.", { type: "error" });
+      return;
+    }
+  }
+  if (!sb || !sb.id) {
+    showToast("Data Split Bill tidak ditemukan.", { type: "error" });
+    return;
+  }
+  openQuickAddModal(app, { initialTab: "split_bill", editSplitBill: sb, onSaved });
 }

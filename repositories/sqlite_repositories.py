@@ -69,7 +69,7 @@ from utils.formatting import to_money_decimal, to_money_number
 
 
 def _utc_now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+    return datetime.now(timezone.utc).isoformat(timespec="microseconds")
 
 
 def _parse_dt(value: str | None) -> datetime | None:
@@ -1067,6 +1067,12 @@ class SQLiteAccountRepository(AccountRepository):
                     (account_id,),
                 ).fetchone()["cnt"]
             )
+            auto_log_cnt = int(
+                conn.execute(
+                    "SELECT COUNT(*) AS cnt FROM account_automation_logs WHERE account_id = ?;",
+                    (account_id,),
+                ).fetchone()["cnt"]
+            )
         return {
             "transactions": tx_cnt,
             "incomes": inc_cnt,
@@ -1078,6 +1084,7 @@ class SQLiteAccountRepository(AccountRepository):
             "split_bills": split_cnt,
             "wealth_asset_movements": asset_mov_cnt,
             "financial_goal_contributions": goal_contrib_cnt,
+            "account_automation_logs": auto_log_cnt,
         }
 
     def delete(self, account_id: int) -> bool:
@@ -1284,6 +1291,40 @@ class SQLiteIncomeRepository(IncomeRepository):
         with self._cm.connection() as conn:
             rows = conn.execute(sql, (start_date.isoformat(), end_date.isoformat())).fetchall()
         return [self._row_to_model(r) for r in rows]
+
+    def update(self, income: IncomeEntry) -> IncomeEntry:
+        if income.id is None:
+            raise ValueError("ID pemasukan wajib tersedia untuk pembaruan.")
+        with self._cm.connection() as conn:
+            cursor = conn.execute(
+                """
+                UPDATE income_entries
+                SET period_id = ?,
+                    account_id = ?,
+                    date = ?,
+                    amount = ?,
+                    source = ?,
+                    notes = ?
+                WHERE id = ? AND is_deleted = 0;
+                """,
+                (
+                    income.period_id,
+                    income.account_id,
+                    income.entry_date.isoformat(),
+                    to_money_number(income.amount),
+                    income.source,
+                    income.notes,
+                    income.id,
+                ),
+            )
+            if cursor.rowcount == 0:
+                raise LookupError(f"Catatan pemasukan ID {income.id} tidak ditemukan atau sudah dihapus.")
+            row = conn.execute(
+                f"{self._BASE_SELECT} WHERE i.id = ?;",
+                (income.id,),
+            ).fetchone()
+        assert row is not None
+        return self._row_to_model(row)
 
     def soft_delete(self, income_id: int) -> bool:
         with self._cm.connection() as conn:
@@ -2445,6 +2486,19 @@ class SQLiteReimbursementRepository(ReimbursementRepository):
             )
         return cursor.rowcount > 0
 
+    def restore(self, reimb_id: int) -> bool:
+        now_iso = _utc_now_iso()
+        with self._cm.connection() as conn:
+            cursor = conn.execute(
+                """
+                UPDATE reimbursements
+                SET deleted_at = NULL, updated_at = ?
+                WHERE id = ? AND deleted_at IS NOT NULL;
+                """,
+                (now_iso, reimb_id),
+            )
+        return cursor.rowcount > 0
+
     def rename_counterparties(self, source_keys: list[str], target_name: str) -> int:
         key_set = {normalize_person_key(k) for k in source_keys if normalize_person_key(k)}
         clean_target = clean_person_label(target_name)
@@ -2663,6 +2717,91 @@ class SQLiteSplitBillRepository(SplitBillRepository):
         assert row is not None
         return self._row_to_model(row, items_map.get(new_id, []))
 
+    def update(self, split_bill: SplitBill) -> SplitBill:
+        if split_bill.id is None:
+            raise ValueError("ID Split Bill wajib tersedia untuk pembaruan.")
+        now_iso = _utc_now_iso()
+        participants_json = json.dumps(list(split_bill.participants), ensure_ascii=False)
+        shares_json = json.dumps(list(split_bill.shares), ensure_ascii=False)
+        with self._cm.connection() as conn:
+            cursor = conn.execute(
+                """
+                UPDATE split_bills
+                SET transaction_date = ?,
+                    merchant = ?,
+                    category_id = ?,
+                    payer_type = ?,
+                    payer_name = ?,
+                    account_id = ?,
+                    subtotal = ?,
+                    tax_amount = ?,
+                    service_amount = ?,
+                    fee_amount = ?,
+                    discount_amount = ?,
+                    grand_total = ?,
+                    personal_share = ?,
+                    distribution_mode = ?,
+                    participants_json = ?,
+                    shares_json = ?,
+                    linked_transaction_id = ?,
+                    destination_account_info = ?,
+                    notes = ?,
+                    updated_at = ?
+                WHERE id = ? AND deleted_at IS NULL;
+                """,
+                (
+                    split_bill.transaction_date.isoformat(),
+                    split_bill.merchant,
+                    split_bill.category_id,
+                    split_bill.payer_type,
+                    split_bill.payer_name,
+                    split_bill.account_id,
+                    to_money_number(split_bill.subtotal),
+                    to_money_number(split_bill.tax_amount),
+                    to_money_number(split_bill.service_amount),
+                    to_money_number(split_bill.fee_amount),
+                    to_money_number(split_bill.discount_amount),
+                    to_money_number(split_bill.grand_total),
+                    to_money_number(split_bill.personal_share),
+                    split_bill.distribution_mode,
+                    participants_json,
+                    shares_json,
+                    split_bill.linked_transaction_id,
+                    split_bill.destination_account_info,
+                    split_bill.notes,
+                    now_iso,
+                    split_bill.id,
+                ),
+            )
+            if cursor.rowcount == 0:
+                raise LookupError(f"Split Bill ID {split_bill.id} tidak ditemukan atau sudah dihapus.")
+            conn.execute("DELETE FROM split_bill_items WHERE split_bill_id = ?;", (split_bill.id,))
+            for item in split_bill.items:
+                assignments_json = json.dumps(list(item.assignments), ensure_ascii=False)
+                conn.execute(
+                    """
+                    INSERT INTO split_bill_items (
+                        split_bill_id, item_name, qty, unit_price, subtotal, assignments_json
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?);
+                    """,
+                    (
+                        split_bill.id,
+                        item.item_name,
+                        float(item.qty),
+                        to_money_number(item.unit_price),
+                        to_money_number(item.subtotal),
+                        assignments_json,
+                    ),
+                )
+            row = conn.execute(
+                f"{self._BASE_SELECT} WHERE sb.id = ?;",
+                (split_bill.id,),
+            ).fetchone()
+            items_map = self._fetch_items_map(conn, [split_bill.id])
+        assert row is not None
+        return self._row_to_model(row, items_map.get(split_bill.id, []))
+
     def soft_delete(self, split_bill_id: int) -> bool:
         now_iso = _utc_now_iso()
         with self._cm.connection() as conn:
@@ -2673,6 +2812,19 @@ class SQLiteSplitBillRepository(SplitBillRepository):
                 WHERE id = ? AND deleted_at IS NULL;
                 """,
                 (now_iso, now_iso, split_bill_id),
+            )
+        return cursor.rowcount > 0
+
+    def restore(self, split_bill_id: int) -> bool:
+        now_iso = _utc_now_iso()
+        with self._cm.connection() as conn:
+            cursor = conn.execute(
+                """
+                UPDATE split_bills
+                SET deleted_at = NULL, updated_at = ?
+                WHERE id = ? AND deleted_at IS NOT NULL;
+                """,
+                (now_iso, split_bill_id),
             )
         return cursor.rowcount > 0
 

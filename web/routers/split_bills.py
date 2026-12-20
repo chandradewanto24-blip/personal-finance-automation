@@ -24,7 +24,11 @@ from web.deps import (
     serialize_split_bill,
     trigger_sheets_sync_after_write,
 )
-from web.schemas import SplitBillCalculateRequest, SplitBillCreateRequest
+from web.schemas import (
+    SplitBillCalculateRequest,
+    SplitBillCreateRequest,
+    SplitBillUpdateRequest,
+)
 
 router = APIRouter(prefix="/api/split-bills", tags=["split-bills"])
 
@@ -173,6 +177,49 @@ def create_split_bill(
     )
 
 
+@router.put("/{split_bill_id}")
+def update_split_bill(
+    split_bill_id: int,
+    body: SplitBillUpdateRequest,
+    service: BudgetControlService = Depends(get_service),
+) -> dict[str, Any]:
+    tax_amt = parse_rupiah_input(body.tax_amount, "Pajak", allow_zero=True)
+    service_amt = parse_rupiah_input(body.service_amount, "Biaya layanan", allow_zero=True)
+    fee_amt = parse_rupiah_input(body.fee_amount, "Biaya tambahan", allow_zero=True)
+    discount_amt = parse_rupiah_input(body.discount_amount, "Diskon", allow_zero=True)
+
+    result = service.update_split_bill(
+        split_bill_id,
+        transaction_date=body.transaction_date,
+        merchant=body.merchant,
+        items=[item.model_dump() for item in body.items],
+        participants=body.participants,
+        category_id=body.category_id,
+        payer_type=body.payer_type,
+        payer_name=body.payer_name,
+        account_id=body.account_id,
+        tax_amount=tax_amt,
+        service_amount=service_amt,
+        fee_amount=fee_amt,
+        discount_amount=discount_amt,
+        distribution_mode=body.distribution_mode,
+        destination_account_info=body.destination_account_info,
+        notes=body.notes,
+        due_date=body.due_date,
+    )
+    sb = result["split_bill"]
+    trigger_sheets_sync_after_write(service, as_of_date=sb.transaction_date, reason="update_split_bill")
+    return sanitize_payload(
+        {
+            "ok": True,
+            "message": f"Split Bill '{sb.merchant}' beserta seluruh talangan & saldo dompet berhasil diperbarui.",
+            "item": serialize_split_bill(sb),
+            "reimbursements": [serialize_reimbursement(r) for r in result["reimbursements"]],
+            "ledger_summary": serialize_ledger_summary(service.get_ledger_summary()),
+        }
+    )
+
+
 @router.delete("/{split_bill_id}")
 def delete_split_bill(
     split_bill_id: int,
@@ -184,12 +231,12 @@ def delete_split_bill(
         trigger_sheets_sync_after_write(
             service,
             as_of_date=existing.transaction_date if existing else get_today_wib(),
-            reason="split_bill",
+            reason="delete_split_bill",
         )
     return sanitize_payload(
         {
             "ok": deleted,
-            "message": "Split Bill dan catatan tertaut berhasil dihapus." if deleted else "Split Bill tidak ditemukan.",
+            "message": "Split Bill dan seluruh catatan tertaut berhasil dihapus." if deleted else "Split Bill tidak ditemukan.",
             "ledger_summary": serialize_ledger_summary(service.get_ledger_summary()),
         }
     )

@@ -52,12 +52,13 @@ from models.domain import (
     BudgetFundingSource,
     DailyBudgetOverride,
     RecurringOccurrence,
+    Transaction,
     WealthAssetMovement,
 )
 from services.budget_service import BudgetControlService
 from utils.budget_calendar import classify_calendar_day_status
 from utils.date_utils import INDONESIAN_MONTHS, INDONESIAN_WEEKDAYS, get_today_wib
-from utils.formatting import format_month_year, parse_nominal_decimal, to_money_number
+from utils.formatting import format_month_year, parse_nominal_decimal, to_money_decimal, to_money_number
 from utils.period_selection import resolve_default_active_period
 
 TAB_SUMMARY = "Ringkasan"
@@ -322,8 +323,8 @@ REASON_TABS_MAP: dict[str, tuple[str, ...]] = {
     "create_account": (TAB_ACCOUNTS,),
     "update_account": (TAB_ACCOUNTS,),
     "delete_account": (TAB_ACCOUNTS,),
-    "create_reconciliation": (TAB_ACCOUNTS, TAB_TRANSACTIONS),
-    "delete_reconciliation": (TAB_ACCOUNTS, TAB_TRANSACTIONS),
+    "create_reconciliation": (TAB_SUMMARY, TAB_ACCOUNTS, TAB_TRANSACTIONS),
+    "delete_reconciliation": (TAB_SUMMARY, TAB_ACCOUNTS, TAB_TRANSACTIONS),
     "account_automation": (TAB_ACCOUNTS, TAB_TRANSACTIONS, TAB_SUMMARY, TAB_CALENDAR),
     "delete_automation_log": (TAB_ACCOUNTS, TAB_TRANSACTIONS, TAB_SUMMARY, TAB_CALENDAR),
     "create_transaction": (TAB_SUMMARY, TAB_CALENDAR, TAB_TRANSACTIONS, TAB_ACCOUNTS),
@@ -335,6 +336,7 @@ REASON_TABS_MAP: dict[str, tuple[str, ...]] = {
     "quick_transfer": (TAB_SUMMARY, TAB_CALENDAR, TAB_TRANSACTIONS, TAB_ACCOUNTS),
     "csv_import": (TAB_SUMMARY, TAB_CALENDAR, TAB_TRANSACTIONS, TAB_ACCOUNTS),
     "create_income": (TAB_SUMMARY, TAB_CALENDAR, TAB_TRANSACTIONS, TAB_ACCOUNTS),
+    "update_income": (TAB_SUMMARY, TAB_CALENDAR, TAB_TRANSACTIONS, TAB_ACCOUNTS),
     "delete_income": (TAB_SUMMARY, TAB_CALENDAR, TAB_TRANSACTIONS, TAB_ACCOUNTS),
     "restore_income": (TAB_SUMMARY, TAB_CALENDAR, TAB_TRANSACTIONS, TAB_ACCOUNTS),
     "create_transfer": (TAB_SUMMARY, TAB_CALENDAR, TAB_TRANSACTIONS, TAB_ACCOUNTS),
@@ -366,10 +368,13 @@ REASON_TABS_MAP: dict[str, tuple[str, ...]] = {
     "settle_reimbursement": (TAB_SUMMARY, TAB_CALENDAR, TAB_TRANSACTIONS, TAB_ACCOUNTS, TAB_REIMBURSEMENTS),
     "unsettle_reimbursement": (TAB_SUMMARY, TAB_CALENDAR, TAB_TRANSACTIONS, TAB_ACCOUNTS, TAB_REIMBURSEMENTS),
     "delete_reimbursement": (TAB_SUMMARY, TAB_CALENDAR, TAB_TRANSACTIONS, TAB_ACCOUNTS, TAB_REIMBURSEMENTS),
+    "cleanup_orphan_reimbursements": (TAB_SUMMARY, TAB_CALENDAR, TAB_TRANSACTIONS, TAB_ACCOUNTS, TAB_REIMBURSEMENTS, TAB_SPLIT_BILLS),
     "settle_person": (TAB_SUMMARY, TAB_CALENDAR, TAB_TRANSACTIONS, TAB_ACCOUNTS, TAB_REIMBURSEMENTS),
     "merge_person": (TAB_SUMMARY, TAB_CALENDAR, TAB_TRANSACTIONS, TAB_ACCOUNTS, TAB_REIMBURSEMENTS, TAB_SPLIT_BILLS),
     "person_profile": (TAB_REIMBURSEMENTS, TAB_SPLIT_BILLS),
     "split_bill": (TAB_SUMMARY, TAB_CALENDAR, TAB_TRANSACTIONS, TAB_ACCOUNTS, TAB_REIMBURSEMENTS, TAB_SPLIT_BILLS),
+    "update_split_bill": (TAB_SUMMARY, TAB_CALENDAR, TAB_TRANSACTIONS, TAB_ACCOUNTS, TAB_REIMBURSEMENTS, TAB_SPLIT_BILLS),
+    "delete_split_bill": (TAB_SUMMARY, TAB_CALENDAR, TAB_TRANSACTIONS, TAB_ACCOUNTS, TAB_REIMBURSEMENTS, TAB_SPLIT_BILLS),
     "save_wealth_asset": (TAB_WEALTH,),
     "asset_movement": (TAB_ACCOUNTS, TAB_WEALTH),
     "delete_asset_movement": (TAB_ACCOUNTS, TAB_WEALTH),
@@ -948,6 +953,11 @@ def _build_sheet_payloads(
         split_bill_linked_tx_ids = {
             sb.linked_transaction_id for sb in all_split_bills_for_skip if sb.linked_transaction_id is not None
         }
+        auto_linked_tx_ids = {
+            lg.linked_transaction_id
+            for lg in service.list_account_automation_logs(include_skipped=True)
+            if lg.linked_transaction_id is not None
+        }
 
         all_expenses = service.transaction_repo.list_by_date_range(
             date(2000, 1, 1),
@@ -972,9 +982,10 @@ def _build_sheet_payloads(
                 tx.id in fee_tx_ids
                 or tx.id in reimb_linked_tx_ids
                 or tx.id in split_bill_linked_tx_ids
+                or tx.id in auto_linked_tx_ids
                 or tx.split_bill_id is not None
             ):
-                # Biaya admin transfer & porsi split bill tersimpan di tab masing-masing agar tidak dobel saat pull.
+                # Biaya admin transfer/otomatisasi & porsi split bill tersimpan di tab masing-masing agar tidak dobel saat pull.
                 continue
             combined_entries.append(
                 (
@@ -1123,7 +1134,10 @@ def _build_sheet_payloads(
                     ]
                 )
 
-        all_recons_sec = service.list_reconciliations()
+        all_recons_sec = sorted(
+            service.list_reconciliations(),
+            key=lambda rec: (rec.reconciliation_date, rec.id or 0),
+        )
         if all_recons_sec:
             acc_rows.append([])
             acc_rows.append([SECTION_RECONCILIATIONS_MARKER])
@@ -1485,7 +1499,9 @@ def _build_sheet_payloads(
 
         asset_name_by_id = {int(a.id): a.name for a in assets if a.id is not None}
         goal_name_by_id = {int(g.id): g.name for g in goals if g.id is not None}
-        account_name_by_id = {int(acc.id): acc.name for acc in service.list_accounts() if acc.id is not None}
+        account_name_by_id = {
+            int(acc.id): acc.name for acc in service.list_accounts(active_only=False) if acc.id is not None
+        }
         pocket_name_by_id = {
             int(pk.id): pk.name for pk in service.list_locked_pockets(active_only=False) if pk.id is not None
         }
@@ -3149,6 +3165,7 @@ def pull_from_sheets(
 
             # 4c2. Sinkronisasi Buku Utang & Piutang termasuk cicilan
             reimb_imported = 0
+            reimb_tab_has_header = any(any(c.strip() for c in r) for r in raw_reimbs)
             if svc.reimbursement_repo is not None:
                 for r_entry in parsed_reimbs:
                     try:
@@ -3165,13 +3182,50 @@ def pull_from_sheets(
                                     matched_entry = candidates.pop(idx_c)
                                     break
 
+                        if matched_entry is not None and matched_entry.id is not None:
+                            # Sinkronkan metadata/nominal/akun yang mungkin diedit manual pada tab Utang_Piutang
+                            sync_acc_id = (
+                                _ensure_account_id(r_entry["account_name"], required=False)
+                                if r_entry["account_name"]
+                                else matched_entry.account_id
+                            )
+                            sync_cat_id = (
+                                _ensure_category_id(r_entry["category"])
+                                if r_entry["category"]
+                                else matched_entry.category_id
+                            )
+                            if (
+                                matched_entry.due_date != r_entry.get("due_date")
+                                or matched_entry.description != r_entry["description"]
+                                or matched_entry.debt_category != r_entry.get("debt_category", "")
+                                or to_money_decimal(matched_entry.reimbursable_amount)
+                                != to_money_decimal(r_entry["reimbursable_amount"])
+                                or to_money_decimal(matched_entry.total_amount)
+                                != to_money_decimal(r_entry["total_amount"])
+                                or matched_entry.account_id != sync_acc_id
+                                or matched_entry.category_id != sync_cat_id
+                            ):
+                                matched_entry = svc.update_reimbursement(
+                                    int(matched_entry.id),
+                                    direction=matched_entry.direction,
+                                    transaction_date=r_entry["date"],
+                                    counterparty=r_entry["counterparty"],
+                                    description=r_entry["description"],
+                                    category_id=sync_cat_id,
+                                    total_amount=r_entry["total_amount"],
+                                    personal_share=r_entry["personal_share"],
+                                    reimbursable_amount=r_entry["reimbursable_amount"],
+                                    split_count=r_entry["split_count"],
+                                    account_id=sync_acc_id,
+                                    due_date=r_entry.get("due_date"),
+                                    debt_category=r_entry.get("debt_category", ""),
+                                    split_bill_id=matched_entry.split_bill_id,
+                                )
+
                         if matched_entry is None:
                             cat_id = _ensure_category_id(r_entry["category"]) if r_entry["category"] else None
-                            acc_id = (
-                                _ensure_account_id(r_entry["account_name"], required=True)
-                                if r_entry["direction"] == "receivable"
-                                else _ensure_account_id(r_entry["account_name"], required=False)
-                            )
+                            # Jangan pernah mengarang rekening fiktif "Dompet Utama" jika account_name kosong
+                            acc_id = _ensure_account_id(r_entry["account_name"], required=False)
                             has_payments = bool(r_entry.get("payments"))
                             if has_payments:
                                 matched_entry = svc.create_reimbursement(
@@ -3270,6 +3324,13 @@ def pull_from_sheets(
                                 )
                     except Exception as row_exc:
                         skipped_rows.append(f"Utang/Piutang {r_entry['date'].isoformat()}: {row_exc}")
+
+                # Jangan menghidupkan kembali utang/piutang anak Split Bill yang sengaja dihapus di tab Utang_Piutang
+                if reimb_tab_has_header:
+                    for leftover_list in split_bill_debts_by_old_id.values():
+                        for leftover in leftover_list:
+                            if leftover.id is not None:
+                                svc.reimbursement_repo.soft_delete(int(leftover.id))
 
             # 4d. Sinkronisasi Kategori Custom, Aset, Riwayat Aset, Utang, Snapshot, dan Target Finansial
             assets_imported = 0
@@ -3449,11 +3510,53 @@ def pull_from_sheets(
                     skipped_rows.append(f"Aturan {rule_info['account_name']}: {row_exc}")
 
             if svc.automation_repo is not None:
+                all_existing_txs = svc.transaction_repo.list_by_date_range(
+                    date(2000, 1, 1), date(2100, 12, 31), include_deleted=False
+                )
                 for lg in parsed_auto_logs:
                     aid = _ensure_account_id(lg["account_name"], required=False)
                     if aid is None:
                         continue
                     try:
+                        linked_tx_id: int | None = None
+                        if (
+                            lg["rule_type"] == "admin_fee"
+                            and lg["status"] == "applied"
+                            and lg["affects_budget"]
+                        ):
+                            fee_abs_d = abs(to_money_decimal(lg["net_amount"] or lg["gross_amount"]))
+                            if fee_abs_d > Decimal("0.00"):
+                                matched_tx = next(
+                                    (
+                                        t
+                                        for t in all_existing_txs
+                                        if t.id is not None
+                                        and t.account_id == aid
+                                        and t.transaction_date == lg["effective_date"]
+                                        and to_money_decimal(t.amount) == fee_abs_d
+                                        and "biaya admin" in (t.description or "").lower()
+                                    ),
+                                    None,
+                                )
+                                if matched_tx is not None and matched_tx.id is not None:
+                                    linked_tx_id = int(matched_tx.id)
+                                else:
+                                    fee_cat_id = _ensure_category_id("Tagihan")
+                                    created_fee_tx = svc.transaction_repo.create(
+                                        Transaction(
+                                            id=None,
+                                            transaction_date=lg["effective_date"],
+                                            transaction_type="expense",
+                                            amount=to_money_number(fee_abs_d),
+                                            category_id=fee_cat_id,
+                                            description=lg["notes"] or f"Biaya Admin Bulanan ({lg['account_name']})",
+                                            is_reward=False,
+                                            is_complete=True,
+                                            account_id=aid,
+                                        )
+                                    )
+                                    linked_tx_id = created_fee_tx.id
+                                    all_existing_txs.append(created_fee_tx)
                         svc.automation_repo.upsert_log(
                             AccountAutomationLog(
                                 id=None,
@@ -3466,7 +3569,7 @@ def pull_from_sheets(
                                 tax_amount=lg["tax_amount"],
                                 net_amount=lg["net_amount"],
                                 affects_budget=lg["affects_budget"],
-                                linked_transaction_id=None,
+                                linked_transaction_id=linked_tx_id,
                                 notes=lg["notes"],
                             )
                         )
@@ -3494,6 +3597,7 @@ def pull_from_sheets(
                     except Exception as row_exc:
                         skipped_rows.append(f"Rekonsiliasi {rec_info['account_name']}: {row_exc}")
             else:
+                deferred_recons.sort(key=lambda item: item["reconciliation_date"])
                 for rec_item in deferred_recons:
                     try:
                         svc.reconcile_account_balance(
