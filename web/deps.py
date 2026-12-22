@@ -7,6 +7,8 @@ import threading
 from datetime import date, datetime
 from typing import Any
 
+from fastapi import HTTPException, UploadFile
+
 from config.settings import (
     ACCOUNT_TYPE_LABELS,
     APP_NAME,
@@ -26,6 +28,7 @@ from config.settings import (
     get_database_backend,
     get_database_path,
     get_gemini_model,
+    is_production_env,
     is_receipt_scanner_configured,
     is_safe_dummy_db_path,
 )
@@ -62,7 +65,7 @@ from models.domain import (
 from models.validators import ValidationError, validate_rupiah_amount
 from services.account_automation import estimate_daily_interest_summary
 from services.budget_service import BudgetControlService
-from services.receipt_scanner import format_split_bill_share_text
+from services.receipt_scanner import MAX_IMAGE_BYTES, format_split_bill_share_text
 from utils.date_utils import get_today_wib
 from utils.formatting import (
     MoneyAmount,
@@ -81,6 +84,50 @@ from utils.period_selection import (
 
 # Mengamankan operasi reset/seed SQLite agar tidak terjadi lock race saat request paralel.
 SANDBOX_LOCK = threading.RLock()
+
+MAX_IMAGE_UPLOAD_BYTES = MAX_IMAGE_BYTES  # 10 MB
+MAX_CSV_UPLOAD_BYTES = 5 * 1024 * 1024  # 5 MB
+_UPLOAD_CHUNK_BYTES = 64 * 1024
+
+
+def _format_upload_limit_mb(max_bytes: int) -> str:
+    mb = max_bytes / (1024 * 1024)
+    if mb.is_integer():
+        return f"{int(mb)} MB"
+    return f"{mb:.1f} MB"
+
+
+async def read_upload_file_limited(
+    upload: UploadFile,
+    *,
+    max_bytes: int,
+    label: str = "file",
+    chunk_size: int = _UPLOAD_CHUNK_BYTES,
+) -> bytes:
+    """Membaca UploadFile secara bertahap dan langsung menolak HTTP 413 bila melewati batas."""
+    limit_label = _format_upload_limit_mb(max_bytes)
+    chunks: list[bytes] = []
+    total_read = 0
+    try:
+        if upload.size is not None and upload.size > max_bytes:
+            raise HTTPException(
+                status_code=413,
+                detail=f"Ukuran {label} terlalu besar (maksimal {limit_label}).",
+            )
+        while True:
+            chunk = await upload.read(chunk_size)
+            if not chunk:
+                break
+            total_read += len(chunk)
+            if total_read > max_bytes:
+                raise HTTPException(
+                    status_code=413,
+                    detail=f"Ukuran {label} terlalu besar (maksimal {limit_label}).",
+                )
+            chunks.append(chunk)
+    finally:
+        await upload.close()
+    return b"".join(chunks)
 
 QUICK_INPUT_SAMPLES: tuple[dict[str, str], ...] = ()
 
@@ -192,7 +239,7 @@ def get_storage_info(service: BudgetControlService) -> dict[str, Any]:
         }
 
     db_path = get_database_path()
-    can_reset = is_safe_dummy_db_path(db_path)
+    can_reset = (not is_production_env()) and is_safe_dummy_db_path(db_path)
     sandbox_mode = service.get_sandbox_mode()
 
     if sync_status["configured"]:

@@ -363,9 +363,26 @@ def get_database_path(explicit_path: str | Path | None = None) -> Path:
     return DEFAULT_DB_PATH.resolve()
 
 
+def get_app_env() -> str:
+    """Mengembalikan mode lingkungan aplikasi dari environment variable `APP_ENV` (bawaan: 'development')."""
+    raw = os.environ.get("APP_ENV", "").strip().lower()
+    return raw or "development"
+
+
+def is_production_env() -> bool:
+    """Bernilai True jika aplikasi berjalan pada mode produksi (`APP_ENV=production`)."""
+    return get_app_env() == "production"
+
+
 def get_app_pin() -> str | None:
     """Mengembalikan PIN aplikasi dari environment variable `APP_PIN` jika diatur."""
     raw = os.environ.get("APP_PIN", "").strip()
+    return raw or None
+
+
+def get_app_secret_key() -> str | None:
+    """Mengembalikan kunci rahasia penandatangan sesi dari environment variable `APP_SECRET_KEY` jika diatur."""
+    raw = os.environ.get("APP_SECRET_KEY", "").strip()
     return raw or None
 
 

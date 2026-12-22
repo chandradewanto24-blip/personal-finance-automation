@@ -15,9 +15,11 @@ from services.receipt_scanner import (
 )
 from utils.date_utils import get_today_wib
 from web.deps import (
+    MAX_IMAGE_UPLOAD_BYTES,
     parse_iso_date,
     parse_rupiah_input,
     get_service,
+    read_upload_file_limited,
     sanitize_payload,
     serialize_ledger_summary,
     serialize_reimbursement,
@@ -40,7 +42,11 @@ async def parse_split_bill_receipt(
     service: BudgetControlService = Depends(get_service),
 ) -> dict[str, Any]:
     """Membaca foto struk dengan Gemini Vision API menjadi daftar item terstruktur siap Split Bill."""
-    image_bytes = await file.read()
+    image_bytes = await read_upload_file_limited(
+        file,
+        max_bytes=MAX_IMAGE_UPLOAD_BYTES,
+        label="file gambar struk",
+    )
     ref_dt = parse_iso_date(reference_date, fallback=get_today_wib(), field_name="Tanggal acuan")
     categories = service.list_categories(active_only=True)
     accounts = service.list_accounts(active_only=True)
