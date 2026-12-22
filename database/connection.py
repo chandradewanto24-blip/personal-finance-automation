@@ -8,11 +8,15 @@ business logic di lapisan `services/`.
 from __future__ import annotations
 
 import sqlite3
+import threading
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
 
 from config.settings import get_database_path
+
+# Lock bersama lintas web & sinkronisasi Google Sheets (hirarki: SHEETS_SYNC_LOCK -> SQLITE_WRITE_LOCK -> _QUEUE_LOCK).
+SQLITE_WRITE_LOCK = threading.RLock()
 
 
 class SQLiteConnectionManager:
