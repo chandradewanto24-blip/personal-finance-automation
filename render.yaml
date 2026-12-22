@@ -9,6 +9,15 @@ services:
     envVars:
       - key: PORT
         value: "8000"
+      # Mode produksi menonaktifkan endpoint reset/demo dan Swagger publik
+      - key: APP_ENV
+        value: "production"
+      # Lokasi file SQLite produksi (tanpa kata dummy agar terpisah dari sandbox lokal)
+      - key: PFA_DB_PATH
+        value: "/app/data/finance.db"
+      # Kunci rahasia penandatangan cookie sesi PIN (otomatis dibuat acak oleh Render)
+      - key: APP_SECRET_KEY
+        generateValue: true
       # Opsional: hubungkan Google Sheets sebagai penyimpanan permanen 2 arah
       # GOOGLE_SHEET_ID bisa berisi ID spreadsheet atau URL lengkap Google Sheets
       - key: GOOGLE_SHEET_ID

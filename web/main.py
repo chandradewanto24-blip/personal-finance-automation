@@ -2,14 +2,24 @@
 
 from __future__ import annotations
 
+import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
+from starlette.middleware.base import BaseHTTPMiddleware
 
-from config.settings import APP_NAME, APP_VERSION, get_database_backend
+from config.settings import (
+    APP_NAME,
+    APP_VERSION,
+    get_app_env,
+    get_app_pin,
+    get_app_secret_key,
+    get_database_backend,
+    is_production_env,
+)
 from models.validators import ValidationError
 from web.auth import PinLockMiddleware
 from web.auth import router as auth_router
@@ -29,7 +39,19 @@ from web.routers import (
     wealth,
 )
 
+logger = logging.getLogger(__name__)
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+
+
+class SecurityHeadersMiddleware(BaseHTTPMiddleware):
+    """Menambahkan header keamanan HTTP standar pada seluruh respons."""
+
+    async def dispatch(self, request: Request, call_next):
+        response = await call_next(request)
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+        return response
 
 
 @asynccontextmanager
@@ -37,25 +59,47 @@ async def lifespan(_app: FastAPI):
     from services.google_sheets_sync import flush_pending_sheets_sync
     from web.deps import get_service
 
+    prod_mode = is_production_env()
+    has_pin = bool(get_app_pin())
+    logger.info(
+        "Memulai aplikasi (env=%s, backend=%s, pin_enabled=%s)",
+        get_app_env(),
+        get_database_backend(),
+        has_pin,
+    )
+    if prod_mode and not has_pin:
+        logger.warning(
+            "APP_PIN belum diatur pada mode produksi. Sangat disarankan mengatur APP_PIN agar akses API terkunci."
+        )
+    if prod_mode and not get_app_secret_key():
+        logger.warning(
+            "APP_SECRET_KEY belum diatur pada mode produksi. Aplikasi memakai kunci acak per proses sehingga sesi PIN akan direset saat restart."
+        )
+
     ensure_web_database_ready()
     try:
         svc = get_service()
         if any(a.interest_enabled or a.admin_fee_enabled for a in svc.list_accounts(active_only=True)):
             svc.run_account_automation()
     except Exception:
-        pass
+        logger.exception("Gagal menjalankan automasi bunga/biaya admin akun saat startup.")
     yield
     flush_pending_sheets_sync(timeout=5.0)
 
 
 def create_app() -> FastAPI:
     """Factory aplikasi FastAPI untuk dijalankan via Uvicorn atau diuji lewat TestClient."""
+    prod_mode = is_production_env()
     application = FastAPI(
         title=APP_NAME,
         version=APP_VERSION,
         lifespan=lifespan,
+        docs_url=None if prod_mode else "/docs",
+        redoc_url=None if prod_mode else "/redoc",
+        openapi_url=None if prod_mode else "/openapi.json",
     )
     application.add_middleware(PinLockMiddleware)
+    application.add_middleware(SecurityHeadersMiddleware)
 
     @application.exception_handler(ValidationError)
     async def validation_error_handler(_request: Request, exc: ValidationError) -> JSONResponse:

@@ -9,6 +9,7 @@ from config.settings import (
     REWARD_POLICY,
     get_database_backend,
     get_database_path,
+    is_production_env,
     is_safe_dummy_db_path,
 )
 from database.bootstrap import load_demo_sandbox, reset_to_clean_zero
@@ -29,7 +30,6 @@ from web.deps import (
     serialize_category,
     serialize_category_keyword,
     serialize_period,
-    parse_iso_date,
     trigger_sheets_sync_after_write,
 )
 from services.budget_service import _KEEP_EXISTING
@@ -365,6 +365,11 @@ def delete_category_keyword(
 
 @router.post("/reset-zero")
 def reset_zero() -> dict:
+    if is_production_env():
+        raise HTTPException(
+            status_code=403,
+            detail="Reset ke 0 dinonaktifkan pada mode produksi demi keamanan data.",
+        )
     if get_database_backend() != "sqlite":
         raise HTTPException(
             status_code=403,
@@ -392,6 +397,11 @@ def reset_zero() -> dict:
 
 @router.post("/load-demo")
 def load_demo(body: LoadDemoRequest | None = None) -> dict:
+    if is_production_env():
+        raise HTTPException(
+            status_code=403,
+            detail="Muat data contoh dinonaktifkan pada mode produksi demi keamanan data.",
+        )
     if get_database_backend() != "sqlite":
         raise HTTPException(
             status_code=403,

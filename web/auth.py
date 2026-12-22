@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import ipaddress
+import logging
+import secrets
 import threading
 import time
 from typing import Any
@@ -13,7 +16,10 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from starlette.middleware.base import BaseHTTPMiddleware
 
-from config.settings import get_app_pin
+from config.settings import get_app_pin, get_app_secret_key, is_production_env
+
+logger = logging.getLogger(__name__)
+_PROCESS_SECRET_KEY: bytes = secrets.token_bytes(32)
 
 PIN_COOKIE_NAME = "pfa_pin_session"
 PIN_SESSION_TTL_SECONDS = 7 * 24 * 3600
@@ -47,8 +53,19 @@ def reset_pin_throttle_state() -> None:
         _FAILED_ATTEMPTS.clear()
 
 
+def _resolve_secret_key_bytes() -> bytes:
+    env_secret = get_app_secret_key()
+    if env_secret:
+        return env_secret.encode("utf-8")
+    return _PROCESS_SECRET_KEY
+
+
 def _signing_key(pin: str) -> bytes:
-    return hashlib.sha256(f"pfa-pin-session-v1::{pin}".encode("utf-8")).digest()
+    return hmac.new(
+        _resolve_secret_key_bytes(),
+        f"pfa-pin-session-v1::{pin}".encode("utf-8"),
+        hashlib.sha256,
+    ).digest()
 
 
 def _build_session_token(pin: str, issued_at: int | None = None) -> str:
@@ -80,9 +97,14 @@ def verify_session_token(token: str | None, pin: str | None = None) -> bool:
 
 
 def _client_key(request: Request) -> str:
-    forwarded = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
-    if forwarded:
-        return forwarded
+    forwarded_raw = request.headers.get("x-forwarded-for", "")
+    if forwarded_raw:
+        parts = [part.strip() for part in forwarded_raw.split(",") if part.strip()]
+        for candidate in reversed(parts):
+            try:
+                return str(ipaddress.ip_address(candidate))
+            except ValueError:
+                continue
     return request.client.host if request.client else "local"
 
 
@@ -151,6 +173,7 @@ def get_pin_status(request: Request) -> dict[str, Any]:
             "pin_enabled": False,
             "unlocked": True,
             "pin_length": 0,
+            "pin_recommended_warning": is_production_env(),
         }
     cookie_val = request.cookies.get(PIN_COOKIE_NAME)
     unlocked = verify_session_token(cookie_val, active_pin)
@@ -158,6 +181,7 @@ def get_pin_status(request: Request) -> dict[str, Any]:
         "pin_enabled": True,
         "unlocked": unlocked,
         "pin_length": len(active_pin),
+        "pin_recommended_warning": False,
     }
 
 
@@ -174,6 +198,11 @@ def unlock_with_pin(
     client_id = _client_key(request)
     wait_seconds = _check_throttle(client_id)
     if wait_seconds > 0:
+        logger.warning(
+            "Percobaan buka kunci PIN diblokir sementara (client=%s, tunggu=%ss)",
+            client_id,
+            wait_seconds,
+        )
         return JSONResponse(
             status_code=429,
             content={
@@ -185,6 +214,11 @@ def unlock_with_pin(
     candidate = (body.pin or "").strip()
     if not candidate or not hmac.compare_digest(candidate, active_pin):
         remaining = _record_failed_attempt(client_id)
+        logger.warning(
+            "Percobaan PIN gagal (client=%s, sisa_percobaan=%s)",
+            client_id,
+            remaining,
+        )
         hint = (
             f"PIN tidak cocok. Sisa {remaining} percobaan sebelum jeda sementara."
             if remaining > 0

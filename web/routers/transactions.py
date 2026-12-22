@@ -21,9 +21,12 @@ from services.statement_importer import (
 from utils.date_utils import get_month_date_range
 from utils.formatting import format_indonesian_date, format_rupiah, sum_money, to_money_number
 from web.deps import (
+    MAX_CSV_UPLOAD_BYTES,
+    MAX_IMAGE_UPLOAD_BYTES,
     get_service,
     parse_iso_date,
     parse_rupiah_input,
+    read_upload_file_limited,
     resolve_period_and_date,
     sanitize_copy,
     sanitize_payload,
@@ -56,7 +59,11 @@ async def parse_receipt_screenshot(
         if reference_date
         else None
     )
-    image_bytes = await file.read()
+    image_bytes = await read_upload_file_limited(
+        file,
+        max_bytes=MAX_IMAGE_UPLOAD_BYTES,
+        label="file gambar struk",
+    )
     mime_type = (file.content_type or "").strip().lower()
     if not mime_type and file.filename:
         lower_name = file.filename.lower()
@@ -726,9 +733,18 @@ async def preview_csv(
         ref_dt = parse_iso_date(reference_date, fallback=None, field_name="Tanggal acuan") if reference_date else None
         raw_text = generate_sample_statement_csv(reference_date=ref_dt)
     elif file is not None:
-        content_bytes = await file.read()
+        content_bytes = await read_upload_file_limited(
+            file,
+            max_bytes=MAX_CSV_UPLOAD_BYTES,
+            label="file CSV mutasi",
+        )
         raw_text = content_bytes.decode("utf-8-sig", errors="replace")
     elif csv_content is not None:
+        if len(csv_content.encode("utf-8")) > MAX_CSV_UPLOAD_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail="Ukuran data CSV mutasi terlalu besar (maksimal 5 MB).",
+            )
         raw_text = csv_content
     else:
         raise ValidationError("Unggah file CSV mutasi atau gunakan contoh CSV bawaan terlebih dahulu.")
@@ -814,6 +830,11 @@ def commit_csv(
         )
         raw_text = generate_sample_statement_csv(reference_date=ref_dt)
     elif body.csv_content:
+        if len(body.csv_content.encode("utf-8")) > MAX_CSV_UPLOAD_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail="Ukuran data CSV mutasi terlalu besar (maksimal 5 MB).",
+            )
         raw_text = body.csv_content
     else:
         raise ValidationError("Data CSV tidak ditemukan. Lakukan pratinjau dulu sebelum menyimpan.")
