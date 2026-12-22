@@ -1,0 +1,12 @@
+# Dependency produksi (dipasang di Dockerfile / Render).
+# Setelah mengubah file ini, kompilasi ulang di Python 3.12:
+#   pip-compile --strip-extras -o requirements.txt requirements.in
+#   pip-compile --strip-extras -o requirements-dev.txt requirements-dev.in
+fastapi>=0.115.0
+uvicorn[standard]>=0.32.0
+python-multipart>=0.0.12
+openpyxl>=3.1.5
+gspread>=6.1.0
+google-auth>=2.35.0
+# Wajib tetap di produksi karena di-import oleh services/receipt_scanner.py
+httpx>=0.27.0

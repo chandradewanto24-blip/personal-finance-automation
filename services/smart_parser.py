@@ -17,6 +17,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
+from typing import Any
 
 from models.domain import Account, Category, MoneyAmount
 from utils.date_utils import get_today_wib
