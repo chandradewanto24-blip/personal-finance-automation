@@ -133,3 +133,4 @@ Saat server menyala dengan Google Sheets terhubung, aplikasi otomatis membuat **
 - [Data Model, Migrasi & Skema Postgres](docs/DATA_MODEL.md)
 - [Catatan Keputusan Desain (ADR)](docs/DECISIONS.md)
 - [Rencana & Daftar Pengujian](docs/TEST_PLAN.md)
+- [Alur Kerja Perubahan Kode (Branch, PR, CI)](docs/ALUR_KERJA.md)
