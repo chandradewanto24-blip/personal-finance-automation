@@ -9,5 +9,6 @@
 ## Cek sebelum merge
 
 - [ ] Tes Otomatis (CI) hijau
+- [ ] Jika perbaikan bug, sudah disertai tes yang mereproduksi bugnya
 - [ ] Sudah dicoba manual di HP atau desktop (kalau ada perubahan tampilan)
 - [ ] Dokumen di `docs/` ikut diperbarui (kalau aturan atau alur berubah)

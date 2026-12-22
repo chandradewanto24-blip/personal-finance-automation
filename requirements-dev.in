@@ -1,0 +1,8 @@
+# Dependency pengembangan & CI (mencakup seluruh dependency produksi + alat tes/lint).
+# Setelah mengubah file ini, kompilasi ulang di Python 3.12:
+#   pip-compile --strip-extras -o requirements-dev.txt requirements-dev.in
+-r requirements.in
+-c requirements.txt
+pytest>=8.0.0
+ruff>=0.8.0
+pip-tools>=7.4.0
