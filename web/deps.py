@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import functools
+import inspect
 import re
-import threading
 from datetime import date, datetime
 from typing import Any
 
-from fastapi import HTTPException, UploadFile
+from fastapi import APIRouter, HTTPException, UploadFile
+from fastapi.routing import APIRoute
 
 from config.settings import (
     ACCOUNT_TYPE_LABELS,
@@ -33,6 +35,7 @@ from config.settings import (
     is_safe_dummy_db_path,
 )
 from database.bootstrap import ensure_clean_database_ready
+from database.connection import SQLITE_WRITE_LOCK
 from models.domain import (
     Account,
     AccountAutomationLog,
@@ -82,8 +85,52 @@ from utils.period_selection import (
     resolve_default_active_period,
 )
 
-# Mengamankan operasi reset/seed SQLite agar tidak terjadi lock race saat request paralel.
-SANDBOX_LOCK = threading.RLock()
+# Mengamankan operasi tulis SQLite lintas endpoint web dan sinkronisasi Google Sheets.
+# Hirarki lock ketat: SHEETS_SYNC_LOCK -> SQLITE_WRITE_LOCK (SANDBOX_LOCK) -> _QUEUE_LOCK.
+SANDBOX_LOCK = SQLITE_WRITE_LOCK
+
+_READ_ONLY_MUTATING_PATHS: frozenset[str] = frozenset(
+    {
+        "/api/transactions/parse-screenshot",
+        "/api/transactions/csv/preview",
+        "/api/quick-input/parse",
+        "/api/split-bills/parse-receipt",
+        "/api/split-bills/calculate",
+    }
+)
+
+
+def wrap_router_write_routes(api_router: APIRouter) -> None:
+    """Membungkus seluruh endpoint tulis sinkron /api/* pada APIRouter dengan SANDBOX_LOCK sebelum include_router."""
+    for route in api_router.routes:
+        if not isinstance(route, APIRoute):
+            continue
+        path = route.path
+        if not path.startswith("/api/"):
+            continue
+        if path.startswith(("/api/auth/", "/api/sync/")):
+            continue
+        if path in _READ_ONLY_MUTATING_PATHS:
+            continue
+        if not (route.methods & {"POST", "PUT", "PATCH", "DELETE"}):
+            continue
+        orig_endpoint = route.endpoint
+        if (
+            not callable(orig_endpoint)
+            or inspect.iscoroutinefunction(orig_endpoint)
+            or getattr(orig_endpoint, "_pfa_write_locked", False)
+        ):
+            continue
+
+        @functools.wraps(orig_endpoint)
+        def _locked_endpoint(*args: Any, __orig: Any = orig_endpoint, **kwargs: Any) -> Any:
+            with SANDBOX_LOCK:
+                return __orig(*args, **kwargs)
+
+        _locked_endpoint._pfa_write_locked = True  # type: ignore[attr-defined]
+        route.endpoint = _locked_endpoint
+        route.dependant.call = _locked_endpoint
+
 
 MAX_IMAGE_UPLOAD_BYTES = MAX_IMAGE_BYTES  # 10 MB
 MAX_CSV_UPLOAD_BYTES = 5 * 1024 * 1024  # 5 MB
@@ -195,9 +242,8 @@ def ensure_web_database_ready() -> dict[str, Any]:
             result = {"backend": "sqlite", **info}
 
     if is_sheets_sync_configured():
-        with SANDBOX_LOCK:
-            sync_res = pull_from_sheets(refresh_derived_tabs=True)
-            result["sheets_sync"] = sync_res
+        sync_res = pull_from_sheets(refresh_derived_tabs=True)
+        result["sheets_sync"] = sync_res
     return result
 
 
@@ -208,6 +254,11 @@ def trigger_sheets_sync_after_write(
     reason: str = "web_update",
 ) -> dict[str, Any] | None:
     """Menjadwalkan sinkronisasi non-blocking ke Google Sheets setelah aksi tulis di web."""
+    if is_production_env():
+        tokens = {part.strip().lower() for part in (reason or "").split(",") if part.strip()}
+        if tokens & {"reset_zero", "load_demo"}:
+            return None
+
     from services.google_sheets_sync import trigger_sheets_sync_after_write as _enqueue_sync
 
     return _enqueue_sync(service, as_of_date=as_of_date, reason=reason)

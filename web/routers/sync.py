@@ -53,20 +53,21 @@ def sync_now(
         else None
     )
 
+    if direction == "push":
+        cancel_pending_sheets_sync()
+        result = push_to_sheets(service, as_of_date=ref_date, reason="manual_push")
+    else:
+        # Default ("pull" atau "both"): tarik perubahan terbaru dari Sheets lalu segarkan tab ringkasan & saldo
+        result = pull_from_sheets(
+            service,
+            as_of_date=ref_date,
+            refresh_derived_tabs=True,
+        )
+
     with SANDBOX_LOCK:
-        if direction == "push":
-            cancel_pending_sheets_sync()
-            result = push_to_sheets(service, as_of_date=ref_date, reason="manual_push")
-        else:
-            # Default ("pull" atau "both"): tarik perubahan terbaru dari Sheets lalu segarkan tab ringkasan & saldo
-            result = pull_from_sheets(
-                service,
-                as_of_date=ref_date,
-                refresh_derived_tabs=True,
-            )
         refreshed_svc = get_service()
         meta = build_meta_payload(refreshed_svc, as_of_date=ref_date)
-        sync_status = get_sync_status_payload(base_url=str(request.base_url).rstrip("/"))
+    sync_status = get_sync_status_payload(base_url=str(request.base_url).rstrip("/"))
 
     if not result.get("synced"):
         raise HTTPException(
@@ -121,9 +122,8 @@ def sheets_webhook(
             }
         )
 
-    with SANDBOX_LOCK:
-        result = pull_from_sheets(refresh_derived_tabs=True)
-        sync_status = get_sync_status_payload(base_url=str(request.base_url).rstrip("/"))
+    result = pull_from_sheets(refresh_derived_tabs=True)
+    sync_status = get_sync_status_payload(base_url=str(request.base_url).rstrip("/"))
 
     if not result.get("synced"):
         raise HTTPException(

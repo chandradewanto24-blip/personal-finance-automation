@@ -22,6 +22,19 @@ def _extract_tab_from_a1(range_str: str) -> str:
     return head
 
 
+def _extract_start_row_from_a1(range_str: str) -> int:
+    import re
+
+    cell_part = range_str.split("!", 1)[1].strip() if "!" in range_str else range_str.strip()
+    match = re.search(r"[A-Za-z]+(\d+)", cell_part)
+    if not match:
+        return 1
+    try:
+        return max(1, int(match.group(1)))
+    except ValueError:
+        return 1
+
+
 class FakeWorksheet:
     """Mock deterministik worksheet gspread di memori untuk pengujian offline 100% akurat."""
 
@@ -29,16 +42,43 @@ class FakeWorksheet:
         self.title = title
         self.rows: list[list[Any]] = []
         self.update_calls: int = 0
+        self.clear_calls: int = 0
 
     def clear(self) -> None:
+        self.clear_calls += 1
         self.rows = []
+
+    def clear_from_row(self, start_row: int) -> None:
+        self.clear_calls += 1
+        cutoff = max(0, int(start_row) - 1)
+        self.rows = self.rows[:cutoff]
+
+    def batch_clear(self, ranges: list[str]) -> None:
+        for rng in ranges:
+            self.clear_from_row(_extract_start_row_from_a1(str(rng)))
+
+    def overlay_rows(self, new_rows: list[list[Any]], start_row: int = 1) -> None:
+        idx0 = max(0, int(start_row) - 1)
+        incoming = [list(r) for r in (new_rows or [])]
+        if not incoming:
+            return
+        if len(self.rows) < idx0:
+            self.rows.extend([[] for _ in range(idx0 - len(self.rows))])
+        for offset, row in enumerate(incoming):
+            target_idx = idx0 + offset
+            if target_idx < len(self.rows):
+                self.rows[target_idx] = row
+            else:
+                self.rows.append(row)
 
     def update(self, values_or_range: Any, range_or_values: Any = None, **_kwargs: Any) -> None:
         if isinstance(values_or_range, list):
             data = values_or_range
+            rng = str(range_or_values or "A1")
         else:
+            rng = str(values_or_range or "A1")
             data = range_or_values
-        self.rows = [list(r) for r in (data or [])]
+        self.overlay_rows(data or [], start_row=_extract_start_row_from_a1(rng))
         self.update_calls += 1
 
     def get_all_values(self) -> list[list[str]]:
@@ -46,7 +86,7 @@ class FakeWorksheet:
 
 
 class FakeSpreadsheet:
-    """Mock spreadsheet gspread yang mendukung 5 tab dinamis serta values_batch_clear/update."""
+    """Mock spreadsheet gspread yang mendukung 10 tab dinamis serta values_batch_update/clear."""
 
     def __init__(
         self,
@@ -58,7 +98,9 @@ class FakeSpreadsheet:
         self.write_delay_seconds = write_delay_seconds
         self.worksheets_map: dict[str, FakeWorksheet] = {}
         self.batch_clear_calls: list[list[str]] = []
+        self.batch_clear_ranges: list[list[str]] = []
         self.batch_update_calls: list[list[str]] = []
+        self.operation_log: list[str] = []
         for title, rows in (initial_tabs or {}).items():
             ws = FakeWorksheet(title)
             ws.rows = [list(r) for r in rows]
@@ -75,12 +117,14 @@ class FakeSpreadsheet:
         return ws
 
     def values_batch_clear(self, body: dict[str, Any]) -> dict[str, Any]:
-        ranges = list(body.get("ranges") or [])
+        ranges = [str(r) for r in (body.get("ranges") or [])]
         tabs = [_extract_tab_from_a1(r) for r in ranges]
         self.batch_clear_calls.append(tabs)
-        for tab in tabs:
+        self.batch_clear_ranges.append(ranges)
+        self.operation_log.append("batch_clear")
+        for rng, tab in zip(ranges, tabs):
             if tab in self.worksheets_map:
-                self.worksheets_map[tab].clear()
+                self.worksheets_map[tab].clear_from_row(_extract_start_row_from_a1(rng))
         return {"clearedRanges": ranges}
 
     def values_batch_update(self, body: dict[str, Any]) -> dict[str, Any]:
@@ -89,11 +133,13 @@ class FakeSpreadsheet:
         items = list(body.get("data") or [])
         tabs: list[str] = []
         for item in items:
-            tab = _extract_tab_from_a1(str(item.get("range") or ""))
+            rng = str(item.get("range") or "A1")
+            tab = _extract_tab_from_a1(rng)
             tabs.append(tab)
             ws = self.worksheets_map.get(tab) or self.add_worksheet(tab)
-            ws.rows = [list(r) for r in (item.get("values") or [])]
+            ws.overlay_rows(item.get("values") or [], start_row=_extract_start_row_from_a1(rng))
         self.batch_update_calls.append(tabs)
+        self.operation_log.append("batch_update")
         return {"totalUpdatedSheets": len(tabs)}
 
 

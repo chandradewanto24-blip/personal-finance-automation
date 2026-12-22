@@ -23,8 +23,11 @@ from __future__ import annotations
 
 import hmac
 import json
+import logging
 import os
 import re
+import sqlite3
+import tempfile
 import threading
 import time
 from dataclasses import dataclass
@@ -41,9 +44,10 @@ from config.settings import (
     get_database_backend,
     get_database_path,
     get_database_url,
+    is_production_env,
 )
 from database.bootstrap import SANDBOX_MODE_CLEAN, SANDBOX_MODE_DEMO, set_sandbox_mode
-from database.connection import SQLiteConnectionManager
+from database.connection import SQLITE_WRITE_LOCK, SQLiteConnectionManager
 from database.migrations import initialize_database
 from models.domain import (
     AccountAutomationLog,
@@ -60,6 +64,17 @@ from utils.budget_calendar import classify_calendar_day_status
 from utils.date_utils import INDONESIAN_MONTHS, INDONESIAN_WEEKDAYS, get_today_wib
 from utils.formatting import format_month_year, parse_nominal_decimal, to_money_decimal, to_money_number
 from utils.period_selection import resolve_default_active_period
+
+logger = logging.getLogger(__name__)
+
+PRODUCTION_BLOCKED_SYNC_REASONS: frozenset[str] = frozenset({"reset_zero", "load_demo"})
+
+
+def _is_production_blocked_sync_reason(reason: str | None) -> bool:
+    if not is_production_env() or not reason:
+        return False
+    tokens = {part.strip().lower() for part in str(reason).split(",") if part.strip()}
+    return bool(tokens & PRODUCTION_BLOCKED_SYNC_REASONS)
 
 TAB_SUMMARY = "Ringkasan"
 TAB_CALENDAR = "Kalender_Harian"
@@ -708,16 +723,29 @@ def _get_or_create_worksheet(
         return spreadsheet.add_worksheet(title=title, rows=rows, cols=cols)
 
 
-def _write_worksheet_rows(worksheet: Any, rows: list[list[Any]]) -> None:
-    """Menulis ulang seluruh baris worksheet secara bersih dengan mode RAW agar angka & tanggal eksak."""
-    worksheet.clear()
+def _pad_rows_rectangular(rows: list[list[Any]]) -> list[list[Any]]:
+    """Menyamakan jumlah kolom tiap baris agar sel sisa di tab multi-bagian ikut tertimpa kosong."""
     if not rows:
+        return []
+    max_cols = max((len(r) for r in rows), default=0)
+    if max_cols == 0:
+        return [list(r) for r in rows]
+    return [list(r) + [""] * (max_cols - len(r)) for r in rows]
+
+
+def _write_worksheet_rows(worksheet: Any, rows: list[list[Any]]) -> None:
+    """Menulis data baru terlebih dulu dengan mode RAW, lalu membersihkan baris sisa di bawahnya."""
+    if not rows:
+        worksheet.clear()
         return
+    padded = _pad_rows_rectangular(rows)
     try:
-        worksheet.update(rows, "A1", value_input_option="RAW")
+        worksheet.update(padded, "A1", value_input_option="RAW")
     except TypeError:
         # Kompatibilitas versi gspread lama maupun mock sederhana
-        worksheet.update("A1", rows)
+        worksheet.update("A1", padded)
+    if hasattr(worksheet, "batch_clear"):
+        worksheet.batch_clear([f"A{len(padded) + 1}:Z"])
 
 
 def _read_worksheet_rows(spreadsheet: Any, title: str) -> list[list[str]]:
@@ -787,8 +815,10 @@ def _write_tabs_batch(
     *,
     worksheets: dict[str, Any] | None = None,
 ) -> str:
-    """Menulis tab relevan ke Google Sheets secara batch (1x batch clear + 1x batch_update).
+    """Menulis tab relevan ke Google Sheets secara batch (1x batch_update lalu 1x batch_clear sisa baris).
 
+    Urutan tulis-dulu-lalu-bersihkan memastikan kegagalan jaringan atau rate-limit tidak pernah
+    mengosongkan data lama di Google Sheets.
     Mengembalikan mode penulisan ('batch_update' atau 'worksheet_fallback').
     """
     target_tabs = [t for t in ordered_tabs if t in payloads]
@@ -798,12 +828,11 @@ def _write_tabs_batch(
     _ensure_tabs_exist_fast(spreadsheet, target_tabs)
 
     if hasattr(spreadsheet, "values_batch_clear") and hasattr(spreadsheet, "values_batch_update"):
-        clear_ranges = [f"'{tab}'!A1:Z" for tab in target_tabs]
-        spreadsheet.values_batch_clear({"ranges": clear_ranges})
+        padded_by_tab = {tab: _pad_rows_rectangular(payloads[tab]) for tab in target_tabs}
         data_items = [
-            {"range": f"'{tab}'!A1", "values": payloads[tab]}
+            {"range": f"'{tab}'!A1", "values": padded_by_tab[tab]}
             for tab in target_tabs
-            if payloads[tab]
+            if padded_by_tab[tab]
         ]
         if data_items:
             spreadsheet.values_batch_update(
@@ -812,6 +841,11 @@ def _write_tabs_batch(
                     "data": data_items,
                 }
             )
+        clear_ranges = [
+            f"'{tab}'!A{len(padded_by_tab[tab]) + 1}:Z" if padded_by_tab[tab] else f"'{tab}'!A1:Z"
+            for tab in target_tabs
+        ]
+        spreadsheet.values_batch_clear({"ranges": clear_ranges})
         return "batch_update"
 
     # Fallback ramah untuk mock sederhana yang belum mengimplementasikan values_batch_update
@@ -2564,6 +2598,66 @@ def _is_spreadsheet_uninitialized(spreadsheet: Any) -> bool:
     return True
 
 
+def _cleanup_sqlite_backup(backup_path: Path | None) -> None:
+    """Menghapus file snapshot cadangan sementara beserta file WAL/SHM pendampingnya."""
+    if backup_path is None:
+        return
+    for candidate in (backup_path, Path(f"{backup_path}-wal"), Path(f"{backup_path}-shm")):
+        try:
+            candidate.unlink(missing_ok=True)
+        except OSError as exc:
+            logger.warning("Gagal menghapus file cadangan sementara %s: %s", candidate.name, exc)
+
+
+def _create_sqlite_backup(src_db_path: Path) -> Path:
+    """Membuat snapshot SQLite sementara yang aman terhadap mode WAL menggunakan sqlite3.Connection.backup()."""
+    src_db_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_file = tempfile.NamedTemporaryFile(
+        prefix=f".{src_db_path.name}.pull_backup_",
+        suffix=".sqlite",
+        dir=str(src_db_path.parent),
+        delete=False,
+    )
+    backup_path = Path(tmp_file.name)
+    tmp_file.close()
+    src_conn: sqlite3.Connection | None = None
+    dst_conn: sqlite3.Connection | None = None
+    try:
+        src_conn = sqlite3.connect(str(src_db_path), timeout=30.0)
+        dst_conn = sqlite3.connect(str(backup_path), timeout=30.0)
+        src_conn.backup(dst_conn)
+        return backup_path
+    except Exception:
+        if dst_conn is not None:
+            dst_conn.close()
+            dst_conn = None
+        if src_conn is not None:
+            src_conn.close()
+            src_conn = None
+        _cleanup_sqlite_backup(backup_path)
+        raise
+    finally:
+        if dst_conn is not None:
+            dst_conn.close()
+        if src_conn is not None:
+            src_conn.close()
+
+
+def _restore_sqlite_backup(backup_path: Path, target_db_path: Path) -> None:
+    """Mengembalikan isi database SQLite lokal secara utuh dari snapshot cadangan sementara."""
+    src_conn: sqlite3.Connection | None = None
+    dst_conn: sqlite3.Connection | None = None
+    try:
+        src_conn = sqlite3.connect(str(backup_path), timeout=30.0)
+        dst_conn = sqlite3.connect(str(target_db_path), timeout=30.0)
+        src_conn.backup(dst_conn)
+    finally:
+        if dst_conn is not None:
+            dst_conn.close()
+        if src_conn is not None:
+            src_conn.close()
+
+
 def _clear_sqlite_operational_tables(db_path: Path) -> None:
     cm = SQLiteConnectionManager(db_path)
     with cm.connection() as conn:
@@ -2677,6 +2771,15 @@ def push_to_sheets(
     tabs: tuple[str, ...] | list[str] | set[str] | None = None,
 ) -> dict[str, Any]:
     """Menyalin state terbaru dari Web ke Google Sheets secara batch untuk tab yang relevan saja."""
+    if _is_production_blocked_sync_reason(reason):
+        logger.warning("Push Google Sheets untuk aksi '%s' ditolak pada mode produksi.", reason)
+        return {
+            "synced": False,
+            "blocked": True,
+            "direction": "web_to_sheets",
+            "message": "Sinkronisasi aksi reset/demo ke Google Sheets dinonaktifkan pada mode produksi.",
+        }
+
     config = get_google_sheets_config()
     if spreadsheet is None and not config.is_configured:
         return {
@@ -2695,18 +2798,19 @@ def push_to_sheets(
 
     with SHEETS_SYNC_LOCK:
         try:
-            svc = service or BudgetControlService.from_env()
-            wb = spreadsheet or _open_spreadsheet(config)
-            payloads = _build_sheet_payloads(svc, as_of_date=as_of_date, tabs=target_tabs)
-            write_mode = _write_tabs_batch(wb, payloads, target_tabs)
+            with SQLITE_WRITE_LOCK:
+                svc = service or BudgetControlService.from_env()
+                payloads = _build_sheet_payloads(svc, as_of_date=as_of_date, tabs=target_tabs)
+                counts = dict(_RUNTIME_STATE.get("counts") or {})
+                if TAB_SETTINGS in payloads:
+                    counts["periods"] = max(0, len(svc.list_budget_periods()))
+                if TAB_ACCOUNTS in payloads:
+                    counts["accounts"] = max(0, len(payloads[TAB_ACCOUNTS]) - 1)
+                if TAB_TRANSACTIONS in payloads:
+                    counts["transactions"] = max(0, len(payloads[TAB_TRANSACTIONS]) - 1)
 
-            counts = dict(_RUNTIME_STATE.get("counts") or {})
-            if TAB_SETTINGS in payloads:
-                counts["periods"] = max(0, len(svc.list_budget_periods()))
-            if TAB_ACCOUNTS in payloads:
-                counts["accounts"] = max(0, len(payloads[TAB_ACCOUNTS]) - 1)
-            if TAB_TRANSACTIONS in payloads:
-                counts["transactions"] = max(0, len(payloads[TAB_TRANSACTIONS]) - 1)
+            wb = spreadsheet or _open_spreadsheet(config)
+            write_mode = _write_tabs_batch(wb, payloads, target_tabs)
 
             msg = f"Data berhasil dikirim ke Google Sheets ({reason})."
             _update_runtime_state(
@@ -2726,6 +2830,7 @@ def push_to_sheets(
                 "message": msg,
             }
         except Exception as exc:
+            logger.exception("Gagal mengirim data ke Google Sheets (reason=%s, tabs=%s).", reason, target_tabs)
             err_msg = f"Gagal mengirim data ke Google Sheets: {exc}"
             _update_runtime_state(
                 direction="web_to_sheets",
@@ -2770,7 +2875,8 @@ def pull_from_sheets(
                 else None
             )
             if resolved_db is not None:
-                initialize_database(resolved_db, seed_defaults=True)
+                with SQLITE_WRITE_LOCK:
+                    initialize_database(resolved_db, seed_defaults=True)
 
             svc = service or (
                 BudgetControlService.from_sqlite(resolved_db)
@@ -2823,627 +2929,613 @@ def pull_from_sheets(
             parsed_rec_templates, parsed_rec_occurrences = _parse_recurring_from_settings(raw_settings)
             parsed_keywords = _parse_category_keywords_from_settings(raw_settings)
 
-            # Bersihkan tabel operasional sebelum menerapkan snapshot dari Sheets
-            if resolved_db is not None:
-                _clear_sqlite_operational_tables(resolved_db)
-            elif get_database_backend() == "postgres":
-                _clear_postgres_operational_tables()
+            backup_path: Path | None = None
+            tables_cleared = False
+            derived_tabs = (TAB_SUMMARY, TAB_CALENDAR, TAB_ACCOUNTS)
+            derived_payloads: dict[str, list[list[Any]]] | None = None
 
-            # 1. Sinkronisasi Kategori
-            existing_cats = {c.name.lower(): c for c in svc.list_categories(active_only=False)}
-            if parsed_categories:
-                for cat_info in parsed_categories:
-                    lower = cat_info["name"].lower()
-                    if lower in existing_cats and existing_cats[lower].id is not None:
-                        svc.update_category(
-                            int(existing_cats[lower].id),
-                            name=cat_info["name"],
-                            is_active=cat_info["is_active"],
+            with SQLITE_WRITE_LOCK:
+                cancel_pending_sheets_sync()
+                try:
+                    # Buat snapshot cadangan WAL-safe sebelum membersihkan tabel operasional
+                    if resolved_db is not None:
+                        backup_path = _create_sqlite_backup(resolved_db)
+                        tables_cleared = True
+                        _clear_sqlite_operational_tables(resolved_db)
+                    elif get_database_backend() == "postgres":
+                        _clear_postgres_operational_tables()
+
+
+                    # 1. Sinkronisasi Kategori
+                    existing_cats = {c.name.lower(): c for c in svc.list_categories(active_only=False)}
+                    if parsed_categories:
+                        for cat_info in parsed_categories:
+                            lower = cat_info["name"].lower()
+                            if lower in existing_cats and existing_cats[lower].id is not None:
+                                svc.update_category(
+                                    int(existing_cats[lower].id),
+                                    name=cat_info["name"],
+                                    is_active=cat_info["is_active"],
+                                )
+                            else:
+                                created = svc.create_category(cat_info["name"])
+                                if not cat_info["is_active"] and created.id is not None:
+                                    svc.update_category(int(created.id), name=created.name, is_active=False)
+                    elif not existing_cats:
+                        for default_name, _ in DEFAULT_CATEGORIES:
+                            svc.create_category(default_name)
+
+                    # 1b. Sinkronisasi Kamus Keyword
+                    if svc.keyword_repo is not None and parsed_keywords:
+                        kw_cat_map = {
+                            c.name.lower(): int(c.id)
+                            for c in svc.list_categories(active_only=False)
+                            if c.id is not None
+                        }
+                        for kw_info in parsed_keywords:
+                            kw_text = kw_info["keyword"].strip().lower()
+                            target_cname = kw_info["category_name"].strip()
+                            if not kw_text or not target_cname:
+                                continue
+                            cid = kw_cat_map.get(target_cname.lower())
+                            if cid is None:
+                                created_kw_cat = svc.create_category(target_cname)
+                                assert created_kw_cat.id is not None
+                                cid = int(created_kw_cat.id)
+                                kw_cat_map[target_cname.lower()] = cid
+                            svc.keyword_repo.upsert(kw_text, cid)
+
+                    # 2. Sinkronisasi Target Budget (semua dibuat terbuka dulu agar transaksi bulan tutup bisa masuk)
+                    closed_periods: list[tuple[int, int]] = []
+                    for p_info in parsed_periods:
+                        svc.save_budget_period(
+                            year=p_info["year"],
+                            month=p_info["month"],
+                            monthly_budget=p_info["monthly_budget"],
+                            default_daily_budget=p_info["default_daily_budget"],
+                            savings_percentage=p_info["savings_percentage"],
+                            reward_percentage=p_info["reward_percentage"],
+                            next_month_buffer_percentage=p_info["next_month_buffer_percentage"],
+                            maximum_reward=p_info["maximum_reward"],
+                            rollover_release_percentage=p_info["rollover_release_percentage"],
+                            max_daily_rollover_cap=p_info["max_daily_rollover_cap"],
+                            protected_savings_buffer=p_info["protected_savings_buffer"],
+                            funding_mode=p_info.get("funding_mode", "manual"),
+                            effective_start_date=p_info.get("effective_start_date"),
                         )
-                    else:
-                        created = svc.create_category(cat_info["name"])
-                        if not cat_info["is_active"] and created.id is not None:
-                            svc.update_category(int(created.id), name=created.name, is_active=False)
-            elif not existing_cats:
-                for default_name, _ in DEFAULT_CATEGORIES:
-                    svc.create_category(default_name)
+                        if p_info["period_closed"]:
+                            closed_periods.append((p_info["year"], p_info["month"]))
 
-            # 1b. Sinkronisasi Kamus Keyword
-            if svc.keyword_repo is not None and parsed_keywords:
-                kw_cat_map = {
-                    c.name.lower(): int(c.id)
-                    for c in svc.list_categories(active_only=False)
-                    if c.id is not None
-                }
-                for kw_info in parsed_keywords:
-                    kw_text = kw_info["keyword"].strip().lower()
-                    target_cname = kw_info["category_name"].strip()
-                    if not kw_text or not target_cname:
-                        continue
-                    cid = kw_cat_map.get(target_cname.lower())
-                    if cid is None:
-                        created_kw_cat = svc.create_category(target_cname)
-                        assert created_kw_cat.id is not None
-                        cid = int(created_kw_cat.id)
-                        kw_cat_map[target_cname.lower()] = cid
-                    svc.keyword_repo.upsert(kw_text, cid)
+                    # 3. Sinkronisasi Dompet & Akun (semua aktif dulu agar transaksi historis bisa ditautkan)
+                    inactive_account_ids: list[int] = []
+                    account_map: dict[str, int] = {}
+                    for acc_info in parsed_accounts:
+                        created_acc = svc.create_account(
+                            name=acc_info["name"],
+                            account_type=acc_info["account_type"],
+                            initial_balance=acc_info["initial_balance"],
+                        )
+                        assert created_acc.id is not None
+                        account_map[created_acc.name.lower()] = int(created_acc.id)
+                        if not acc_info["is_active"]:
+                            inactive_account_ids.append(int(created_acc.id))
 
-            # 2. Sinkronisasi Target Budget (semua dibuat terbuka dulu agar transaksi bulan tutup bisa masuk)
-            closed_periods: list[tuple[int, int]] = []
-            for p_info in parsed_periods:
-                svc.save_budget_period(
-                    year=p_info["year"],
-                    month=p_info["month"],
-                    monthly_budget=p_info["monthly_budget"],
-                    default_daily_budget=p_info["default_daily_budget"],
-                    savings_percentage=p_info["savings_percentage"],
-                    reward_percentage=p_info["reward_percentage"],
-                    next_month_buffer_percentage=p_info["next_month_buffer_percentage"],
-                    maximum_reward=p_info["maximum_reward"],
-                    rollover_release_percentage=p_info["rollover_release_percentage"],
-                    max_daily_rollover_cap=p_info["max_daily_rollover_cap"],
-                    protected_savings_buffer=p_info["protected_savings_buffer"],
-                    funding_mode=p_info.get("funding_mode", "manual"),
-                    effective_start_date=p_info.get("effective_start_date"),
-                )
-                if p_info["period_closed"]:
-                    closed_periods.append((p_info["year"], p_info["month"]))
+                    # Helper auto-resolve kategori & akun saat pengguna mengetik nama baru langsung di Sheets
+                    cat_map: dict[str, int] = {
+                        c.name.lower(): int(c.id)
+                        for c in svc.list_categories(active_only=False)
+                        if c.id is not None
+                    }
 
-            # 3. Sinkronisasi Dompet & Akun (semua aktif dulu agar transaksi historis bisa ditautkan)
-            inactive_account_ids: list[int] = []
-            account_map: dict[str, int] = {}
-            for acc_info in parsed_accounts:
-                created_acc = svc.create_account(
-                    name=acc_info["name"],
-                    account_type=acc_info["account_type"],
-                    initial_balance=acc_info["initial_balance"],
-                )
-                assert created_acc.id is not None
-                account_map[created_acc.name.lower()] = int(created_acc.id)
-                if not acc_info["is_active"]:
-                    inactive_account_ids.append(int(created_acc.id))
+                    def _ensure_category_id(name: str) -> int:
+                        clean = _clean_text(name) or "Lainnya"
+                        key = clean.lower()
+                        if key in cat_map:
+                            existing = svc.category_repo.get_by_id(cat_map[key])
+                            if existing is not None and not existing.is_active:
+                                svc.update_category(cat_map[key], name=existing.name, is_active=True)
+                            return cat_map[key]
+                        created_cat = svc.create_category(clean)
+                        assert created_cat.id is not None
+                        cat_map[key] = int(created_cat.id)
+                        return cat_map[key]
 
-            # Helper auto-resolve kategori & akun saat pengguna mengetik nama baru langsung di Sheets
-            cat_map: dict[str, int] = {
-                c.name.lower(): int(c.id)
-                for c in svc.list_categories(active_only=False)
-                if c.id is not None
-            }
+                    def _ensure_account_id(name: str, *, required: bool = False) -> int | None:
+                        clean = _clean_text(name)
+                        if not clean:
+                            if required:
+                                fallback_name = "Dompet Utama"
+                                if fallback_name.lower() not in account_map:
+                                    created_a = svc.create_account(
+                                        name=fallback_name, account_type="bank", initial_balance=0
+                                    )
+                                    assert created_a.id is not None
+                                    account_map[fallback_name.lower()] = int(created_a.id)
+                                return account_map[fallback_name.lower()]
+                            return None
+                        key = clean.lower()
+                        if key in account_map:
+                            return account_map[key]
+                        created_a = svc.create_account(name=clean, account_type="bank", initial_balance=0)
+                        assert created_a.id is not None
+                        account_map[key] = int(created_a.id)
+                        return account_map[key]
 
-            def _ensure_category_id(name: str) -> int:
-                clean = _clean_text(name) or "Lainnya"
-                key = clean.lower()
-                if key in cat_map:
-                    existing = svc.category_repo.get_by_id(cat_map[key])
-                    if existing is not None and not existing.is_active:
-                        svc.update_category(cat_map[key], name=existing.name, is_active=True)
-                    return cat_map[key]
-                created_cat = svc.create_category(clean)
-                assert created_cat.id is not None
-                cat_map[key] = int(created_cat.id)
-                return cat_map[key]
+                    # 3b. Sinkronisasi Pos Terkunci (sebelum Transaksi agar pengeluaran Pos Terkunci bisa ditautkan)
+                    skipped_rows: list[str] = []
+                    pockets_imported = 0
+                    pocket_map: dict[str, int] = {}
+                    inactive_pocket_payloads: list[tuple[int, dict[str, Any], int | None]] = []
+                    if svc.locked_pocket_repo is not None:
+                        for p_info in parsed_pockets:
+                            try:
+                                ref_acc_id = _ensure_account_id(p_info["account_name"], required=False)
+                                created_p = svc.create_locked_pocket(
+                                    name=p_info["name"],
+                                    pocket_type=p_info["pocket_type"],
+                                    allocated_amount=p_info["allocated_amount"],
+                                    account_id=ref_acc_id,
+                                    notes=p_info["notes"],
+                                    is_active=True,
+                                )
+                                assert created_p.id is not None
+                                pocket_map[created_p.name.lower()] = int(created_p.id)
+                                pockets_imported += 1
+                                if not p_info["is_active"]:
+                                    inactive_pocket_payloads.append((int(created_p.id), p_info, ref_acc_id))
+                            except Exception as row_exc:
+                                skipped_rows.append(f"Pos {p_info['name']}: {row_exc}")
 
-            def _ensure_account_id(name: str, *, required: bool = False) -> int | None:
-                clean = _clean_text(name)
-                if not clean:
-                    if required:
-                        fallback_name = "Dompet Utama"
-                        if fallback_name.lower() not in account_map:
-                            created_a = svc.create_account(
-                                name=fallback_name, account_type="bank", initial_balance=0
-                            )
-                            assert created_a.id is not None
-                            account_map[fallback_name.lower()] = int(created_a.id)
-                        return account_map[fallback_name.lower()]
-                    return None
-                key = clean.lower()
-                if key in account_map:
-                    return account_map[key]
-                created_a = svc.create_account(name=clean, account_type="bank", initial_balance=0)
-                assert created_a.id is not None
-                account_map[key] = int(created_a.id)
-                return account_map[key]
-
-            # 3b. Sinkronisasi Pos Terkunci (sebelum Transaksi agar pengeluaran Pos Terkunci bisa ditautkan)
-            skipped_rows: list[str] = []
-            pockets_imported = 0
-            pocket_map: dict[str, int] = {}
-            inactive_pocket_payloads: list[tuple[int, dict[str, Any], int | None]] = []
-            if svc.locked_pocket_repo is not None:
-                for p_info in parsed_pockets:
-                    try:
-                        ref_acc_id = _ensure_account_id(p_info["account_name"], required=False)
+                    def _ensure_pocket_id(name: str) -> int | None:
+                        clean = _clean_text(name)
+                        if not clean or svc.locked_pocket_repo is None:
+                            return None
+                        key = clean.lower()
+                        if key in pocket_map:
+                            return pocket_map[key]
                         created_p = svc.create_locked_pocket(
+                            name=clean,
+                            pocket_type="savings_buffer",
+                            allocated_amount=0,
+                            is_active=True,
+                        )
+                        assert created_p.id is not None
+                        pocket_map[key] = int(created_p.id)
+                        return pocket_map[key]
+
+                    # 4. Sinkronisasi Transaksi (Pengeluaran, Pemasukan, Transfer; rekonsiliasi ditunda ke akhir)
+                    tx_imported = 0
+                    deferred_recons: list[dict[str, Any]] = []
+                    for entry in parsed_txs:
+                        try:
+                            kind = entry["kind"]
+                            if kind == "income":
+                                acc_id = _ensure_account_id(entry["primary_account"], required=True)
+                                assert acc_id is not None
+                                svc.record_income(
+                                    account_id=acc_id,
+                                    entry_date=entry["date"],
+                                    amount=entry["amount"],
+                                    source=entry["category"] or "Lainnya",
+                                    notes=entry["description"],
+                                )
+                                tx_imported += 1
+                            elif kind == "transfer":
+                                from_id = _ensure_account_id(entry["primary_account"], required=True)
+                                to_id = _ensure_account_id(entry["target_account"], required=True)
+                                if from_id is None or to_id is None or from_id == to_id:
+                                    skipped_rows.append(
+                                        f"Transfer {entry['date'].isoformat()} dilewati (akun asal/tujuan sama)."
+                                    )
+                                    continue
+                                svc.record_transfer(
+                                    from_account_id=from_id,
+                                    to_account_id=to_id,
+                                    transfer_date=entry["date"],
+                                    amount=entry["amount"],
+                                    fee_amount=entry["fee_amount"],
+                                    notes=entry["description"],
+                                )
+                                tx_imported += 1
+                            elif kind == "reconciliation":
+                                acc_id = _ensure_account_id(entry["primary_account"], required=False)
+                                if acc_id is None:
+                                    continue
+                                deferred_recons.append(
+                                    {
+                                        "account_id": acc_id,
+                                        "actual_balance": entry["amount"],
+                                        "reconciliation_date": entry["date"],
+                                        "notes": entry["description"],
+                                    }
+                                )
+                            else:
+                                cat_id = _ensure_category_id(entry["category"])
+                                acc_id = _ensure_account_id(entry["primary_account"], required=False)
+                                pocket_id = _ensure_pocket_id(entry.get("locked_pocket_name", ""))
+                                svc.record_expense(
+                                    transaction_date=entry["date"],
+                                    amount=entry["amount"],
+                                    category_id=cat_id,
+                                    description=entry["description"],
+                                    is_reward=bool(entry["is_reward"]),
+                                    is_complete=True,
+                                    account_id=acc_id,
+                                    locked_pocket_id=pocket_id,
+                                )
+                                tx_imported += 1
+                        except Exception as row_exc:
+                            skipped_rows.append(f"{entry['date'].isoformat()}: {row_exc}")
+
+                    for pid, p_info, ref_acc_id in inactive_pocket_payloads:
+                        svc.update_locked_pocket(
+                            pid,
                             name=p_info["name"],
                             pocket_type=p_info["pocket_type"],
                             allocated_amount=p_info["allocated_amount"],
                             account_id=ref_acc_id,
                             notes=p_info["notes"],
-                            is_active=True,
-                        )
-                        assert created_p.id is not None
-                        pocket_map[created_p.name.lower()] = int(created_p.id)
-                        pockets_imported += 1
-                        if not p_info["is_active"]:
-                            inactive_pocket_payloads.append((int(created_p.id), p_info, ref_acc_id))
-                    except Exception as row_exc:
-                        skipped_rows.append(f"Pos {p_info['name']}: {row_exc}")
-
-            def _ensure_pocket_id(name: str) -> int | None:
-                clean = _clean_text(name)
-                if not clean or svc.locked_pocket_repo is None:
-                    return None
-                key = clean.lower()
-                if key in pocket_map:
-                    return pocket_map[key]
-                created_p = svc.create_locked_pocket(
-                    name=clean,
-                    pocket_type="savings_buffer",
-                    allocated_amount=0,
-                    is_active=True,
-                )
-                assert created_p.id is not None
-                pocket_map[key] = int(created_p.id)
-                return pocket_map[key]
-
-            # 4. Sinkronisasi Transaksi (Pengeluaran, Pemasukan, Transfer; rekonsiliasi ditunda ke akhir)
-            tx_imported = 0
-            deferred_recons: list[dict[str, Any]] = []
-            for entry in parsed_txs:
-                try:
-                    kind = entry["kind"]
-                    if kind == "income":
-                        acc_id = _ensure_account_id(entry["primary_account"], required=True)
-                        assert acc_id is not None
-                        svc.record_income(
-                            account_id=acc_id,
-                            entry_date=entry["date"],
-                            amount=entry["amount"],
-                            source=entry["category"] or "Lainnya",
-                            notes=entry["description"],
-                        )
-                        tx_imported += 1
-                    elif kind == "transfer":
-                        from_id = _ensure_account_id(entry["primary_account"], required=True)
-                        to_id = _ensure_account_id(entry["target_account"], required=True)
-                        if from_id is None or to_id is None or from_id == to_id:
-                            skipped_rows.append(
-                                f"Transfer {entry['date'].isoformat()} dilewati (akun asal/tujuan sama)."
-                            )
-                            continue
-                        svc.record_transfer(
-                            from_account_id=from_id,
-                            to_account_id=to_id,
-                            transfer_date=entry["date"],
-                            amount=entry["amount"],
-                            fee_amount=entry["fee_amount"],
-                            notes=entry["description"],
-                        )
-                        tx_imported += 1
-                    elif kind == "reconciliation":
-                        acc_id = _ensure_account_id(entry["primary_account"], required=False)
-                        if acc_id is None:
-                            continue
-                        deferred_recons.append(
-                            {
-                                "account_id": acc_id,
-                                "actual_balance": entry["amount"],
-                                "reconciliation_date": entry["date"],
-                                "notes": entry["description"],
-                            }
-                        )
-                    else:
-                        cat_id = _ensure_category_id(entry["category"])
-                        acc_id = _ensure_account_id(entry["primary_account"], required=False)
-                        pocket_id = _ensure_pocket_id(entry.get("locked_pocket_name", ""))
-                        svc.record_expense(
-                            transaction_date=entry["date"],
-                            amount=entry["amount"],
-                            category_id=cat_id,
-                            description=entry["description"],
-                            is_reward=bool(entry["is_reward"]),
-                            is_complete=True,
-                            account_id=acc_id,
-                            locked_pocket_id=pocket_id,
-                        )
-                        tx_imported += 1
-                except Exception as row_exc:
-                    skipped_rows.append(f"{entry['date'].isoformat()}: {row_exc}")
-
-            for pid, p_info, ref_acc_id in inactive_pocket_payloads:
-                svc.update_locked_pocket(
-                    pid,
-                    name=p_info["name"],
-                    pocket_type=p_info["pocket_type"],
-                    allocated_amount=p_info["allocated_amount"],
-                    account_id=ref_acc_id,
-                    notes=p_info["notes"],
-                    is_active=False,
-                )
-
-            # 4b. Sinkronisasi Alokasi Kategori & Sumber Dana Budget Planner
-            if svc.planner_repo is not None:
-                allocs_by_ym: dict[tuple[int, int], list[BudgetAllocation]] = {}
-                for al in parsed_allocs:
-                    cat_id = _ensure_category_id(al["category"])
-                    allocs_by_ym.setdefault((al["year"], al["month"]), []).append(
-                        BudgetAllocation(
-                            id=None,
-                            year=al["year"],
-                            month=al["month"],
-                            category_id=cat_id,
-                            percentage=al["percentage"],
-                            allocated_amount=al["allocated_amount"],
-                        )
-                    )
-                for (ay, am), items in allocs_by_ym.items():
-                    svc.planner_repo.replace_allocations(ay, am, items)
-
-                sources_by_ym: dict[tuple[int, int], list[BudgetFundingSource]] = {}
-                for src in parsed_sources:
-                    acc_id = _ensure_account_id(src["account"], required=False)
-                    if acc_id is None:
-                        continue
-                    sources_by_ym.setdefault((src["year"], src["month"]), []).append(
-                        BudgetFundingSource(
-                            id=None,
-                            year=src["year"],
-                            month=src["month"],
-                            account_id=acc_id,
-                            percentage=src["percentage"],
-                            drawn_amount=src["drawn_amount"],
-                        )
-                    )
-                for (sy, sm), items in sources_by_ym.items():
-                    svc.planner_repo.replace_funding_sources(sy, sm, items)
-
-                overrides_by_ym: dict[tuple[int, int], list[DailyBudgetOverride]] = {}
-                for ov in parsed_overrides:
-                    overrides_by_ym.setdefault((ov["year"], ov["month"]), []).append(
-                        DailyBudgetOverride(
-                            id=None,
-                            year=ov["year"],
-                            month=ov["month"],
-                            target_date=ov["target_date"],
-                            custom_amount=ov["custom_amount"],
-                            notes=ov["notes"],
-                        )
-                    )
-                for (oy, om), ov_items in overrides_by_ym.items():
-                    svc.planner_repo.upsert_daily_overrides(oy, om, ov_items)
-
-            # 4c0. Pulihkan profil orang beserta alias sebelum Split Bill dan Utang/Piutang
-            if svc.person_profile_repo is not None:
-                for prof_entry in parsed_profiles:
-                    try:
-                        svc.create_person_profile(
-                            canonical_name=prof_entry["canonical_name"],
-                            aliases=prof_entry["aliases"],
-                            notes=prof_entry["notes"],
-                        )
-                    except Exception as row_exc:
-                        skipped_rows.append(f"Profil orang {prof_entry['canonical_name']}: {row_exc}")
-
-            # 4c1. Sinkronisasi Split Bill Ala GoPay (sebelum Utang/Piutang agar ID tertaut)
-            splits_imported = 0
-            split_bill_debts_by_old_id: dict[int, list[Any]] = {}
-            if svc.split_bill_repo is not None:
-                for sb_entry in parsed_splits:
-                    try:
-                        cat_id = _ensure_category_id(sb_entry["category"]) if sb_entry["category"] else None
-                        acc_id = (
-                            _ensure_account_id(sb_entry["account_name"], required=True)
-                            if sb_entry["payer_type"] == "self"
-                            else _ensure_account_id(sb_entry["account_name"], required=False)
-                        )
-                        sb_res = svc.create_split_bill(
-                            transaction_date=sb_entry["transaction_date"],
-                            merchant=sb_entry["merchant"],
-                            items=sb_entry["items"],
-                            participants=sb_entry["participants"],
-                            category_id=cat_id,
-                            payer_type=sb_entry["payer_type"],
-                            payer_name=sb_entry["payer_name"],
-                            account_id=acc_id,
-                            tax_amount=sb_entry["tax_amount"],
-                            service_amount=sb_entry["service_amount"],
-                            fee_amount=sb_entry["fee_amount"],
-                            discount_amount=sb_entry["discount_amount"],
-                            distribution_mode=sb_entry["distribution_mode"],
-                            destination_account_info=sb_entry["destination_account_info"],
-                            notes=sb_entry["notes"],
-                        )
-                        splits_imported += 1
-                        if sb_entry.get("old_id") is not None:
-                            split_bill_debts_by_old_id[int(sb_entry["old_id"])] = list(
-                                sb_res["reimbursements"]
-                            )
-                    except Exception as row_exc:
-                        skipped_rows.append(
-                            f"Split Bill {sb_entry['transaction_date'].isoformat()}: {row_exc}"
+                            is_active=False,
                         )
 
-            # 4c2. Sinkronisasi Buku Utang & Piutang termasuk cicilan
-            reimb_imported = 0
-            reimb_tab_has_header = any(any(c.strip() for c in r) for r in raw_reimbs)
-            if svc.reimbursement_repo is not None:
-                for r_entry in parsed_reimbs:
-                    try:
-                        old_sb_id = r_entry.get("split_bill_id")
-                        matched_entry = None
-                        if old_sb_id is not None and old_sb_id in split_bill_debts_by_old_id:
-                            candidates = split_bill_debts_by_old_id[old_sb_id]
-                            for idx_c, cand in enumerate(candidates):
-                                if (
-                                    cand.direction == r_entry["direction"]
-                                    and cand.counterparty.strip().lower()
-                                    == r_entry["counterparty"].strip().lower()
-                                ):
-                                    matched_entry = candidates.pop(idx_c)
-                                    break
-
-                        if matched_entry is not None and matched_entry.id is not None:
-                            # Sinkronkan metadata/nominal/akun yang mungkin diedit manual pada tab Utang_Piutang
-                            sync_acc_id = (
-                                _ensure_account_id(r_entry["account_name"], required=False)
-                                if r_entry["account_name"]
-                                else matched_entry.account_id
-                            )
-                            sync_cat_id = (
-                                _ensure_category_id(r_entry["category"])
-                                if r_entry["category"]
-                                else matched_entry.category_id
-                            )
-                            if (
-                                matched_entry.due_date != r_entry.get("due_date")
-                                or matched_entry.description != r_entry["description"]
-                                or matched_entry.debt_category != r_entry.get("debt_category", "")
-                                or to_money_decimal(matched_entry.reimbursable_amount)
-                                != to_money_decimal(r_entry["reimbursable_amount"])
-                                or to_money_decimal(matched_entry.total_amount)
-                                != to_money_decimal(r_entry["total_amount"])
-                                or matched_entry.account_id != sync_acc_id
-                                or matched_entry.category_id != sync_cat_id
-                            ):
-                                matched_entry = svc.update_reimbursement(
-                                    int(matched_entry.id),
-                                    direction=matched_entry.direction,
-                                    transaction_date=r_entry["date"],
-                                    counterparty=r_entry["counterparty"],
-                                    description=r_entry["description"],
-                                    category_id=sync_cat_id,
-                                    total_amount=r_entry["total_amount"],
-                                    personal_share=r_entry["personal_share"],
-                                    reimbursable_amount=r_entry["reimbursable_amount"],
-                                    split_count=r_entry["split_count"],
-                                    account_id=sync_acc_id,
-                                    due_date=r_entry.get("due_date"),
-                                    debt_category=r_entry.get("debt_category", ""),
-                                    split_bill_id=matched_entry.split_bill_id,
-                                )
-
-                        if matched_entry is None:
-                            cat_id = _ensure_category_id(r_entry["category"]) if r_entry["category"] else None
-                            # Jangan pernah mengarang rekening fiktif "Dompet Utama" jika account_name kosong
-                            acc_id = _ensure_account_id(r_entry["account_name"], required=False)
-                            has_payments = bool(r_entry.get("payments"))
-                            if has_payments:
-                                matched_entry = svc.create_reimbursement(
-                                    direction=r_entry["direction"],
-                                    transaction_date=r_entry["date"],
-                                    counterparty=r_entry["counterparty"],
-                                    description=r_entry["description"],
+                    # 4b. Sinkronisasi Alokasi Kategori & Sumber Dana Budget Planner
+                    if svc.planner_repo is not None:
+                        allocs_by_ym: dict[tuple[int, int], list[BudgetAllocation]] = {}
+                        for al in parsed_allocs:
+                            cat_id = _ensure_category_id(al["category"])
+                            allocs_by_ym.setdefault((al["year"], al["month"]), []).append(
+                                BudgetAllocation(
+                                    id=None,
+                                    year=al["year"],
+                                    month=al["month"],
                                     category_id=cat_id,
-                                    total_amount=r_entry["total_amount"],
-                                    personal_share=r_entry["personal_share"],
-                                    reimbursable_amount=r_entry["reimbursable_amount"],
-                                    split_count=r_entry["split_count"],
-                                    account_id=acc_id,
-                                    status="open",
-                                    due_date=r_entry.get("due_date"),
-                                    debt_category=r_entry.get("debt_category", ""),
+                                    percentage=al["percentage"],
+                                    allocated_amount=al["allocated_amount"],
                                 )
-                            else:
-                                is_offset_settlement = r_entry["status"] == "settled" and _is_offset_label(
-                                    r_entry["settlement_account_name"]
-                                )
-                                settle_acc_id = (
-                                    _ensure_account_id(r_entry["settlement_account_name"], required=True)
-                                    if r_entry["status"] == "settled" and not is_offset_settlement
-                                    else None
-                                )
-                                matched_entry = svc.create_reimbursement(
-                                    direction=r_entry["direction"],
-                                    transaction_date=r_entry["date"],
-                                    counterparty=r_entry["counterparty"],
-                                    description=r_entry["description"],
-                                    category_id=cat_id,
-                                    total_amount=r_entry["total_amount"],
-                                    personal_share=r_entry["personal_share"],
-                                    reimbursable_amount=r_entry["reimbursable_amount"],
-                                    split_count=r_entry["split_count"],
-                                    account_id=acc_id,
-                                    status="open" if is_offset_settlement else r_entry["status"],
-                                    settlement_account_id=settle_acc_id,
-                                    settlement_date=r_entry["settlement_date"],
-                                    due_date=r_entry.get("due_date"),
-                                    debt_category=r_entry.get("debt_category", ""),
-                                )
-                            reimb_imported += 1
+                            )
+                        for (ay, am), items in allocs_by_ym.items():
+                            svc.planner_repo.replace_allocations(ay, am, items)
 
-                        # Terapkan riwayat cicilan / pelunasan yang tersimpan di JSON
-                        if matched_entry is not None and matched_entry.id is not None:
-                            payments_list = r_entry.get("payments") or []
-                            if payments_list:
-                                for pay in payments_list:
-                                    pay_amt = max(0, _parse_amount_cell(pay.get("amount"), default=0))
-                                    if pay_amt <= 0:
-                                        continue
-                                    if pay.get("is_offset") or _is_offset_label(str(pay.get("account") or "")):
-                                        svc.add_reimbursement_offset_payment(
+                        sources_by_ym: dict[tuple[int, int], list[BudgetFundingSource]] = {}
+                        for src in parsed_sources:
+                            acc_id = _ensure_account_id(src["account"], required=False)
+                            if acc_id is None:
+                                continue
+                            sources_by_ym.setdefault((src["year"], src["month"]), []).append(
+                                BudgetFundingSource(
+                                    id=None,
+                                    year=src["year"],
+                                    month=src["month"],
+                                    account_id=acc_id,
+                                    percentage=src["percentage"],
+                                    drawn_amount=src["drawn_amount"],
+                                )
+                            )
+                        for (sy, sm), items in sources_by_ym.items():
+                            svc.planner_repo.replace_funding_sources(sy, sm, items)
+
+                        overrides_by_ym: dict[tuple[int, int], list[DailyBudgetOverride]] = {}
+                        for ov in parsed_overrides:
+                            overrides_by_ym.setdefault((ov["year"], ov["month"]), []).append(
+                                DailyBudgetOverride(
+                                    id=None,
+                                    year=ov["year"],
+                                    month=ov["month"],
+                                    target_date=ov["target_date"],
+                                    custom_amount=ov["custom_amount"],
+                                    notes=ov["notes"],
+                                )
+                            )
+                        for (oy, om), ov_items in overrides_by_ym.items():
+                            svc.planner_repo.upsert_daily_overrides(oy, om, ov_items)
+
+                    # 4c0. Pulihkan profil orang beserta alias sebelum Split Bill dan Utang/Piutang
+                    if svc.person_profile_repo is not None:
+                        for prof_entry in parsed_profiles:
+                            try:
+                                svc.create_person_profile(
+                                    canonical_name=prof_entry["canonical_name"],
+                                    aliases=prof_entry["aliases"],
+                                    notes=prof_entry["notes"],
+                                )
+                            except Exception as row_exc:
+                                skipped_rows.append(f"Profil orang {prof_entry['canonical_name']}: {row_exc}")
+
+                    # 4c1. Sinkronisasi Split Bill Ala GoPay (sebelum Utang/Piutang agar ID tertaut)
+                    splits_imported = 0
+                    split_bill_debts_by_old_id: dict[int, list[Any]] = {}
+                    if svc.split_bill_repo is not None:
+                        for sb_entry in parsed_splits:
+                            try:
+                                cat_id = _ensure_category_id(sb_entry["category"]) if sb_entry["category"] else None
+                                acc_id = (
+                                    _ensure_account_id(sb_entry["account_name"], required=True)
+                                    if sb_entry["payer_type"] == "self"
+                                    else _ensure_account_id(sb_entry["account_name"], required=False)
+                                )
+                                sb_res = svc.create_split_bill(
+                                    transaction_date=sb_entry["transaction_date"],
+                                    merchant=sb_entry["merchant"],
+                                    items=sb_entry["items"],
+                                    participants=sb_entry["participants"],
+                                    category_id=cat_id,
+                                    payer_type=sb_entry["payer_type"],
+                                    payer_name=sb_entry["payer_name"],
+                                    account_id=acc_id,
+                                    tax_amount=sb_entry["tax_amount"],
+                                    service_amount=sb_entry["service_amount"],
+                                    fee_amount=sb_entry["fee_amount"],
+                                    discount_amount=sb_entry["discount_amount"],
+                                    distribution_mode=sb_entry["distribution_mode"],
+                                    destination_account_info=sb_entry["destination_account_info"],
+                                    notes=sb_entry["notes"],
+                                )
+                                splits_imported += 1
+                                if sb_entry.get("old_id") is not None:
+                                    split_bill_debts_by_old_id[int(sb_entry["old_id"])] = list(
+                                        sb_res["reimbursements"]
+                                    )
+                            except Exception as row_exc:
+                                skipped_rows.append(
+                                    f"Split Bill {sb_entry['transaction_date'].isoformat()}: {row_exc}"
+                                )
+
+                    # 4c2. Sinkronisasi Buku Utang & Piutang termasuk cicilan
+                    reimb_imported = 0
+                    reimb_tab_has_header = any(any(c.strip() for c in r) for r in raw_reimbs)
+                    if svc.reimbursement_repo is not None:
+                        for r_entry in parsed_reimbs:
+                            try:
+                                old_sb_id = r_entry.get("split_bill_id")
+                                matched_entry = None
+                                if old_sb_id is not None and old_sb_id in split_bill_debts_by_old_id:
+                                    candidates = split_bill_debts_by_old_id[old_sb_id]
+                                    for idx_c, cand in enumerate(candidates):
+                                        if (
+                                            cand.direction == r_entry["direction"]
+                                            and cand.counterparty.strip().lower()
+                                            == r_entry["counterparty"].strip().lower()
+                                        ):
+                                            matched_entry = candidates.pop(idx_c)
+                                            break
+
+                                if matched_entry is not None and matched_entry.id is not None:
+                                    # Sinkronkan metadata/nominal/akun yang mungkin diedit manual pada tab Utang_Piutang
+                                    sync_acc_id = (
+                                        _ensure_account_id(r_entry["account_name"], required=False)
+                                        if r_entry["account_name"]
+                                        else matched_entry.account_id
+                                    )
+                                    sync_cat_id = (
+                                        _ensure_category_id(r_entry["category"])
+                                        if r_entry["category"]
+                                        else matched_entry.category_id
+                                    )
+                                    if (
+                                        matched_entry.due_date != r_entry.get("due_date")
+                                        or matched_entry.description != r_entry["description"]
+                                        or matched_entry.debt_category != r_entry.get("debt_category", "")
+                                        or to_money_decimal(matched_entry.reimbursable_amount)
+                                        != to_money_decimal(r_entry["reimbursable_amount"])
+                                        or to_money_decimal(matched_entry.total_amount)
+                                        != to_money_decimal(r_entry["total_amount"])
+                                        or matched_entry.account_id != sync_acc_id
+                                        or matched_entry.category_id != sync_cat_id
+                                    ):
+                                        matched_entry = svc.update_reimbursement(
                                             int(matched_entry.id),
-                                            amount=pay_amt,
-                                            payment_date=_parse_date_cell(pay.get("date")) or r_entry["date"],
-                                            notes=str(pay.get("notes") or OFFSET_ACCOUNT_LABEL),
+                                            direction=matched_entry.direction,
+                                            transaction_date=r_entry["date"],
+                                            counterparty=r_entry["counterparty"],
+                                            description=r_entry["description"],
+                                            category_id=sync_cat_id,
+                                            total_amount=r_entry["total_amount"],
+                                            personal_share=r_entry["personal_share"],
+                                            reimbursable_amount=r_entry["reimbursable_amount"],
+                                            split_count=r_entry["split_count"],
+                                            account_id=sync_acc_id,
+                                            due_date=r_entry.get("due_date"),
+                                            debt_category=r_entry.get("debt_category", ""),
+                                            split_bill_id=matched_entry.split_bill_id,
                                         )
-                                        continue
-                                    pay_acc_id = _ensure_account_id(
-                                        str(pay.get("account") or r_entry.get("settlement_account_name") or ""),
-                                        required=True,
+
+                                if matched_entry is None:
+                                    cat_id = _ensure_category_id(r_entry["category"]) if r_entry["category"] else None
+                                    # Jangan pernah mengarang rekening fiktif "Dompet Utama" jika account_name kosong
+                                    acc_id = _ensure_account_id(r_entry["account_name"], required=False)
+                                    has_payments = bool(r_entry.get("payments"))
+                                    if has_payments:
+                                        matched_entry = svc.create_reimbursement(
+                                            direction=r_entry["direction"],
+                                            transaction_date=r_entry["date"],
+                                            counterparty=r_entry["counterparty"],
+                                            description=r_entry["description"],
+                                            category_id=cat_id,
+                                            total_amount=r_entry["total_amount"],
+                                            personal_share=r_entry["personal_share"],
+                                            reimbursable_amount=r_entry["reimbursable_amount"],
+                                            split_count=r_entry["split_count"],
+                                            account_id=acc_id,
+                                            status="open",
+                                            due_date=r_entry.get("due_date"),
+                                            debt_category=r_entry.get("debt_category", ""),
+                                        )
+                                    else:
+                                        is_offset_settlement = r_entry["status"] == "settled" and _is_offset_label(
+                                            r_entry["settlement_account_name"]
+                                        )
+                                        settle_acc_id = (
+                                            _ensure_account_id(r_entry["settlement_account_name"], required=True)
+                                            if r_entry["status"] == "settled" and not is_offset_settlement
+                                            else None
+                                        )
+                                        matched_entry = svc.create_reimbursement(
+                                            direction=r_entry["direction"],
+                                            transaction_date=r_entry["date"],
+                                            counterparty=r_entry["counterparty"],
+                                            description=r_entry["description"],
+                                            category_id=cat_id,
+                                            total_amount=r_entry["total_amount"],
+                                            personal_share=r_entry["personal_share"],
+                                            reimbursable_amount=r_entry["reimbursable_amount"],
+                                            split_count=r_entry["split_count"],
+                                            account_id=acc_id,
+                                            status="open" if is_offset_settlement else r_entry["status"],
+                                            settlement_account_id=settle_acc_id,
+                                            settlement_date=r_entry["settlement_date"],
+                                            due_date=r_entry.get("due_date"),
+                                            debt_category=r_entry.get("debt_category", ""),
+                                        )
+                                    reimb_imported += 1
+
+                                # Terapkan riwayat cicilan / pelunasan yang tersimpan di JSON
+                                if matched_entry is not None and matched_entry.id is not None:
+                                    payments_list = r_entry.get("payments") or []
+                                    if payments_list:
+                                        for pay in payments_list:
+                                            pay_amt = max(0, _parse_amount_cell(pay.get("amount"), default=0))
+                                            if pay_amt <= 0:
+                                                continue
+                                            if pay.get("is_offset") or _is_offset_label(str(pay.get("account") or "")):
+                                                svc.add_reimbursement_offset_payment(
+                                                    int(matched_entry.id),
+                                                    amount=pay_amt,
+                                                    payment_date=_parse_date_cell(pay.get("date")) or r_entry["date"],
+                                                    notes=str(pay.get("notes") or OFFSET_ACCOUNT_LABEL),
+                                                )
+                                                continue
+                                            pay_acc_id = _ensure_account_id(
+                                                str(pay.get("account") or r_entry.get("settlement_account_name") or ""),
+                                                required=True,
+                                            )
+                                            assert pay_acc_id is not None
+                                            pay_dt = _parse_date_cell(pay.get("date")) or r_entry["date"]
+                                            svc.add_reimbursement_payment(
+                                                int(matched_entry.id),
+                                                account_id=pay_acc_id,
+                                                amount=pay_amt,
+                                                payment_date=pay_dt,
+                                                notes=str(pay.get("notes") or ""),
+                                            )
+                                    elif (
+                                        r_entry["status"] == "settled"
+                                        and matched_entry.status != "settled"
+                                        and _is_offset_label(r_entry["settlement_account_name"])
+                                    ):
+                                        svc.reimbursement_repo.mark_settled(
+                                            int(matched_entry.id),
+                                            settlement_account_id=None,
+                                            settlement_date=r_entry["settlement_date"] or r_entry["date"],
+                                            settled_at=datetime.now(timezone.utc),
+                                            notes=OFFSET_ACCOUNT_LABEL,
+                                        )
+                                    elif r_entry["status"] == "settled" and matched_entry.status != "settled":
+                                        settle_acc_id = _ensure_account_id(
+                                            r_entry["settlement_account_name"], required=True
+                                        )
+                                        assert settle_acc_id is not None
+                                        svc.settle_reimbursement(
+                                            int(matched_entry.id),
+                                            settlement_account_id=settle_acc_id,
+                                            settlement_date=r_entry["settlement_date"] or r_entry["date"],
+                                        )
+                            except Exception as row_exc:
+                                skipped_rows.append(f"Utang/Piutang {r_entry['date'].isoformat()}: {row_exc}")
+
+                        # Jangan menghidupkan kembali utang/piutang anak Split Bill yang sengaja dihapus di tab Utang_Piutang
+                        if reimb_tab_has_header:
+                            for leftover_list in split_bill_debts_by_old_id.values():
+                                for leftover in leftover_list:
+                                    if leftover.id is not None:
+                                        svc.reimbursement_repo.soft_delete(int(leftover.id))
+
+                    # 4d. Sinkronisasi Kategori Custom, Aset, Riwayat Aset, Utang, Snapshot, dan Target Finansial
+                    assets_imported = 0
+                    liabilities_imported = 0
+                    snapshots_imported = 0
+                    goals_imported = 0
+                    if svc.wealth_repo is not None:
+                        for cc_entry in parsed_wealth["custom_categories"]:
+                            try:
+                                svc.create_wealth_custom_category(**cc_entry)
+                            except Exception:
+                                pass
+
+                        asset_map: dict[str, int] = {}
+                        for a_entry in parsed_wealth["assets"]:
+                            try:
+                                created_a = svc.create_wealth_asset(**a_entry)
+                                if created_a.id is not None:
+                                    asset_map[created_a.name.lower()] = int(created_a.id)
+                                assets_imported += 1
+                            except Exception as row_exc:
+                                skipped_rows.append(f"Aset {a_entry['name']}: {row_exc}")
+
+                        moved_acc_ids: list[int | None] = []
+                        for mv_entry in parsed_wealth["asset_movements"]:
+                            aid = asset_map.get(mv_entry["asset_name"].lower())
+                            if aid is None:
+                                continue
+                            try:
+                                acc_id = _ensure_account_id(mv_entry.get("account_name", ""), required=False)
+                                svc.wealth_repo.record_asset_movement(
+                                    WealthAssetMovement(
+                                        id=None,
+                                        asset_id=aid,
+                                        movement_type=mv_entry["movement_type"],
+                                        amount=mv_entry["amount"],
+                                        previous_value=mv_entry["previous_value"],
+                                        new_value=mv_entry["new_value"],
+                                        delta_value=mv_entry["delta_value"],
+                                        account_id=acc_id,
+                                        movement_date=mv_entry["movement_date"],
+                                        notes=mv_entry["notes"],
                                     )
-                                    assert pay_acc_id is not None
-                                    pay_dt = _parse_date_cell(pay.get("date")) or r_entry["date"]
-                                    svc.add_reimbursement_payment(
-                                        int(matched_entry.id),
-                                        account_id=pay_acc_id,
-                                        amount=pay_amt,
-                                        payment_date=pay_dt,
-                                        notes=str(pay.get("notes") or ""),
-                                    )
-                            elif (
-                                r_entry["status"] == "settled"
-                                and matched_entry.status != "settled"
-                                and _is_offset_label(r_entry["settlement_account_name"])
-                            ):
-                                svc.reimbursement_repo.mark_settled(
-                                    int(matched_entry.id),
-                                    settlement_account_id=None,
-                                    settlement_date=r_entry["settlement_date"] or r_entry["date"],
-                                    settled_at=datetime.now(timezone.utc),
-                                    notes=OFFSET_ACCOUNT_LABEL,
                                 )
-                            elif r_entry["status"] == "settled" and matched_entry.status != "settled":
-                                settle_acc_id = _ensure_account_id(
-                                    r_entry["settlement_account_name"], required=True
+                                if acc_id is not None:
+                                    moved_acc_ids.append(acc_id)
+                            except Exception:
+                                pass
+                        if moved_acc_ids:
+                            svc._recalculate_accounts(*moved_acc_ids)
+
+                        for l_entry in parsed_wealth["liabilities"]:
+                            try:
+                                svc.create_wealth_liability(**l_entry)
+                                liabilities_imported += 1
+                            except Exception as row_exc:
+                                skipped_rows.append(f"Utang {l_entry['name']}: {row_exc}")
+                        for s_entry in parsed_wealth["snapshots"]:
+                            try:
+                                svc.save_net_worth_snapshot(**s_entry)
+                                snapshots_imported += 1
+                            except Exception as row_exc:
+                                skipped_rows.append(f"Snapshot {s_entry['year']}-{s_entry['month']:02d}: {row_exc}")
+
+                        contribs_by_goal: dict[str, list[dict[str, Any]]] = {}
+                        for gc in parsed_wealth["goal_contributions"]:
+                            contribs_by_goal.setdefault(gc["goal_name"].lower(), []).append(gc)
+
+                        for g_entry in parsed_wealth["goals"]:
+                            try:
+                                g_key = g_entry["name"].lower()
+                                g_contribs = contribs_by_goal.get(g_key, [])
+                                contrib_sum_d = sum(
+                                    (parse_nominal_decimal(gc["amount"], allow_zero=True) for gc in g_contribs),
+                                    Decimal("0.00"),
                                 )
-                                assert settle_acc_id is not None
-                                svc.settle_reimbursement(
-                                    int(matched_entry.id),
-                                    settlement_account_id=settle_acc_id,
-                                    settlement_date=r_entry["settlement_date"] or r_entry["date"],
-                                )
-                    except Exception as row_exc:
-                        skipped_rows.append(f"Utang/Piutang {r_entry['date'].isoformat()}: {row_exc}")
+                                target_curr_d = parse_nominal_decimal(g_entry["current_amount"], allow_zero=True)
+                                base_curr = to_money_number(max(Decimal("0.00"), target_curr_d - contrib_sum_d))
+                                linked_acc_id = _ensure_account_id(g_entry.get("linked_account_name", ""), required=False)
+                                linked_pocket_id = _ensure_pocket_id(g_entry.get("linked_pocket_name", ""))
+                                linked_asset_name = g_entry.get("linked_asset_name", "").lower()
+                                linked_asset_id = asset_map.get(linked_asset_name) if linked_asset_name else None
 
-                # Jangan menghidupkan kembali utang/piutang anak Split Bill yang sengaja dihapus di tab Utang_Piutang
-                if reimb_tab_has_header:
-                    for leftover_list in split_bill_debts_by_old_id.values():
-                        for leftover in leftover_list:
-                            if leftover.id is not None:
-                                svc.reimbursement_repo.soft_delete(int(leftover.id))
-
-            # 4d. Sinkronisasi Kategori Custom, Aset, Riwayat Aset, Utang, Snapshot, dan Target Finansial
-            assets_imported = 0
-            liabilities_imported = 0
-            snapshots_imported = 0
-            goals_imported = 0
-            if svc.wealth_repo is not None:
-                for cc_entry in parsed_wealth["custom_categories"]:
-                    try:
-                        svc.create_wealth_custom_category(**cc_entry)
-                    except Exception:
-                        pass
-
-                asset_map: dict[str, int] = {}
-                for a_entry in parsed_wealth["assets"]:
-                    try:
-                        created_a = svc.create_wealth_asset(**a_entry)
-                        if created_a.id is not None:
-                            asset_map[created_a.name.lower()] = int(created_a.id)
-                        assets_imported += 1
-                    except Exception as row_exc:
-                        skipped_rows.append(f"Aset {a_entry['name']}: {row_exc}")
-
-                moved_acc_ids: list[int | None] = []
-                for mv_entry in parsed_wealth["asset_movements"]:
-                    aid = asset_map.get(mv_entry["asset_name"].lower())
-                    if aid is None:
-                        continue
-                    try:
-                        acc_id = _ensure_account_id(mv_entry.get("account_name", ""), required=False)
-                        svc.wealth_repo.record_asset_movement(
-                            WealthAssetMovement(
-                                id=None,
-                                asset_id=aid,
-                                movement_type=mv_entry["movement_type"],
-                                amount=mv_entry["amount"],
-                                previous_value=mv_entry["previous_value"],
-                                new_value=mv_entry["new_value"],
-                                delta_value=mv_entry["delta_value"],
-                                account_id=acc_id,
-                                movement_date=mv_entry["movement_date"],
-                                notes=mv_entry["notes"],
-                            )
-                        )
-                        if acc_id is not None:
-                            moved_acc_ids.append(acc_id)
-                    except Exception:
-                        pass
-                if moved_acc_ids:
-                    svc._recalculate_accounts(*moved_acc_ids)
-
-                for l_entry in parsed_wealth["liabilities"]:
-                    try:
-                        svc.create_wealth_liability(**l_entry)
-                        liabilities_imported += 1
-                    except Exception as row_exc:
-                        skipped_rows.append(f"Utang {l_entry['name']}: {row_exc}")
-                for s_entry in parsed_wealth["snapshots"]:
-                    try:
-                        svc.save_net_worth_snapshot(**s_entry)
-                        snapshots_imported += 1
-                    except Exception as row_exc:
-                        skipped_rows.append(f"Snapshot {s_entry['year']}-{s_entry['month']:02d}: {row_exc}")
-
-                contribs_by_goal: dict[str, list[dict[str, Any]]] = {}
-                for gc in parsed_wealth["goal_contributions"]:
-                    contribs_by_goal.setdefault(gc["goal_name"].lower(), []).append(gc)
-
-                for g_entry in parsed_wealth["goals"]:
-                    try:
-                        g_key = g_entry["name"].lower()
-                        g_contribs = contribs_by_goal.get(g_key, [])
-                        contrib_sum_d = sum(
-                            (parse_nominal_decimal(gc["amount"], allow_zero=True) for gc in g_contribs),
-                            Decimal("0.00"),
-                        )
-                        target_curr_d = parse_nominal_decimal(g_entry["current_amount"], allow_zero=True)
-                        base_curr = to_money_number(max(Decimal("0.00"), target_curr_d - contrib_sum_d))
-                        linked_acc_id = _ensure_account_id(g_entry.get("linked_account_name", ""), required=False)
-                        linked_pocket_id = _ensure_pocket_id(g_entry.get("linked_pocket_name", ""))
-                        linked_asset_name = g_entry.get("linked_asset_name", "").lower()
-                        linked_asset_id = asset_map.get(linked_asset_name) if linked_asset_name else None
-
-                        created_g = svc.create_financial_goal(
-                            name=g_entry["name"],
-                            category=g_entry["category"],
-                            target_amount=g_entry["target_amount"],
-                            current_amount=base_curr,
-                            monthly_contribution=g_entry["monthly_contribution"],
-                            target_date=g_entry["target_date"],
-                            notes=g_entry["notes"],
-                            linked_account_id=linked_acc_id,
-                            linked_pocket_id=linked_pocket_id,
-                            linked_asset_id=linked_asset_id,
-                        )
-                        if created_g.id is not None and g_contribs:
-                            for gc in g_contribs:
-                                gc_acc_id = _ensure_account_id(gc.get("account_name", ""), required=False)
-                                svc.contribute_financial_goal(
-                                    int(created_g.id),
-                                    amount=gc["amount"],
-                                    contribution_date=gc["contribution_date"],
-                                    account_id=gc_acc_id,
-                                    notes=gc["notes"],
-                                )
-                            refreshed_g = svc.get_financial_goal(int(created_g.id))
-                            if refreshed_g is not None and to_money_number(refreshed_g.current_amount) != to_money_number(target_curr_d):
-                                svc.update_financial_goal(
-                                    int(created_g.id),
+                                created_g = svc.create_financial_goal(
                                     name=g_entry["name"],
                                     category=g_entry["category"],
                                     target_amount=g_entry["target_amount"],
-                                    current_amount=g_entry["current_amount"],
+                                    current_amount=base_curr,
                                     monthly_contribution=g_entry["monthly_contribution"],
                                     target_date=g_entry["target_date"],
                                     notes=g_entry["notes"],
@@ -3451,262 +3543,335 @@ def pull_from_sheets(
                                     linked_pocket_id=linked_pocket_id,
                                     linked_asset_id=linked_asset_id,
                                 )
-                        goals_imported += 1
-                    except Exception as row_exc:
-                        skipped_rows.append(f"Target {g_entry['name']}: {row_exc}")
-
-            # 4e. Sinkronisasi Meta Pengaturan (Checkup Override, Model AI, & Integrasi Kekayaan)
-            def _opt_meta_amount(key: str) -> int | float | None:
-                raw = meta_map.get(key, "").strip()
-                if not raw:
-                    return None
-                val = _parse_amount_cell(raw, default=-1)
-                return val if val >= 0 else None
-
-            if any(k.startswith("checkup_") for k in meta_map):
-                svc.save_checkup_assumptions(
-                    emergency_fund_override=_opt_meta_amount("checkup_emergency_fund_override"),
-                    monthly_income_override=_opt_meta_amount("checkup_monthly_income_override"),
-                    monthly_saving_override=_opt_meta_amount("checkup_monthly_saving_override"),
-                    monthly_expense_override=_opt_meta_amount("checkup_monthly_expense_override"),
-                )
-
-            if meta_map.get("gemini_model_override", "").strip():
-                svc.set_ai_model_override(meta_map["gemini_model_override"].strip())
-
-            if "wealth_include_receivables" in meta_map or "wealth_include_payables" in meta_map:
-                svc.save_wealth_integration_settings(
-                    include_receivables=_parse_bool_cell(
-                        meta_map.get("wealth_include_receivables", "true")
-                    ),
-                    include_payables=_parse_bool_cell(
-                        meta_map.get("wealth_include_payables", "true")
-                    ),
-                )
-
-            # 4f. Sinkronisasi Aturan Akun, Log Otomatisasi, Cocokkan Saldo (Lossless), & Transaksi Rutin
-            for rule_info in parsed_acc_rules:
-                aid = _ensure_account_id(rule_info["account_name"], required=False)
-                if aid is None:
-                    continue
-                try:
-                    svc.update_account_automation_rules(
-                        aid,
-                        interest_enabled=rule_info["interest_enabled"],
-                        interest_rate_pa=rule_info["interest_rate_pa"],
-                        interest_frequency=rule_info["interest_frequency"],
-                        interest_day=rule_info["interest_day"],
-                        interest_day_count=rule_info["interest_day_count"],
-                        interest_rounding=rule_info["interest_rounding"],
-                        interest_start_date=rule_info["interest_start_date"],
-                        interest_tax_mode=rule_info["interest_tax_mode"],
-                        interest_tax_rate=rule_info["interest_tax_rate"],
-                        admin_fee_enabled=rule_info["admin_fee_enabled"],
-                        monthly_admin_fee=rule_info["monthly_admin_fee"],
-                        admin_fee_day=rule_info["admin_fee_day"],
-                        admin_fee_affects_budget=rule_info["admin_fee_affects_budget"],
-                    )
-                except Exception as row_exc:
-                    skipped_rows.append(f"Aturan {rule_info['account_name']}: {row_exc}")
-
-            if svc.automation_repo is not None:
-                all_existing_txs = svc.transaction_repo.list_by_date_range(
-                    date(2000, 1, 1), date(2100, 12, 31), include_deleted=False
-                )
-                for lg in parsed_auto_logs:
-                    aid = _ensure_account_id(lg["account_name"], required=False)
-                    if aid is None:
-                        continue
-                    try:
-                        linked_tx_id: int | None = None
-                        if (
-                            lg["rule_type"] == "admin_fee"
-                            and lg["status"] == "applied"
-                            and lg["affects_budget"]
-                        ):
-                            fee_abs_d = abs(to_money_decimal(lg["net_amount"] or lg["gross_amount"]))
-                            if fee_abs_d > Decimal("0.00"):
-                                matched_tx = next(
-                                    (
-                                        t
-                                        for t in all_existing_txs
-                                        if t.id is not None
-                                        and t.account_id == aid
-                                        and t.transaction_date == lg["effective_date"]
-                                        and to_money_decimal(t.amount) == fee_abs_d
-                                        and "biaya admin" in (t.description or "").lower()
-                                    ),
-                                    None,
-                                )
-                                if matched_tx is not None and matched_tx.id is not None:
-                                    linked_tx_id = int(matched_tx.id)
-                                else:
-                                    fee_cat_id = _ensure_category_id("Tagihan")
-                                    created_fee_tx = svc.transaction_repo.create(
-                                        Transaction(
-                                            id=None,
-                                            transaction_date=lg["effective_date"],
-                                            transaction_type="expense",
-                                            amount=to_money_number(fee_abs_d),
-                                            category_id=fee_cat_id,
-                                            description=lg["notes"] or f"Biaya Admin Bulanan ({lg['account_name']})",
-                                            is_reward=False,
-                                            is_complete=True,
-                                            account_id=aid,
+                                if created_g.id is not None and g_contribs:
+                                    for gc in g_contribs:
+                                        gc_acc_id = _ensure_account_id(gc.get("account_name", ""), required=False)
+                                        svc.contribute_financial_goal(
+                                            int(created_g.id),
+                                            amount=gc["amount"],
+                                            contribution_date=gc["contribution_date"],
+                                            account_id=gc_acc_id,
+                                            notes=gc["notes"],
                                         )
+                                    refreshed_g = svc.get_financial_goal(int(created_g.id))
+                                    if refreshed_g is not None and to_money_number(refreshed_g.current_amount) != to_money_number(target_curr_d):
+                                        svc.update_financial_goal(
+                                            int(created_g.id),
+                                            name=g_entry["name"],
+                                            category=g_entry["category"],
+                                            target_amount=g_entry["target_amount"],
+                                            current_amount=g_entry["current_amount"],
+                                            monthly_contribution=g_entry["monthly_contribution"],
+                                            target_date=g_entry["target_date"],
+                                            notes=g_entry["notes"],
+                                            linked_account_id=linked_acc_id,
+                                            linked_pocket_id=linked_pocket_id,
+                                            linked_asset_id=linked_asset_id,
+                                        )
+                                goals_imported += 1
+                            except Exception as row_exc:
+                                skipped_rows.append(f"Target {g_entry['name']}: {row_exc}")
+
+                    # 4e. Sinkronisasi Meta Pengaturan (Checkup Override, Model AI, & Integrasi Kekayaan)
+                    def _opt_meta_amount(key: str) -> int | float | None:
+                        raw = meta_map.get(key, "").strip()
+                        if not raw:
+                            return None
+                        val = _parse_amount_cell(raw, default=-1)
+                        return val if val >= 0 else None
+
+                    if any(k.startswith("checkup_") for k in meta_map):
+                        svc.save_checkup_assumptions(
+                            emergency_fund_override=_opt_meta_amount("checkup_emergency_fund_override"),
+                            monthly_income_override=_opt_meta_amount("checkup_monthly_income_override"),
+                            monthly_saving_override=_opt_meta_amount("checkup_monthly_saving_override"),
+                            monthly_expense_override=_opt_meta_amount("checkup_monthly_expense_override"),
+                        )
+
+                    if meta_map.get("gemini_model_override", "").strip():
+                        svc.set_ai_model_override(meta_map["gemini_model_override"].strip())
+
+                    if "wealth_include_receivables" in meta_map or "wealth_include_payables" in meta_map:
+                        svc.save_wealth_integration_settings(
+                            include_receivables=_parse_bool_cell(
+                                meta_map.get("wealth_include_receivables", "true")
+                            ),
+                            include_payables=_parse_bool_cell(
+                                meta_map.get("wealth_include_payables", "true")
+                            ),
+                        )
+
+                    # 4f. Sinkronisasi Aturan Akun, Log Otomatisasi, Cocokkan Saldo (Lossless), & Transaksi Rutin
+                    for rule_info in parsed_acc_rules:
+                        aid = _ensure_account_id(rule_info["account_name"], required=False)
+                        if aid is None:
+                            continue
+                        try:
+                            svc.update_account_automation_rules(
+                                aid,
+                                interest_enabled=rule_info["interest_enabled"],
+                                interest_rate_pa=rule_info["interest_rate_pa"],
+                                interest_frequency=rule_info["interest_frequency"],
+                                interest_day=rule_info["interest_day"],
+                                interest_day_count=rule_info["interest_day_count"],
+                                interest_rounding=rule_info["interest_rounding"],
+                                interest_start_date=rule_info["interest_start_date"],
+                                interest_tax_mode=rule_info["interest_tax_mode"],
+                                interest_tax_rate=rule_info["interest_tax_rate"],
+                                admin_fee_enabled=rule_info["admin_fee_enabled"],
+                                monthly_admin_fee=rule_info["monthly_admin_fee"],
+                                admin_fee_day=rule_info["admin_fee_day"],
+                                admin_fee_affects_budget=rule_info["admin_fee_affects_budget"],
+                            )
+                        except Exception as row_exc:
+                            skipped_rows.append(f"Aturan {rule_info['account_name']}: {row_exc}")
+
+                    if svc.automation_repo is not None:
+                        all_existing_txs = svc.transaction_repo.list_by_date_range(
+                            date(2000, 1, 1), date(2100, 12, 31), include_deleted=False
+                        )
+                        for lg in parsed_auto_logs:
+                            aid = _ensure_account_id(lg["account_name"], required=False)
+                            if aid is None:
+                                continue
+                            try:
+                                linked_tx_id: int | None = None
+                                if (
+                                    lg["rule_type"] == "admin_fee"
+                                    and lg["status"] == "applied"
+                                    and lg["affects_budget"]
+                                ):
+                                    fee_abs_d = abs(to_money_decimal(lg["net_amount"] or lg["gross_amount"]))
+                                    if fee_abs_d > Decimal("0.00"):
+                                        matched_tx = next(
+                                            (
+                                                t
+                                                for t in all_existing_txs
+                                                if t.id is not None
+                                                and t.account_id == aid
+                                                and t.transaction_date == lg["effective_date"]
+                                                and to_money_decimal(t.amount) == fee_abs_d
+                                                and "biaya admin" in (t.description or "").lower()
+                                            ),
+                                            None,
+                                        )
+                                        if matched_tx is not None and matched_tx.id is not None:
+                                            linked_tx_id = int(matched_tx.id)
+                                        else:
+                                            fee_cat_id = _ensure_category_id("Tagihan")
+                                            created_fee_tx = svc.transaction_repo.create(
+                                                Transaction(
+                                                    id=None,
+                                                    transaction_date=lg["effective_date"],
+                                                    transaction_type="expense",
+                                                    amount=to_money_number(fee_abs_d),
+                                                    category_id=fee_cat_id,
+                                                    description=lg["notes"] or f"Biaya Admin Bulanan ({lg['account_name']})",
+                                                    is_reward=False,
+                                                    is_complete=True,
+                                                    account_id=aid,
+                                                )
+                                            )
+                                            linked_tx_id = created_fee_tx.id
+                                            all_existing_txs.append(created_fee_tx)
+                                svc.automation_repo.upsert_log(
+                                    AccountAutomationLog(
+                                        id=None,
+                                        account_id=aid,
+                                        rule_type=lg["rule_type"],
+                                        effective_date=lg["effective_date"],
+                                        status=lg["status"],
+                                        base_balance=lg["base_balance"],
+                                        gross_amount=lg["gross_amount"],
+                                        tax_amount=lg["tax_amount"],
+                                        net_amount=lg["net_amount"],
+                                        affects_budget=lg["affects_budget"],
+                                        linked_transaction_id=linked_tx_id,
+                                        notes=lg["notes"],
                                     )
-                                    linked_tx_id = created_fee_tx.id
-                                    all_existing_txs.append(created_fee_tx)
-                        svc.automation_repo.upsert_log(
-                            AccountAutomationLog(
-                                id=None,
-                                account_id=aid,
-                                rule_type=lg["rule_type"],
-                                effective_date=lg["effective_date"],
-                                status=lg["status"],
-                                base_balance=lg["base_balance"],
-                                gross_amount=lg["gross_amount"],
-                                tax_amount=lg["tax_amount"],
-                                net_amount=lg["net_amount"],
-                                affects_budget=lg["affects_budget"],
-                                linked_transaction_id=linked_tx_id,
-                                notes=lg["notes"],
+                                )
+                            except Exception as row_exc:
+                                skipped_rows.append(f"Log otomatis {lg['account_name']}: {row_exc}")
+
+                    if has_recon_section and svc.reconciliation_repo is not None:
+                        for rec_info in parsed_recons_sec:
+                            aid = _ensure_account_id(rec_info["account_name"], required=False)
+                            if aid is None:
+                                continue
+                            try:
+                                svc.reconciliation_repo.create(
+                                    BalanceReconciliation(
+                                        id=None,
+                                        account_id=aid,
+                                        reconciliation_date=rec_info["reconciliation_date"],
+                                        system_balance=rec_info["system_balance"],
+                                        actual_balance=rec_info["actual_balance"],
+                                        discrepancy_amount=rec_info["discrepancy_amount"],
+                                        notes=rec_info["notes"],
+                                    )
+                                )
+                                tx_imported += 1
+                            except Exception as row_exc:
+                                skipped_rows.append(f"Rekonsiliasi {rec_info['account_name']}: {row_exc}")
+                    else:
+                        deferred_recons.sort(key=lambda item: item["reconciliation_date"])
+                        for rec_item in deferred_recons:
+                            try:
+                                svc.reconcile_account_balance(
+                                    account_id=rec_item["account_id"],
+                                    actual_balance=rec_item["actual_balance"],
+                                    reconciliation_date=rec_item["reconciliation_date"],
+                                    notes=rec_item["notes"],
+                                )
+                                tx_imported += 1
+                            except Exception as row_exc:
+                                skipped_rows.append(f"Rekonsiliasi: {row_exc}")
+
+                    if svc.recurring_repo is not None and parsed_rec_templates:
+                        tpl_id_by_name: dict[str, int] = {}
+                        for t_info in parsed_rec_templates:
+                            try:
+                                cat_id = (
+                                    _ensure_category_id(t_info["category_name"])
+                                    if t_info["category_name"]
+                                    else None
+                                )
+                                acc_id = (
+                                    _ensure_account_id(t_info["account_name"], required=False)
+                                    if t_info["account_name"]
+                                    else None
+                                )
+                                pocket_id = (
+                                    _ensure_pocket_id(t_info["locked_pocket_name"])
+                                    if t_info["locked_pocket_name"]
+                                    else None
+                                )
+                                created_t = svc.create_recurring_template(
+                                    name=t_info["name"],
+                                    tx_type=t_info["tx_type"],
+                                    amount=t_info["amount"],
+                                    category_id=cat_id,
+                                    account_id=acc_id,
+                                    locked_pocket_id=pocket_id,
+                                    due_day=t_info["due_day"],
+                                    income_source=t_info["income_source"],
+                                    notes=t_info["notes"],
+                                    is_active=t_info["is_active"],
+                                )
+                                if created_t.id is not None:
+                                    tpl_id_by_name[created_t.name.lower()] = int(created_t.id)
+                            except Exception as row_exc:
+                                skipped_rows.append(f"Rutin {t_info['name']}: {row_exc}")
+
+                        for occ_info in parsed_rec_occurrences:
+                            tid = tpl_id_by_name.get(occ_info["template_name"].lower())
+                            if tid is None:
+                                continue
+                            try:
+                                svc.upsert_recurring_occurrence_raw(
+                                    RecurringOccurrence(
+                                        id=None,
+                                        template_id=tid,
+                                        year=occ_info["year"],
+                                        month=occ_info["month"],
+                                        status=occ_info["status"],
+                                        action_date=occ_info["action_date"],
+                                    )
+                                )
+                            except Exception:
+                                pass
+
+                    if svc.account_repo is not None:
+                        svc.account_repo.recalculate_all_balances()
+
+                    # 5. Kembalikan status nonaktif akun & status periode tertutup
+                    for acc_id in inactive_account_ids:
+                        svc.toggle_account_active(acc_id, is_active=False)
+
+                    for y, m in closed_periods:
+                        svc.period_repo.set_period_closed(
+                            y,
+                            m,
+                            period_closed=True,
+                            closed_at=datetime.now(timezone.utc),
+                        )
+
+                    # 6. Terapkan mode sandbox ('clean' jika kosong atau bertanda clean)
+                    target_mode = meta_map.get("sandbox_mode", "").strip().lower()
+                    if target_mode not in (SANDBOX_MODE_CLEAN, SANDBOX_MODE_DEMO):
+                        target_mode = (
+                            SANDBOX_MODE_CLEAN
+                            if (
+                                not parsed_periods
+                                and not parsed_accounts
+                                and pockets_imported == 0
+                                and tx_imported == 0
+                                and splits_imported == 0
+                                and reimb_imported == 0
+                                and assets_imported == 0
+                                and liabilities_imported == 0
+                                and goals_imported == 0
                             )
+                            else SANDBOX_MODE_DEMO
                         )
-                    except Exception as row_exc:
-                        skipped_rows.append(f"Log otomatis {lg['account_name']}: {row_exc}")
+                    if resolved_db is not None:
+                        set_sandbox_mode(resolved_db, target_mode)
+                    else:
+                        svc.set_sandbox_mode(target_mode)
 
-            if has_recon_section and svc.reconciliation_repo is not None:
-                for rec_info in parsed_recons_sec:
-                    aid = _ensure_account_id(rec_info["account_name"], required=False)
-                    if aid is None:
-                        continue
-                    try:
-                        svc.reconciliation_repo.create(
-                            BalanceReconciliation(
-                                id=None,
-                                account_id=aid,
-                                reconciliation_date=rec_info["reconciliation_date"],
-                                system_balance=rec_info["system_balance"],
-                                actual_balance=rec_info["actual_balance"],
-                                discrepancy_amount=rec_info["discrepancy_amount"],
-                                notes=rec_info["notes"],
+                    if refresh_derived_tabs:
+                        derived_payloads = _build_sheet_payloads(svc, as_of_date=as_of_date, tabs=derived_tabs)
+                except Exception as exc:
+                    rolled_back = False
+                    rollback_error: Exception | None = None
+                    if tables_cleared and resolved_db is not None and backup_path is not None and backup_path.exists():
+                        try:
+                            _restore_sqlite_backup(backup_path, resolved_db)
+                            rolled_back = True
+                            logger.exception(
+                                "Gagal menarik data dari Google Sheets; database lokal berhasil dikembalikan utuh dari snapshot cadangan."
                             )
-                        )
-                        tx_imported += 1
-                    except Exception as row_exc:
-                        skipped_rows.append(f"Rekonsiliasi {rec_info['account_name']}: {row_exc}")
-            else:
-                deferred_recons.sort(key=lambda item: item["reconciliation_date"])
-                for rec_item in deferred_recons:
-                    try:
-                        svc.reconcile_account_balance(
-                            account_id=rec_item["account_id"],
-                            actual_balance=rec_item["actual_balance"],
-                            reconciliation_date=rec_item["reconciliation_date"],
-                            notes=rec_item["notes"],
-                        )
-                        tx_imported += 1
-                    except Exception as row_exc:
-                        skipped_rows.append(f"Rekonsiliasi: {row_exc}")
-
-            if svc.recurring_repo is not None and parsed_rec_templates:
-                tpl_id_by_name: dict[str, int] = {}
-                for t_info in parsed_rec_templates:
-                    try:
-                        cat_id = (
-                            _ensure_category_id(t_info["category_name"])
-                            if t_info["category_name"]
-                            else None
-                        )
-                        acc_id = (
-                            _ensure_account_id(t_info["account_name"], required=False)
-                            if t_info["account_name"]
-                            else None
-                        )
-                        pocket_id = (
-                            _ensure_pocket_id(t_info["locked_pocket_name"])
-                            if t_info["locked_pocket_name"]
-                            else None
-                        )
-                        created_t = svc.create_recurring_template(
-                            name=t_info["name"],
-                            tx_type=t_info["tx_type"],
-                            amount=t_info["amount"],
-                            category_id=cat_id,
-                            account_id=acc_id,
-                            locked_pocket_id=pocket_id,
-                            due_day=t_info["due_day"],
-                            income_source=t_info["income_source"],
-                            notes=t_info["notes"],
-                            is_active=t_info["is_active"],
-                        )
-                        if created_t.id is not None:
-                            tpl_id_by_name[created_t.name.lower()] = int(created_t.id)
-                    except Exception as row_exc:
-                        skipped_rows.append(f"Rutin {t_info['name']}: {row_exc}")
-
-                for occ_info in parsed_rec_occurrences:
-                    tid = tpl_id_by_name.get(occ_info["template_name"].lower())
-                    if tid is None:
-                        continue
-                    try:
-                        svc.upsert_recurring_occurrence_raw(
-                            RecurringOccurrence(
-                                id=None,
-                                template_id=tid,
-                                year=occ_info["year"],
-                                month=occ_info["month"],
-                                status=occ_info["status"],
-                                action_date=occ_info["action_date"],
+                        except Exception as rb_exc:
+                            rollback_error = rb_exc
+                            logger.exception(
+                                "Gagal menarik data dari Google Sheets DAN gagal mengembalikan snapshot cadangan."
                             )
+                    else:
+                        logger.exception("Gagal menerapkan data dari Google Sheets ke database lokal.")
+                    if rolled_back:
+                        user_msg = (
+                            "Gagal menarik data dari Google Sheets. "
+                            "Data lokal berhasil dikembalikan utuh seperti sebelum sinkronisasi."
                         )
-                    except Exception:
-                        pass
-
-            if svc.account_repo is not None:
-                svc.account_repo.recalculate_all_balances()
-
-            # 5. Kembalikan status nonaktif akun & status periode tertutup
-            for acc_id in inactive_account_ids:
-                svc.toggle_account_active(acc_id, is_active=False)
-
-            for y, m in closed_periods:
-                svc.period_repo.set_period_closed(
-                    y,
-                    m,
-                    period_closed=True,
-                    closed_at=datetime.now(timezone.utc),
-                )
-
-            # 6. Terapkan mode sandbox ('clean' jika kosong atau bertanda clean)
-            target_mode = meta_map.get("sandbox_mode", "").strip().lower()
-            if target_mode not in (SANDBOX_MODE_CLEAN, SANDBOX_MODE_DEMO):
-                target_mode = (
-                    SANDBOX_MODE_CLEAN
-                    if (
-                        not parsed_periods
-                        and not parsed_accounts
-                        and pockets_imported == 0
-                        and tx_imported == 0
-                        and splits_imported == 0
-                        and reimb_imported == 0
-                        and assets_imported == 0
-                        and liabilities_imported == 0
-                        and goals_imported == 0
+                    elif rollback_error is not None:
+                        user_msg = (
+                            "Gagal menarik data dari Google Sheets dan gagal mengembalikan cadangan lokal. "
+                            "Periksa log server segera."
+                        )
+                    else:
+                        user_msg = "Gagal menarik data dari Google Sheets. Aplikasi tetap memakai data lokal."
+                    err_msg = f"Gagal membaca data dari Google Sheets: {exc}"
+                    if rollback_error is not None:
+                        err_msg = f"{err_msg} (rollback gagal: {rollback_error})"
+                    _update_runtime_state(
+                        direction="sheets_to_web",
+                        status="error",
+                        message=user_msg,
+                        error=err_msg,
                     )
-                    else SANDBOX_MODE_DEMO
-                )
-            if resolved_db is not None:
-                set_sandbox_mode(resolved_db, target_mode)
-            else:
-                svc.set_sandbox_mode(target_mode)
+                    return {
+                        "synced": False,
+                        "direction": "sheets_to_web",
+                        "rolled_back": rolled_back,
+                        "error": err_msg,
+                        "message": _RUNTIME_STATE["last_sync_message"],
+                    }
+                finally:
+                    _cleanup_sqlite_backup(backup_path)
 
             # 7. Perbarui tab turunan secara batch (Ringkasan, Kalender_Harian, & Saldo Saat Ini di Dompet_Akun)
-            derived_tabs = (TAB_SUMMARY, TAB_CALENDAR, TAB_ACCOUNTS)
-            if refresh_derived_tabs:
-                derived = _build_sheet_payloads(svc, as_of_date=as_of_date, tabs=derived_tabs)
-                _write_tabs_batch(wb, derived, derived_tabs)
+            if refresh_derived_tabs and derived_payloads is not None:
+                _write_tabs_batch(wb, derived_payloads, derived_tabs)
 
             counts = {
                 "periods": len(parsed_periods),
@@ -3741,6 +3906,7 @@ def pull_from_sheets(
                 "message": msg,
             }
         except Exception as exc:
+            logger.exception("Gagal menyinkronkan data dari Google Sheets.")
             err_msg = f"Gagal membaca data dari Google Sheets: {exc}"
             _update_runtime_state(
                 direction="sheets_to_web",
@@ -3751,6 +3917,7 @@ def pull_from_sheets(
             return {
                 "synced": False,
                 "direction": "sheets_to_web",
+                "rolled_back": False,
                 "error": err_msg,
                 "message": _RUNTIME_STATE["last_sync_message"],
             }
@@ -3819,6 +3986,7 @@ def _execute_queued_sync(*, force: bool = False) -> dict[str, Any] | None:
                     tabs=snap_tabs,
                 )
         except Exception as exc:
+            logger.exception("Gagal menjalankan sinkronisasi latar belakang Google Sheets (tabs=%s).", snap_tabs)
             err_msg = f"Gagal menjalankan antrean sinkronisasi Google Sheets: {exc}"
             _update_runtime_state(
                 direction="web_to_sheets",
@@ -3854,6 +4022,9 @@ def trigger_sheets_sync_after_write(
     Beberapa aksi tulis beruntun otomatis digabung menjadi 1 kali `batch_update` untuk tab relevan saja.
     """
     _ = service  # Worker membuka koneksi SQLite thread-safe baru saat flush
+    if _is_production_blocked_sync_reason(reason):
+        logger.warning("Sinkronisasi Google Sheets untuk aksi '%s' diblokir pada mode produksi.", reason)
+        return None
     if not is_sheets_sync_configured():
         return None
 

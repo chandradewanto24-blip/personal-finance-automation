@@ -23,7 +23,7 @@ from config.settings import (
 from models.validators import ValidationError
 from web.auth import PinLockMiddleware
 from web.auth import router as auth_router
-from web.deps import ensure_web_database_ready, sanitize_copy
+from web.deps import ensure_web_database_ready, sanitize_copy, wrap_router_write_routes
 from web.routers import (
     calendar,
     dashboard,
@@ -118,18 +118,22 @@ def create_app() -> FastAPI:
         return JSONResponse(status_code=422, content={"detail": sanitize_copy(str(exc))})
 
     application.include_router(auth_router)
-    application.include_router(dashboard.router)
-    application.include_router(calendar.router)
-    application.include_router(transactions.router)
-    application.include_router(wallets.router)
-    application.include_router(locked_pockets.router)
-    application.include_router(settings.router)
     application.include_router(sync.router)
-    application.include_router(planner.router)
-    application.include_router(recurring.router)
-    application.include_router(reimbursements.router)
-    application.include_router(split_bills.router)
-    application.include_router(wealth.router)
+    for mod_router in (
+        dashboard.router,
+        calendar.router,
+        transactions.router,
+        wallets.router,
+        locked_pockets.router,
+        settings.router,
+        planner.router,
+        recurring.router,
+        reimbursements.router,
+        split_bills.router,
+        wealth.router,
+    ):
+        wrap_router_write_routes(mod_router)
+        application.include_router(mod_router)
 
     @application.get("/healthz", tags=["system"])
     def healthcheck() -> dict[str, str]:
