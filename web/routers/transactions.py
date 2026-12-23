@@ -5,7 +5,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile
 
 from models.validators import ValidationError
-from services.budget_service import BudgetControlService
+from services.budget_service import _KEEP_EXISTING, BudgetControlService
 from services.receipt_scanner import (
     ReceiptScannerError,
     ReceiptScannerNotConfiguredError,
@@ -594,6 +594,11 @@ def update_transaction(
     sync_reason, is_split = _resolve_tx_sync_reason(
         service, tx_id, action="update", default_reason="update_transaction"
     )
+    locked_pocket_arg = (
+        body.locked_pocket_id
+        if "locked_pocket_id" in body.model_fields_set
+        else _KEEP_EXISTING
+    )
     updated = service.update_expense(
         tx_id,
         transaction_date=tx_date,
@@ -603,7 +608,7 @@ def update_transaction(
         is_reward=bool(body.is_reward),
         is_complete=bool(body.is_complete),
         account_id=body.account_id,
-        locked_pocket_id=body.locked_pocket_id,
+        locked_pocket_id=locked_pocket_arg,
     )
     trigger_sheets_sync_after_write(service, reason=sync_reason)
     msg = (

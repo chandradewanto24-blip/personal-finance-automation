@@ -13,11 +13,14 @@ import {
   confirmDialog,
   escapeHtml,
   formatNominalInputValue,
+  formatRupiah,
   getLocalTodayIso,
   openDrawer,
   parseNominal,
   showToast,
 } from "../utils.js";
+
+const CUSTOM_INCOME_SOURCE_VALUE = "__custom__";
 
 const MUTATION_TYPE_LABELS = [
   { value: "all", label: "Semua Mutasi" },
@@ -40,17 +43,32 @@ export function openIncomeDrawer({
   state = {},
   onSaved = null,
 } = {}) {
-  const isEdit = Boolean(income && income.id);
+  const incomeId = income?.id ?? income?.entity_id ?? null;
+  const isEdit = Boolean(income && incomeId);
   const activeAccounts = accounts.filter((a) => a.is_active !== false);
   const selectableAccounts = [...activeAccounts];
   if (isEdit && income.account_id && !selectableAccounts.some((a) => Number(a.id) === Number(income.account_id))) {
     const existingAcc = accounts.find((a) => Number(a.id) === Number(income.account_id));
-    if (existingAcc) selectableAccounts.push(existingAcc);
+    if (existingAcc) {
+      selectableAccounts.push(existingAcc);
+    } else {
+      selectableAccounts.push({
+        id: income.account_id,
+        name: income.account_name || `Akun #${income.account_id}`,
+        current_balance_formatted: "Nonaktif",
+      });
+    }
   }
-  const baseSources = incomeSources || state.meta?.income_sources || ["Gaji Bulanan", "Bonus", "Cashback", "Lainnya"];
-  const sources = isEdit && income.source && !baseSources.includes(income.source)
-    ? [income.source, ...baseSources]
-    : baseSources;
+  const baseSources = incomeSources || state.meta?.income_sources || [
+    "Gaji Bulanan",
+    "Bonus & Tunjangan",
+    "Freelance & Proyek",
+    "Investasi & Dividen",
+    "Pengembalian / Cashback",
+    "Lainnya",
+  ];
+  const existingSource = isEdit ? String(income.source || "").trim() : "";
+  const isCustomInitial = Boolean(isEdit && existingSource && !baseSources.includes(existingSource));
   const defaultDate = isEdit
     ? income.entry_date || income.transaction_date || state.asOfDate || getLocalTodayIso()
     : state.asOfDate || getLocalTodayIso();
@@ -89,14 +107,19 @@ export function openIncomeDrawer({
             </div>
             <div class="field">
               <label for="inc-d-source">Sumber Pemasukan</label>
-              <select id="inc-d-source" name="source" class="select">
-                ${sources
+              <select id="inc-d-source" name="source_preset" class="select">
+                ${baseSources
                   .map(
                     (s) =>
-                      `<option value="${escapeHtml(s)}" ${isEdit && income.source === s ? "selected" : ""}>${escapeHtml(s)}</option>`
+                      `<option value="${escapeHtml(s)}" ${!isCustomInitial && isEdit && existingSource === s ? "selected" : ""}>${escapeHtml(s)}</option>`
                   )
                   .join("")}
+                <option value="${CUSTOM_INCOME_SOURCE_VALUE}" ${isCustomInitial ? "selected" : ""}>Tulis sumber sendiri...</option>
               </select>
+            </div>
+            <div class="field field-full" id="inc-d-source-custom-wrap" ${isCustomInitial ? "" : "hidden"}>
+              <label for="inc-d-source-custom">Nama Sumber Kustom</label>
+              <input id="inc-d-source-custom" name="source_custom" type="text" class="input" value="${escapeHtml(isCustomInitial ? existingSource : "")}" placeholder="Contoh: Jual Barang Bekas, Royalti, Hadiah" ${isCustomInitial ? "required" : ""} />
             </div>
             <div class="field field-full">
               <label for="inc-d-notes">Catatan (Opsional)</label>
@@ -112,6 +135,20 @@ export function openIncomeDrawer({
       }
     `,
     onMount(bodyEl) {
+      const sourceSelect = bodyEl.querySelector("#inc-d-source");
+      const customWrap = bodyEl.querySelector("#inc-d-source-custom-wrap");
+      const customInput = bodyEl.querySelector("#inc-d-source-custom");
+
+      const syncCustomSourceField = ({ focus = false } = {}) => {
+        const isCustom = sourceSelect?.value === CUSTOM_INCOME_SOURCE_VALUE;
+        if (customWrap) customWrap.hidden = !isCustom;
+        if (customInput) {
+          customInput.required = isCustom;
+          if (isCustom && focus) customInput.focus();
+        }
+      };
+
+      sourceSelect?.addEventListener("change", () => syncCustomSourceField({ focus: true }));
       bodyEl.querySelector('[data-action="cancel"]')?.addEventListener("click", closeDrawer);
       bodyEl.querySelector("#drawer-income-form")?.addEventListener("submit", async (ev) => {
         ev.preventDefault();
@@ -122,17 +159,27 @@ export function openIncomeDrawer({
           showToast("Nominal pemasukan wajib lebih dari Rp0.", { type: "error" });
           return;
         }
+        const presetVal = String(fd.get("source_preset") || "");
+        const resolvedSource =
+          presetVal === CUSTOM_INCOME_SOURCE_VALUE
+            ? String(fd.get("source_custom") || "").trim()
+            : presetVal.trim();
+        if (!resolvedSource) {
+          showToast("Tulis nama sumber pemasukan dulu ya.", { type: "error" });
+          customInput?.focus();
+          return;
+        }
         btn.disabled = true;
         try {
           const payload = {
             account_id: Number(fd.get("account_id")),
             entry_date: String(fd.get("entry_date") || defaultDate),
             amount: amt,
-            source: String(fd.get("source") || "Lainnya"),
+            source: resolvedSource,
             notes: String(fd.get("notes") || "").trim(),
           };
           const res = isEdit
-            ? await api.updateIncome(income.id, payload)
+            ? await api.updateIncome(incomeId, payload)
             : await api.createIncome(payload);
           showToast(res.message || (isEdit ? "Pemasukan diperbarui." : "Pemasukan berhasil dicatat."), { type: "success" });
           closeDrawer();
@@ -394,6 +441,11 @@ export async function openAccountMutationsDrawer({
                       <div class="list-row-title">
                         <span>${escapeHtml(m.title)}</span>
                         ${badgeHtml}
+                        ${
+                          m.entity_type === "transaction" && (m.locked_pocket_id || m.kind === "locked")
+                            ? `<span class="badge badge-neutral">Pos: ${escapeHtml(m.locked_pocket_name || "Terkunci")}</span>`
+                            : ""
+                        }
                         ${m.split_bill_id && !m.is_orphan ? '<span class="badge badge-teal">Split Bill</span>' : ""}
                       </div>
                       <div class="list-row-sub">
@@ -405,8 +457,8 @@ export async function openAccountMutationsDrawer({
                       ${
                         m.editable || m.deletable
                           ? `<div class="row-actions">
-                              ${m.editable ? `<button type="button" class="btn btn-subtle btn-xs" data-mut-edit="${idx}">Edit</button>` : ""}
-                              ${m.deletable ? `<button type="button" class="btn btn-danger-soft btn-xs" data-mut-del="${idx}">Hapus</button>` : ""}
+                              ${m.editable ? `<button type="button" class="btn btn-subtle btn-xs" data-mut-edit="${idx}" aria-label="Edit ${escapeHtml(m.title)}">Edit</button>` : ""}
+                              ${m.deletable ? `<button type="button" class="btn btn-danger-soft btn-xs" data-mut-del="${idx}" aria-label="Hapus ${escapeHtml(m.title)}">Hapus</button>` : ""}
                             </div>`
                           : ""
                       }
@@ -515,25 +567,41 @@ export async function openAccountMutationsDrawer({
                 month: Number(m.date.slice(5, 7)),
                 as_of_date: state.asOfDate,
               });
-              const found = (txRes.items || []).find((x) => x.entity_type === "transaction" && x.id === m.entity_id);
-              if (found) {
-                if (found.split_bill_id) {
-                  await openSplitBillEditor(found.split_bill_id, {
-                    app,
-                    onSaved: async () => {
-                      await refreshUnderlying();
-                      await renderContent();
-                    },
-                  });
-                } else {
-                  openTransactionEditor(found, {
-                    state,
-                    onSaved: async () => {
-                      await refreshUnderlying();
-                      await renderContent();
-                    },
-                  });
-                }
+              const found = (txRes.items || []).find(
+                (x) => x.entity_type === "transaction" && Number(x.id) === Number(m.entity_id)
+              );
+              if (found && found.split_bill_id) {
+                await openSplitBillEditor(found.split_bill_id, {
+                  app,
+                  onSaved: async () => {
+                    await refreshUnderlying();
+                    await renderContent();
+                  },
+                });
+              } else {
+                const txFallback = found || {
+                  id: m.entity_id,
+                  transaction_date: m.date,
+                  date_label: m.date_label,
+                  amount: m.amount ?? Math.abs(Number(m.delta_amount || 0)),
+                  amount_formatted: formatRupiah(m.amount ?? Math.abs(Number(m.delta_amount || 0))),
+                  category_id: m.category_id ?? null,
+                  category_name: m.category_name || "Tanpa Kategori",
+                  account_id: m.account_id ?? acc.id,
+                  account_name: acc.name,
+                  locked_pocket_id: m.locked_pocket_id ?? null,
+                  locked_pocket_name: m.locked_pocket_name || "",
+                  description: m.description || m.title || "",
+                  is_reward: Boolean(m.is_reward),
+                  is_complete: m.is_complete !== false,
+                };
+                openTransactionEditor(txFallback, {
+                  state,
+                  onSaved: async () => {
+                    await refreshUnderlying();
+                    await renderContent();
+                  },
+                });
               }
             } else if (m.entity_type === "income") {
               const wRes = await api.getWallets({
@@ -541,16 +609,17 @@ export async function openAccountMutationsDrawer({
                 month: Number(m.date.slice(5, 7)),
                 as_of_date: state.asOfDate,
               });
-              const inc = (wRes.incomes || []).find((i) => i.id === m.entity_id) || {
+              const inc = (wRes.incomes || []).find((i) => Number(i.id) === Number(m.entity_id)) || {
                 id: m.entity_id,
                 account_id: m.account_id ?? acc.id,
+                account_name: acc.name,
                 entry_date: m.entry_date || m.date,
                 amount: m.amount ?? Math.abs(Number(m.delta_amount || 0)),
                 source: m.source || "Lainnya",
                 notes: m.notes || "",
               };
               openIncomeDrawer({
-                accounts: state.meta?.accounts || activeAccounts,
+                accounts: wRes.accounts || state.meta?.accounts || activeAccounts,
                 income: inc,
                 state,
                 onSaved: async () => {
@@ -628,7 +697,20 @@ export async function openAccountMutationsDrawer({
               if (m.entity_type === "transaction") {
                 await api.deleteTransaction(m.entity_id);
               } else if (m.entity_type === "income") {
-                await api.deleteIncome(m.entity_id);
+                const delRes = await api.deleteIncome(m.entity_id);
+                showToast(delRes.message || "Pemasukan dihapus & saldo diperbarui.", {
+                  type: "success",
+                  actionLabel: "Urungkan",
+                  onAction: async () => {
+                    await api.restoreIncome(m.entity_id);
+                    await refreshUnderlying();
+                    await renderContent();
+                    showToast("Pemasukan dipulihkan kembali.", { type: "success" });
+                  },
+                });
+                await refreshUnderlying();
+                await renderContent();
+                return;
               } else if (m.entity_type === "transfer") {
                 await api.deleteTransfer(m.entity_id);
               } else if (m.entity_type === "reconciliation") {

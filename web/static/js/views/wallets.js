@@ -131,6 +131,17 @@ function renderAccountsSubTab(slot, data, walletFilter, rootContainer, app) {
   };
   const filtered = (data.accounts || []).filter(matchesFilter);
   const automationLogs = Array.isArray(data.automation_logs) ? data.automation_logs : [];
+  const incomes = Array.isArray(data.incomes) ? data.incomes : [];
+  const incomeSources = state.meta?.income_sources || [
+    "Gaji Bulanan",
+    "Bonus & Tunjangan",
+    "Freelance & Proyek",
+    "Investasi & Dividen",
+    "Pengembalian / Cashback",
+    "Lainnya",
+  ];
+  const showAllIncomes = Boolean(state.showAllWalletIncomes);
+  const visibleIncomes = showAllIncomes ? incomes : incomes.slice(0, 10);
 
   const openMutasiForAccount = (accId) => {
     openAccountMutationsDrawer({
@@ -235,7 +246,68 @@ function renderAccountsSubTab(slot, data, walletFilter, rootContainer, app) {
             <p>Ubah filter di atas atau ketuk <b>+ Tambah Akun</b> di pojok kanan atas.</p>
           </div>`
     }
-    <div style="margin-top:20px;padding-top:16px;border-top:1px solid var(--border);">
+    <div style="margin-top:20px;padding-top:16px;border-top:1px solid var(--border-subtle);" id="wallet-incomes-section">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+        <div>
+          <h3 style="margin-bottom:2px;">Pemasukan ${escapeHtml(data.month_label || "Bulan Ini")} (${incomes.length})</h3>
+          <p class="text-muted" style="font-size:0.78rem;">Total masuk bulan ini: <strong class="num text-pos">${escapeHtml(data.incomes_total_formatted || "Rp0")}</strong>. Edit atau hapus langsung dari sini.</p>
+        </div>
+        ${
+          data.period_closed
+            ? ""
+            : `<button type="button" class="btn btn-subtle btn-xs" id="btn-w-sub-add-income">+ Catat Pemasukan</button>`
+        }
+      </div>
+      ${
+        data.period_closed && incomes.length > 0
+          ? '<div class="callout" style="margin-bottom:10px;">Periode bulan ini sudah ditutup. Buka kembali lewat Dashboard jika perlu mengubah pemasukan.</div>'
+          : ""
+      }
+      ${
+        incomes.length
+          ? `<div class="list-stack" id="wallet-incomes-list">
+              ${visibleIncomes
+                .map(
+                  (inc) => `
+                <div class="list-row" style="padding:10px 12px;" data-wallet-inc="${inc.id}">
+                  <div class="list-row-main">
+                    <div class="list-row-title">
+                      <span>${escapeHtml(inc.source)}</span>
+                      <span class="badge badge-green">Pemasukan</span>
+                    </div>
+                    <div class="list-row-sub">
+                      ${escapeHtml(inc.date_label)} | ${escapeHtml(inc.account_name)}${inc.notes ? ` | ${escapeHtml(inc.notes)}` : ""}
+                    </div>
+                  </div>
+                  <div class="list-row-right">
+                    <span class="tx-amount num text-pos">+${escapeHtml(inc.amount_formatted)}</span>
+                    ${
+                      data.period_closed
+                        ? ""
+                        : `<div class="row-actions">
+                            <button type="button" class="btn btn-subtle btn-xs" data-edit-wallet-inc="${inc.id}" aria-label="Edit pemasukan ${escapeHtml(inc.source)}">Edit</button>
+                            <button type="button" class="btn btn-danger-soft btn-xs" data-del-wallet-inc="${inc.id}" aria-label="Hapus pemasukan ${escapeHtml(inc.source)}">Hapus</button>
+                          </div>`
+                    }
+                  </div>
+                </div>
+              `
+                )
+                .join("")}
+            </div>
+            ${
+              incomes.length > 10
+                ? `<div style="margin-top:10px;display:flex;justify-content:center;">
+                    <button type="button" class="btn btn-subtle btn-xs" id="btn-w-toggle-incomes">
+                      ${showAllIncomes ? "Ringkas daftar" : `Tampilkan semua (${incomes.length})`}
+                    </button>
+                  </div>`
+                : ""
+            }`
+          : `<p class="text-muted" style="font-size:0.84rem;">Belum ada pemasukan tercatat di ${escapeHtml(data.month_label || "bulan ini")}.</p>`
+      }
+    </div>
+    <div style="margin-top:20px;padding-top:16px;border-top:1px solid var(--border-subtle);">
       <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
         <div>
           <h3 style="margin-bottom:2px;">Riwayat Bunga & Biaya Otomatis</h3>
@@ -280,6 +352,64 @@ function renderAccountsSubTab(slot, data, walletFilter, rootContainer, app) {
     btn.addEventListener("click", () => {
       state.walletFilter = btn.dataset.af;
       renderAccountsSubTab(slot, data, state.walletFilter, rootContainer, app);
+    });
+  });
+
+  slot.querySelector("#btn-w-sub-add-income")?.addEventListener("click", () => {
+    openIncomeDrawer({
+      accounts: data.accounts || [],
+      incomeSources,
+      state,
+      onSaved: () => app.refreshAll(),
+    });
+  });
+
+  slot.querySelector("#btn-w-toggle-incomes")?.addEventListener("click", () => {
+    state.showAllWalletIncomes = !showAllIncomes;
+    renderAccountsSubTab(slot, data, state.walletFilter, rootContainer, app);
+  });
+
+  slot.querySelectorAll("[data-edit-wallet-inc]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const incId = Number(btn.dataset.editWalletInc);
+      const inc = incomes.find((i) => Number(i.id) === incId);
+      if (inc) {
+        openIncomeDrawer({
+          accounts: data.accounts || [],
+          incomeSources,
+          income: inc,
+          state,
+          onSaved: () => app.refreshAll(),
+        });
+      }
+    });
+  });
+
+  slot.querySelectorAll("[data-del-wallet-inc]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const incId = Number(btn.dataset.delWalletInc);
+      const ok = await confirmDialog({
+        title: "Hapus catatan pemasukan ini?",
+        message: "Saldo rekening tujuan akan disesuaikan kembali.",
+        okLabel: "Hapus Pemasukan",
+        danger: true,
+      });
+      if (!ok) return;
+      try {
+        const res = await api.deleteIncome(incId);
+        showToast(res.message || "Catatan pemasukan berhasil dihapus.", {
+          type: "success",
+          actionLabel: "Urungkan",
+          onAction: async () => {
+            await api.restoreIncome(incId);
+            await app.refreshAll();
+            showToast("Pemasukan dipulihkan kembali.", { type: "success" });
+          },
+        });
+        await app.refreshAll();
+      } catch (err) {
+        showToast(err.message, { type: "error" });
+      }
     });
   });
 

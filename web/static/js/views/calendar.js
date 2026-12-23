@@ -1,6 +1,7 @@
 /* Menu 2 -> Kalender Harian Dinamis (Custom Jatah per Tanggal, Multi-Select, Weekday/Weekend Preset & Auto-Rebalance) */
 
 import { api } from "../api.js";
+import { openIncomeDrawer } from "../components/accountMutationsDrawer.js";
 import { openTransactionEditor } from "../components/editors.js";
 import {
   badgeClass,
@@ -495,7 +496,7 @@ async function openCalendarDayDrawer(dateStr, calContainer, app, embeddedInBudge
               <div class="list-row-title">
                 <span>${escapeHtml(tx.description || tx.category_name)}</span>
                 ${tx.is_reward ? '<span class="badge badge-amber">Reward</span>' : ""}
-                ${tx.locked_pocket_name ? `<span class="badge badge-neutral">Pos: ${escapeHtml(tx.locked_pocket_name)}</span>` : ""}
+                ${tx.locked_pocket_id || tx.locked_pocket_name ? `<span class="badge badge-neutral">Pos: ${escapeHtml(tx.locked_pocket_name || "Terkunci")}</span>` : ""}
                 ${tx.split_bill_id ? '<span class="badge badge-teal">Split Bill</span>' : ""}
               </div>
               <div class="list-row-sub">${escapeHtml(tx.category_name)} | ${escapeHtml(tx.account_name)}</div>
@@ -506,8 +507,8 @@ async function openCalendarDayDrawer(dateStr, calContainer, app, embeddedInBudge
                 dayData.period_closed
                   ? ""
                   : `<div class="row-actions">
-                      <button type="button" class="btn btn-subtle btn-xs" data-edit-tx="${tx.id}">Edit</button>
-                      <button type="button" class="btn btn-danger-soft btn-xs" data-del-tx="${tx.id}">Hapus</button>
+                      <button type="button" class="btn btn-subtle btn-xs" data-edit-tx="${tx.id}" aria-label="Edit pengeluaran ${escapeHtml(tx.description || tx.category_name)}">Edit</button>
+                      <button type="button" class="btn btn-danger-soft btn-xs" data-del-tx="${tx.id}" aria-label="Hapus pengeluaran ${escapeHtml(tx.description || tx.category_name)}">Hapus</button>
                     </div>`
               }
             </div>
@@ -519,18 +520,31 @@ async function openCalendarDayDrawer(dateStr, calContainer, app, embeddedInBudge
 
   const incomesHtml = dayData.incomes.length
     ? `
-      <div style="margin-top:12px;">
-        <h3 style="margin-bottom:6px;">Pemasukan Tanggal Ini</h3>
-        <div class="list-stack">
+      <div style="margin-top:14px;">
+        <h3 style="margin-bottom:8px;">Pemasukan Tanggal Ini (${dayData.incomes.length})</h3>
+        <div class="list-stack" id="drawer-day-inc-list">
           ${dayData.incomes
             .map(
               (inc) => `
-            <div class="list-row" style="padding:9px 12px;">
+            <div class="list-row" style="padding:10px 12px;">
               <div class="list-row-main">
-                <div class="list-row-title">${escapeHtml(inc.source)}</div>
-                <div class="list-row-sub">${escapeHtml(inc.account_name)} ${inc.notes ? `| ${escapeHtml(inc.notes)}` : ""}</div>
+                <div class="list-row-title">
+                  <span>${escapeHtml(inc.source)}</span>
+                  <span class="badge badge-green">Pemasukan</span>
+                </div>
+                <div class="list-row-sub">${escapeHtml(inc.account_name)}${inc.notes ? ` | ${escapeHtml(inc.notes)}` : ""}</div>
               </div>
-              <span class="tx-amount text-pos">+${escapeHtml(inc.amount_formatted)}</span>
+              <div class="list-row-right">
+                <span class="tx-amount num text-pos">+${escapeHtml(inc.amount_formatted)}</span>
+                ${
+                  dayData.period_closed
+                    ? ""
+                    : `<div class="row-actions">
+                        <button type="button" class="btn btn-subtle btn-xs" data-edit-inc="${inc.id}" aria-label="Edit pemasukan ${escapeHtml(inc.source)}">Edit</button>
+                        <button type="button" class="btn btn-danger-soft btn-xs" data-del-inc="${inc.id}" aria-label="Hapus pemasukan ${escapeHtml(inc.source)}">Hapus</button>
+                      </div>`
+                }
+              </div>
             </div>
           `
             )
@@ -719,7 +733,7 @@ async function openCalendarDayDrawer(dateStr, calContainer, app, embeddedInBudge
       bodyEl.querySelectorAll("[data-edit-tx]").forEach((btn) => {
         btn.addEventListener("click", () => {
           const txId = Number(btn.dataset.editTx);
-          const tx = dayData.expenses.find((t) => t.id === txId);
+          const tx = dayData.expenses.find((t) => Number(t.id) === txId);
           if (tx) {
             openTransactionEditor(tx, {
               state,
@@ -754,6 +768,57 @@ async function openCalendarDayDrawer(dateStr, calContainer, app, embeddedInBudge
                 await renderCalendarView(calContainer, app, { embeddedInBudget });
                 await openCalendarDayDrawer(dateStr, calContainer, app, embeddedInBudget);
                 showToast("Transaksi dipulihkan.", { type: "success" });
+              },
+            });
+            await app.refreshMeta();
+            await renderCalendarView(calContainer, app, { embeddedInBudget });
+            await openCalendarDayDrawer(dateStr, calContainer, app, embeddedInBudget);
+          } catch (err) {
+            showToast(err.message, { type: "error" });
+          }
+        });
+      });
+
+      bodyEl.querySelectorAll("[data-edit-inc]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const incId = Number(btn.dataset.editInc);
+          const inc = dayData.incomes.find((i) => Number(i.id) === incId);
+          if (inc) {
+            openIncomeDrawer({
+              accounts: state.meta?.accounts || [],
+              income: inc,
+              state,
+              onSaved: async () => {
+                await app.refreshMeta();
+                await renderCalendarView(calContainer, app, { embeddedInBudget });
+                await openCalendarDayDrawer(dateStr, calContainer, app, embeddedInBudget);
+              },
+            });
+          }
+        });
+      });
+
+      bodyEl.querySelectorAll("[data-del-inc]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const incId = Number(btn.dataset.delInc);
+          const ok = await confirmDialog({
+            title: "Hapus catatan pemasukan ini?",
+            message: "Saldo rekening tujuan akan disesuaikan kembali.",
+            okLabel: "Hapus Pemasukan",
+            danger: true,
+          });
+          if (!ok) return;
+          try {
+            const res = await api.deleteIncome(incId);
+            showToast(res.message || "Catatan pemasukan berhasil dihapus.", {
+              type: "success",
+              actionLabel: "Urungkan",
+              onAction: async () => {
+                await api.restoreIncome(incId);
+                await app.refreshMeta();
+                await renderCalendarView(calContainer, app, { embeddedInBudget });
+                await openCalendarDayDrawer(dateStr, calContainer, app, embeddedInBudget);
+                showToast("Pemasukan dipulihkan kembali.", { type: "success" });
               },
             });
             await app.refreshMeta();

@@ -229,7 +229,7 @@ async function renderHistoryTab(subBody, app) {
         const tone = item.direction === "receivable" ? "badge-green" : "badge-blue";
         return `<span class="badge ${tone}">${escapeHtml(item.badge_label || "Pelunasan")}</span>`;
       }
-      if (item.entry_kind === "locked" || item.locked_pocket_name) {
+      if (item.entry_kind === "locked" || item.locked_pocket_id || item.locked_pocket_name) {
         return `<span class="badge badge-neutral">Pos: ${escapeHtml(item.locked_pocket_name || "Terkunci")}</span>`;
       }
       if (item.entry_kind === "reward" || item.is_reward) {
@@ -270,17 +270,18 @@ async function renderHistoryTab(subBody, app) {
     const renderActions = (item) => {
       if (res.period_closed) return "";
       const key = escapeHtml(item.timeline_key || `${item.entity_type}-${item.entity_id}`);
+      const itemLabel = escapeHtml(item.description || item.category_name || item.badge_label || "catatan");
       if (item.is_deleted) {
         if (item.entity_type === "transaction" || item.entity_type === "income") {
-          return `<button type="button" class="btn btn-subtle btn-xs" data-restore-item="${key}">Pulihkan</button>`;
+          return `<button type="button" class="btn btn-subtle btn-xs" data-restore-item="${key}" aria-label="Pulihkan ${itemLabel}">Pulihkan</button>`;
         }
         return "";
       }
       const editBtn = item.editable
-        ? `<button type="button" class="btn btn-subtle btn-xs" data-edit-item="${key}">Edit</button>`
+        ? `<button type="button" class="btn btn-subtle btn-xs" data-edit-item="${key}" aria-label="Edit ${itemLabel}">Edit</button>`
         : "";
       const delBtn = item.deletable
-        ? `<button type="button" class="btn btn-danger-soft btn-xs" data-del-item="${key}">Hapus</button>`
+        ? `<button type="button" class="btn btn-danger-soft btn-xs" data-del-item="${key}" aria-label="Hapus ${itemLabel}">Hapus</button>`
         : "";
       return editBtn || delBtn ? `<div class="row-actions">${editBtn}${delBtn}</div>` : "";
     };
