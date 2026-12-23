@@ -125,43 +125,25 @@ export function renderQuickInputWidget(container, { state, onSaved, inputId = "q
               .join("")}
           </select>
         </div>
-        ${
-          pockets.length
-            ? `
-          <div class="field field-full">
-            <label>Ambil dari Pos Terkunci (Opsional)</label>
-            <select class="select" name="locked_pocket_id">
-              <option value="">Tidak (pakai budget harian)</option>
-              ${pockets
-                .map(
-                  (p) =>
-                    `<option value="${p.id}">${escapeHtml(p.name)} (Sisa ${escapeHtml(p.remaining_amount_formatted)})</option>`
-                )
-                .join("")}
-            </select>
-          </div>
-        `
-            : ""
-        }
         <div class="field field-full">
           <label class="checkbox-row">
             <input type="checkbox" name="is_reward" ${parsed.is_reward ? "checked" : ""} />
-            <span>Pakai dana Reward (tidak memotong jatah budget harian)</span>
+            <span>Di luar jatah harian</span>
           </label>
         </div>
         <div class="field field-full">
           <label class="checkbox-row">
             <input type="checkbox" name="is_split" data-role="qi-split-toggle" />
-            <span>Ini transaksi Talangan / Reimburse / Split Bill</span>
+            <span>Ini transaksi Utang & Piutang / Split Bill</span>
           </label>
         </div>
         <div class="field field-full" data-role="qi-split-box" hidden>
           <div class="form-grid" style="padding:10px;border-radius:9px;border:1px solid var(--border-subtle);background:var(--bg-surface);">
             <div class="field">
-              <label>Arah Talangan</label>
+              <label>Arah Utang & Piutang</label>
               <select class="select" name="split_direction">
-                <option value="receivable">Saya Talangin (Piutang)</option>
-                <option value="payable">Ditalangin Teman (Utang)</option>
+                <option value="receivable">Piutang (Dibayarin Dulu)</option>
+                <option value="payable">Utang (Dibayarin Teman)</option>
               </select>
             </div>
             <div class="field">
@@ -173,7 +155,7 @@ export function renderQuickInputWidget(container, { state, onSaved, inputId = "q
               <input type="number" class="input num" name="split_count" min="1" max="50" value="1" />
             </div>
             <div class="field">
-              <label>Porsi Pribadi (Rp, kosong = murni talangan)</label>
+              <label>Porsi Pribadi (Rp, kosong = murni utang/piutang)</label>
               <input type="text" class="input num" name="personal_share" value="" placeholder="Contoh: 0 atau 50.000" inputmode="decimal" data-nominal />
             </div>
           </div>
@@ -321,7 +303,7 @@ export function renderQuickInputWidget(container, { state, onSaved, inputId = "q
             split_count: Math.max(1, Number(fd.get("split_count") || 1)),
             account_id: splitDir === "receivable" && fd.get("account_id") ? Number(fd.get("account_id")) : null,
           });
-          showToast(res.message || "Talangan tersimpan.", { type: "success" });
+          showToast(res.message || "Utang & Piutang tersimpan.", { type: "success" });
         } else {
           const feeVal = parseNominal(fd.get("fee_amount")) ?? 0;
           const res = await api.commitQuickInput({
@@ -331,7 +313,6 @@ export function renderQuickInputWidget(container, { state, onSaved, inputId = "q
             description: String(fd.get("description") || ""),
             category_id: fd.get("category_id") ? Number(fd.get("category_id")) : null,
             account_id: fd.get("account_id") ? Number(fd.get("account_id")) : null,
-            locked_pocket_id: fd.get("locked_pocket_id") ? Number(fd.get("locked_pocket_id")) : null,
             is_reward: fd.get("is_reward") === "on",
             income_source: fd.get("income_source") ? String(fd.get("income_source")) : null,
             from_account_id: fd.get("from_account_id") ? Number(fd.get("from_account_id")) : null,

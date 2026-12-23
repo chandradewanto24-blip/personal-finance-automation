@@ -311,11 +311,15 @@ class SQLiteCategoryRepository(CategoryRepository):
 
     @staticmethod
     def _row_to_model(row: sqlite3.Row) -> Category:
+        keys = row.keys()
+        raw_scope = str(row["budget_scope"]).strip().lower() if "budget_scope" in keys and row["budget_scope"] else "daily"
+        scope = "special" if raw_scope == "special" else "daily"
         return Category(
             id=int(row["id"]),
             name=str(row["name"]),
             transaction_type=str(row["transaction_type"]),
             is_active=bool(row["is_active"]),
+            budget_scope=scope,
             created_at=_parse_dt(row["created_at"]),
             updated_at=_parse_dt(row["updated_at"]),
         )
@@ -343,15 +347,22 @@ class SQLiteCategoryRepository(CategoryRepository):
             ).fetchone()
         return self._row_to_model(row) if row else None
 
-    def create(self, name: str, transaction_type: str = "expense") -> Category:
+    def create(
+        self,
+        name: str,
+        transaction_type: str = "expense",
+        *,
+        budget_scope: str = "daily",
+    ) -> Category:
         now_iso = _utc_now_iso()
+        clean_scope = "special" if str(budget_scope or "").strip().lower() == "special" else "daily"
         with self._cm.connection() as conn:
             cursor = conn.execute(
                 """
-                INSERT INTO categories (name, transaction_type, is_active, created_at, updated_at)
-                VALUES (?, ?, 1, ?, ?);
+                INSERT INTO categories (name, transaction_type, budget_scope, is_active, created_at, updated_at)
+                VALUES (?, ?, ?, 1, ?, ?);
                 """,
-                (name.strip(), transaction_type, now_iso, now_iso),
+                (name.strip(), transaction_type, clean_scope, now_iso, now_iso),
             )
             row = conn.execute(
                 "SELECT * FROM categories WHERE id = ?;", (cursor.lastrowid,)
@@ -359,17 +370,35 @@ class SQLiteCategoryRepository(CategoryRepository):
         assert row is not None
         return self._row_to_model(row)
 
-    def update(self, category_id: int, *, name: str, is_active: bool) -> Category:
+    def update(
+        self,
+        category_id: int,
+        *,
+        name: str,
+        is_active: bool,
+        budget_scope: str | None = None,
+    ) -> Category:
         now_iso = _utc_now_iso()
         with self._cm.connection() as conn:
-            cursor = conn.execute(
-                """
-                UPDATE categories
-                SET name = ?, is_active = ?, updated_at = ?
-                WHERE id = ?;
-                """,
-                (name.strip(), 1 if is_active else 0, now_iso, category_id),
-            )
+            if budget_scope is not None:
+                clean_scope = "special" if str(budget_scope).strip().lower() == "special" else "daily"
+                cursor = conn.execute(
+                    """
+                    UPDATE categories
+                    SET name = ?, is_active = ?, budget_scope = ?, updated_at = ?
+                    WHERE id = ?;
+                    """,
+                    (name.strip(), 1 if is_active else 0, clean_scope, now_iso, category_id),
+                )
+            else:
+                cursor = conn.execute(
+                    """
+                    UPDATE categories
+                    SET name = ?, is_active = ?, updated_at = ?
+                    WHERE id = ?;
+                    """,
+                    (name.strip(), 1 if is_active else 0, now_iso, category_id),
+                )
             if cursor.rowcount == 0:
                 raise LookupError(f"Kategori ID {category_id} tidak ditemukan.")
             row = conn.execute(
@@ -534,6 +563,7 @@ class SQLiteTransactionRepository(TransactionRepository):
         SELECT
             t.*,
             c.name AS category_name,
+            COALESCE(c.budget_scope, 'daily') AS category_budget_scope,
             a.name AS account_name,
             lp.name AS locked_pocket_name
         FROM transactions t
@@ -548,6 +578,12 @@ class SQLiteTransactionRepository(TransactionRepository):
     @staticmethod
     def _row_to_model(row: sqlite3.Row) -> Transaction:
         keys = row.keys()
+        raw_cat_scope = (
+            str(row["category_budget_scope"]).strip().lower()
+            if "category_budget_scope" in keys and row["category_budget_scope"]
+            else "daily"
+        )
+        cat_scope = "special" if raw_cat_scope == "special" else "daily"
         return Transaction(
             id=int(row["id"]),
             transaction_date=date.fromisoformat(str(row["transaction_date"])),
@@ -591,6 +627,7 @@ class SQLiteTransactionRepository(TransactionRepository):
                 if "split_bill_id" in keys and row["split_bill_id"] is not None
                 else None
             ),
+            category_budget_scope=cat_scope,
         )
 
     def create(self, transaction: Transaction) -> Transaction:

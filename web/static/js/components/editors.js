@@ -6,7 +6,6 @@ import { closeDrawer, escapeHtml, formatNominalInputValue, openDrawer, parseNomi
 export function openTransactionEditor(tx, { state, onSaved }) {
   const categories = state.meta?.categories || [];
   const accounts = state.meta?.accounts || [];
-  const pockets = state.meta?.locked_pockets || [];
 
   const txCategoryId =
     tx.category_id !== null && tx.category_id !== undefined && tx.category_id !== ""
@@ -23,10 +22,6 @@ export function openTransactionEditor(tx, { state, onSaved }) {
 
   const hasTxAccountInList =
     txAccountId !== null && accounts.some((a) => Number(a.id) === txAccountId);
-  const hasTxPocketInList =
-    txPocketId !== null && pockets.some((p) => Number(p.id) === txPocketId);
-  const shouldRenderPocketField = pockets.length > 0 || txPocketId !== null;
-  const fallbackPocketLabel = tx.locked_pocket_name || `Pos Terkunci #${txPocketId}`;
   const fallbackAccountLabel = tx.account_name || `Akun #${txAccountId}`;
 
   openDrawer({
@@ -35,7 +30,7 @@ export function openTransactionEditor(tx, { state, onSaved }) {
     html: `
       ${
         tx.split_bill_id
-          ? '<div class="callout" style="margin-bottom:12px;">Transaksi ini terhubung ke <strong>Split Bill</strong>. Perubahan dompet, tanggal, atau kategori akan otomatis disinkronkan ke seluruh catatan Talangan/Piutang tertaut.</div>'
+          ? '<div class="callout" style="margin-bottom:12px;">Transaksi ini terhubung ke <strong>Split Bill</strong>. Perubahan dompet, tanggal, atau kategori akan otomatis disinkronkan ke seluruh catatan Utang & Piutang tertaut.</div>'
           : ""
       }
       <form id="drawer-edit-tx-form">
@@ -76,34 +71,6 @@ export function openTransactionEditor(tx, { state, onSaved }) {
                 .join("")}
             </select>
           </div>
-          ${
-            shouldRenderPocketField
-              ? `
-            <div class="field field-full">
-              <label for="edit-tx-pocket">Ambil dari Pos Terkunci (Opsional)</label>
-              <select id="edit-tx-pocket" name="locked_pocket_id" class="select">
-                <option value="" ${txPocketId === null ? "selected" : ""}>Tidak (pakai budget harian)</option>
-                ${
-                  txPocketId !== null && !hasTxPocketInList
-                    ? `<option value="${txPocketId}" selected>${escapeHtml(fallbackPocketLabel)} (Tersimpan / Nonaktif)</option>`
-                    : ""
-                }
-                ${pockets
-                  .map(
-                    (p) =>
-                      `<option value="${p.id}" ${txPocketId !== null && Number(p.id) === txPocketId ? "selected" : ""}>${escapeHtml(p.name)} (Sisa ${escapeHtml(p.remaining_amount_formatted)})</option>`
-                  )
-                  .join("")}
-              </select>
-              ${
-                txPocketId !== null
-                  ? '<div class="form-hint">Biarkan terpilih agar tetap di luar budget harian walau tanggal dipindah.</div>'
-                  : ""
-              }
-            </div>
-          `
-              : ""
-          }
           <div class="field field-full">
             <label for="edit-tx-desc">Catatan</label>
             <input id="edit-tx-desc" name="description" type="text" class="input" value="${escapeHtml(tx.description)}" placeholder="Contoh: Makan siang" />
@@ -111,7 +78,7 @@ export function openTransactionEditor(tx, { state, onSaved }) {
           <div class="field field-full">
             <label class="checkbox-row">
               <input type="checkbox" name="is_reward" ${tx.is_reward ? "checked" : ""} />
-              <span>Pakai dana Reward (terpisah dari budget harian)</span>
+              <span>Di luar jatah harian</span>
             </label>
           </div>
         </div>
@@ -132,12 +99,6 @@ export function openTransactionEditor(tx, { state, onSaved }) {
           showToast("Isi nominal lebih dari Rp0 dulu ya.", { type: "error" });
           return;
         }
-        const pocketSelect = ev.currentTarget.querySelector('select[name="locked_pocket_id"]');
-        const resolvedPocketId = pocketSelect
-          ? fd.get("locked_pocket_id")
-            ? Number(fd.get("locked_pocket_id"))
-            : null
-          : txPocketId;
         btn.disabled = true;
         try {
           const res = await api.updateTransaction(tx.id, {
@@ -145,7 +106,7 @@ export function openTransactionEditor(tx, { state, onSaved }) {
             amount: parsedAmount,
             category_id: fd.get("category_id") ? Number(fd.get("category_id")) : null,
             account_id: fd.get("account_id") ? Number(fd.get("account_id")) : null,
-            locked_pocket_id: resolvedPocketId,
+            locked_pocket_id: txPocketId,
             description: String(fd.get("description") || ""),
             is_reward: fd.get("is_reward") === "on",
             is_complete: true,
@@ -373,6 +334,14 @@ export function openCategoryEditor(category, { onSaved }) {
             <input id="cat-name-input" name="name" type="text" class="input" value="${escapeHtml(category.name)}" required />
           </div>
           <div class="field field-full">
+            <label for="cat-scope-select">Tipe Budget</label>
+            <select id="cat-scope-select" name="budget_scope" class="select">
+              <option value="daily" ${category.budget_scope !== "special" ? "selected" : ""}>Harian (memotong jatah harian Kalender)</option>
+              <option value="special" ${category.budget_scope === "special" ? "selected" : ""}>Budget Khusus (di luar jatah harian Kalender)</option>
+            </select>
+            <div class="form-hint">Pengeluaran Budget Khusus tetap memotong saldo dompet dan dihitung pada alokasi kategorinya.</div>
+          </div>
+          <div class="field field-full">
             <label class="checkbox-row">
               <input type="checkbox" name="is_active" ${category.is_active ? "checked" : ""} />
               <span>Kategori aktif tampil di pilihan transaksi</span>
@@ -395,6 +364,7 @@ export function openCategoryEditor(category, { onSaved }) {
         try {
           const res = await api.updateCategory(category.id, {
             name: String(fd.get("name") || "").trim(),
+            budget_scope: String(fd.get("budget_scope") || "daily"),
             is_active: fd.get("is_active") === "on",
           });
           showToast(res.message, { type: "success" });

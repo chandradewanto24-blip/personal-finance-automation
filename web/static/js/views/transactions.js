@@ -161,9 +161,10 @@ async function renderHistoryTab(subBody, app) {
         </select>
         <select id="tx-kind-filter" class="select" aria-label="Filter jenis transaksi">
           <option value="all" ${filters.kind === "all" ? "selected" : ""}>Semua Jenis</option>
+          <option value="expense" ${filters.kind === "expense" ? "selected" : ""}>Semua Pengeluaran</option>
           <option value="budget" ${filters.kind === "budget" ? "selected" : ""}>Budget Harian</option>
-          <option value="locked" ${filters.kind === "locked" ? "selected" : ""}>Pos Terkunci</option>
-          <option value="reward" ${filters.kind === "reward" ? "selected" : ""}>Reward</option>
+          <option value="special" ${filters.kind === "special" ? "selected" : ""}>Budget Khusus</option>
+          <option value="reward" ${filters.kind === "reward" ? "selected" : ""}>Di luar jatah harian</option>
           <option value="transfer" ${filters.kind === "transfer" ? "selected" : ""}>Transfer</option>
           <option value="income" ${filters.kind === "income" ? "selected" : ""}>Pemasukan</option>
           <option value="settlement" ${filters.kind === "settlement" ? "selected" : ""}>Pelunasan</option>
@@ -209,7 +210,7 @@ async function renderHistoryTab(subBody, app) {
         <div class="kpi-value num">${escapeHtml(res.totals.core_budget_expense_formatted)}</div>
       </div>
       <div class="metric-card">
-        <div class="metric-label">Dari Dana Reward</div>
+        <div class="metric-label">Di Luar Jatah Harian</div>
         <div class="kpi-value num text-amber">${escapeHtml(res.totals.reward_expense_formatted)}</div>
       </div>
       <div class="metric-card">
@@ -240,13 +241,16 @@ async function renderHistoryTab(subBody, app) {
         const tone = item.direction === "receivable" ? "badge-green" : "badge-blue";
         return `<span class="badge ${tone}">${escapeHtml(item.badge_label || "Pelunasan")}</span>`;
       }
+      if (item.entry_kind === "special" || item.category_budget_scope === "special") {
+        return '<span class="badge badge-amber">Budget Khusus</span>';
+      }
       if (item.entry_kind === "locked" || item.locked_pocket_id || item.locked_pocket_name) {
-        return `<span class="badge badge-neutral">Pos: ${escapeHtml(item.locked_pocket_name || "Terkunci")}</span>`;
+        return `<span class="badge badge-neutral">${escapeHtml(item.locked_pocket_name || "Pos Lama")}</span>`;
       }
       if (item.entry_kind === "reward" || item.is_reward) {
-        return '<span class="badge badge-amber">Reward</span>';
+        return '<span class="badge badge-neutral">Di luar jatah harian</span>';
       }
-      return '<span class="badge badge-teal">Budget</span>';
+      return '<span class="badge badge-teal">Harian</span>';
     };
 
     const activeCategories = state.meta?.categories || [];
@@ -473,13 +477,13 @@ async function renderHistoryTab(subBody, app) {
           return;
         }
 
-        // Default: Pengeluaran / Pos Terkunci / Reward / Split Bill
+        // Default: Pengeluaran / Budget Khusus / Di luar jatah / Split Bill
         const isSplit = Boolean(item.split_bill_id);
         const ok = await confirmDialog({
-          title: isSplit ? "Hapus Split Bill ini beserta seluruh talangan?" : "Hapus transaksi ini?",
+          title: isSplit ? "Hapus Split Bill ini beserta seluruh Utang & Piutang?" : "Hapus transaksi ini?",
           message: isSplit
-            ? "Induk Split Bill, porsi pengeluaran pribadi, seluruh catatan Talangan/Piutang teman, dan semua jejak mutasinya akan dihapus tuntas."
-            : "Saldo dompet dan sisa budget/pos terkait akan dikembalikan otomatis.",
+            ? "Induk Split Bill, porsi pengeluaran pribadi, seluruh catatan Utang & Piutang teman, dan semua jejak mutasinya akan dihapus tuntas."
+            : "Saldo dompet dan sisa budget terkait akan dikembalikan otomatis.",
           okLabel: isSplit ? "Hapus Split Bill" : "Hapus",
           danger: true,
         });
@@ -720,11 +724,10 @@ function openManualExpenseDrawer(app, onSaved = null) {
   const { state } = app;
   const categories = state.meta?.categories || [];
   const accounts = state.meta?.accounts || [];
-  const pockets = state.meta?.locked_pockets || [];
 
   openDrawer({
     title: "Catat Pengeluaran Manual",
-    subtitle: "Isi tanggal, nominal rupiah, kategori, akun, Pos Terkunci, atau opsi Talangan.",
+    subtitle: "Isi tanggal, nominal rupiah, kategori, akun, atau opsi Utang & Piutang.",
     html: `
       <form id="manual-expense-form">
         <div class="form-grid">
@@ -749,25 +752,6 @@ function openManualExpenseDrawer(app, onSaved = null) {
               ${accounts.map((a) => `<option value="${a.id}">${escapeHtml(a.name)}</option>`).join("")}
             </select>
           </div>
-          ${
-            pockets.length
-              ? `
-            <div class="field field-full">
-              <label for="man-pocket">Ambil dari Pos Terkunci (Opsional)</label>
-              <select id="man-pocket" name="locked_pocket_id" class="select">
-                <option value="">Tidak (pakai budget harian)</option>
-                ${pockets
-                  .map(
-                    (p) =>
-                      `<option value="${p.id}">${escapeHtml(p.name)} (Sisa ${escapeHtml(p.remaining_amount_formatted)})</option>`
-                  )
-                  .join("")}
-              </select>
-              <div class="form-hint">Jika dipilih, memotong saldo dompet dan Pos Terkunci tanpa mengurangi jatah budget harian.</div>
-            </div>
-          `
-              : ""
-          }
           <div class="field field-full">
             <label for="man-desc">Catatan</label>
             <input id="man-desc" name="description" type="text" class="input" placeholder="Contoh: Belanja dapur mingguan" />
@@ -775,13 +759,13 @@ function openManualExpenseDrawer(app, onSaved = null) {
           <div class="field field-full">
             <label class="checkbox-row">
               <input type="checkbox" name="is_reward" id="man-reward-chk" />
-              <span>Pakai dana Reward (dicatat terpisah dari jatah budget harian)</span>
+              <span>Di luar jatah harian</span>
             </label>
           </div>
           <div class="field field-full">
             <label class="checkbox-row">
               <input type="checkbox" name="is_split" id="man-split-chk" />
-              <span>Ini transaksi Talangan / Reimburse / Split Bill</span>
+              <span>Ini transaksi Utang & Piutang / Split Bill</span>
             </label>
           </div>
         </div>
@@ -789,10 +773,10 @@ function openManualExpenseDrawer(app, onSaved = null) {
         <div id="man-split-panel" style="margin-top:12px;padding:12px;border-radius:10px;border:1px solid var(--border-subtle);background:var(--bg-surface-soft);" hidden>
           <div class="form-grid">
             <div class="field">
-              <label for="man-split-dir">Arah Talangan</label>
+              <label for="man-split-dir">Arah Utang & Piutang</label>
               <select id="man-split-dir" name="split_direction" class="select">
-                <option value="receivable">Saya Talangin (Piutang)</option>
-                <option value="payable">Ditalangin Teman (Utang)</option>
+                <option value="receivable">Piutang (Dibayarin Dulu)</option>
+                <option value="payable">Utang (Dibayarin Teman)</option>
               </select>
             </div>
             <div class="field">
@@ -817,8 +801,8 @@ function openManualExpenseDrawer(app, onSaved = null) {
               <input id="man-split-n" name="split_count" type="number" class="input num" min="1" max="50" value="1" />
             </div>
             <div class="field">
-              <label for="man-split-personal">Porsi Pribadi (Rp, 0 = murni talangan)</label>
-              <input id="man-split-personal" name="personal_share" type="text" class="input num" inputmode="decimal" data-nominal value="" placeholder="Contoh: 0 (murni talangan)" />
+              <label for="man-split-personal">Porsi Pribadi (Rp, 0 = murni utang/piutang)</label>
+              <input id="man-split-personal" name="personal_share" type="text" class="input num" inputmode="decimal" data-nominal value="" placeholder="Contoh: 0 (murni utang/piutang)" />
             </div>
             <div class="field field-full" id="man-split-loan-acc-wrap" hidden>
               <label for="man-split-loan-acc">Masuk ke Dompet (Opsional - Pinjaman)</label>
@@ -890,7 +874,7 @@ function openManualExpenseDrawer(app, onSaved = null) {
           splitPrev.innerHTML = `<strong>Pinjaman Masuk Dompet:</strong> Saldo dompet bertambah <strong class="num text-pos">+${formatRupiah(total)}</strong> | Budget harian aman: <strong class="num">Rp0</strong> | Utang aktif: <strong class="num text-neg">${formatRupiah(total)}</strong>.`;
         } else {
           const reimb = isPayable ? (personal > 0 && personal <= total ? personal : total) : Math.max(0, total - personal);
-          splitPrev.innerHTML = `Total <strong class="num">${formatRupiah(total)}</strong> | Porsi pribadi masuk budget: <strong class="num">${formatRupiah(personal)}</strong> | Dicatat sebagai ${isPayable ? "utang" : "talangan"}: <strong class="num ${isPayable ? "text-neg" : "text-pos"}">${formatRupiah(reimb)}</strong>.`;
+          splitPrev.innerHTML = `Total <strong class="num">${formatRupiah(total)}</strong> | Porsi pribadi masuk budget: <strong class="num">${formatRupiah(personal)}</strong> | Dicatat sebagai ${isPayable ? "utang" : "piutang"}: <strong class="num ${isPayable ? "text-neg" : "text-pos"}">${formatRupiah(reimb)}</strong>.`;
         }
       };
 
@@ -964,7 +948,6 @@ function openManualExpenseDrawer(app, onSaved = null) {
               amount: String(fd.get("amount") || ""),
               category_id: fd.get("category_id") ? Number(fd.get("category_id")) : null,
               account_id: fd.get("account_id") ? Number(fd.get("account_id")) : null,
-              locked_pocket_id: fd.get("locked_pocket_id") ? Number(fd.get("locked_pocket_id")) : null,
               description: String(fd.get("description") || ""),
               is_reward: fd.get("is_reward") === "on",
               is_complete: true,
@@ -1085,7 +1068,7 @@ function openCsvImportDrawer(app, onSaved = null) {
                     </td>
                     <td>${statusBadge(r.status)}</td>
                     <td class="num">${escapeHtml(r.entry_date || "-")}</td>
-                    <td>${r.kind === "income" ? "Pemasukan" : r.is_reward ? "Reward" : "Pengeluaran"}</td>
+                    <td>${r.kind === "income" ? "Pemasukan" : r.is_reward ? "Di luar jatah" : "Pengeluaran"}</td>
                     <td>${escapeHtml(r.description)}</td>
                     <td>${escapeHtml(r.kind === "income" ? r.income_source : r.category_name || "-")}</td>
                     <td class="text-right num">${escapeHtml(r.amount_formatted)}</td>

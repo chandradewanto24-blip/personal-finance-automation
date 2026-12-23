@@ -38,7 +38,6 @@ export function openQuickAddModal(
   const meta = app.state.meta || {};
   const categories = meta.categories || [];
   const accounts = meta.accounts || [];
-  const pockets = meta.locked_pockets || [];
   const incomeSources = meta.income_sources || ["Gaji Bulanan", "Bonus", "Freelance", "Dividen / Bunga", "Lainnya"];
   const scannerConfigured = Boolean(meta.receipt_scanner?.configured);
   const defaultDate = isEditingSplitBill
@@ -64,14 +63,6 @@ export function openQuickAddModal(
         )
         .join("")
     : `<option value="">Belum ada rekening aktif</option>`;
-  const pocketOptions =
-    `<option value="">Tidak (pakai budget harian)</option>` +
-    pockets
-      .map(
-        (p) =>
-          `<option value="${p.id}">${escapeHtml(p.name)} (Sisa ${escapeHtml(p.remaining_amount_formatted)})</option>`
-      )
-      .join("");
   const incSourceOptions = incomeSources
     .map((src) => `<option value="${escapeHtml(src)}">${escapeHtml(src)}</option>`)
     .join("");
@@ -112,7 +103,7 @@ export function openQuickAddModal(
   openDrawer({
     title: isEditingSplitBill ? `Edit Split Bill: ${editSplitBill.merchant || "Patungan"}` : "Catat Cepat",
     subtitle: isEditingSplitBill
-      ? "Perubahan dompet, nominal, item, atau tanggal otomatis memperbarui seluruh talangan/piutang dan saldo dompet terkait."
+      ? "Perubahan dompet, nominal, item, atau tanggal otomatis memperbarui seluruh Utang & Piutang dan saldo dompet terkait."
       : "Scan struk atau screenshot m-Banking, Split Bill ala GoPay, atau catat manual.",
     html: `
       <div class="qa-wrap">
@@ -142,7 +133,7 @@ export function openQuickAddModal(
           <button type="button" class="tab-btn ${activeTab === "income" ? "is-active" : ""}" data-qa-tab="income" id="qa-tab-income">Pemasukan</button>
           <button type="button" class="tab-btn ${activeTab === "transfer" ? "is-active" : ""}" data-qa-tab="transfer" id="qa-tab-transfer">Transfer</button>
           <button type="button" class="tab-btn ${activeTab === "split_bill" ? "is-active" : ""}" data-qa-tab="split_bill" id="qa-tab-split_bill">Split Bill</button>
-          <button type="button" class="tab-btn" data-qa-debt="1" id="qa-tab-debt">Utang / Piutang</button>
+          <button type="button" class="tab-btn" data-qa-debt="1" id="qa-tab-debt">Utang & Piutang</button>
         </div>
 
         <!-- Area Scan Struk / Screenshot Pintar (Transaksi Tunggal) -->
@@ -200,17 +191,6 @@ export function openQuickAddModal(
                 <select id="qa-exp-account" class="select">${accOptionsOptional}</select>
               </div>
             </div>
-            ${
-              pockets.length
-                ? `
-              <div class="field">
-                <label class="field-label" for="qa-exp-pocket">Ambil dari Pos Terkunci (Opsional)</label>
-                <select id="qa-exp-pocket" class="select">${pocketOptions}</select>
-                <div class="form-hint">Jika dipilih, transaksi memotong saldo dompet dan sisa Pos Terkunci tanpa mengurangi jatah harian.</div>
-              </div>
-            `
-                : ""
-            }
             <div class="field">
               <label class="field-label" for="qa-exp-desc">Judul Transaksi</label>
               <input id="qa-exp-desc" class="input" type="text" maxlength="140" placeholder="Contoh: Kopi Fore, Indomaret, PLN Token" />
@@ -221,7 +201,7 @@ export function openQuickAddModal(
             </div>
             <label class="inline-check">
               <input type="checkbox" id="qa-exp-reward" />
-              <span>Catat sebagai Pengeluaran Reward (di luar budget harian)</span>
+              <span>Di luar jatah harian</span>
             </label>
           </div>
 
@@ -713,7 +693,6 @@ export function openQuickAddModal(
           if (activeTab === "expense") {
             const categoryId = Number(bodyEl.querySelector("#qa-category")?.value);
             const accVal = bodyEl.querySelector("#qa-exp-account")?.value;
-            const pocketVal = bodyEl.querySelector("#qa-exp-pocket")?.value;
             const title = (bodyEl.querySelector("#qa-exp-desc")?.value || "").trim();
             const notes = (bodyEl.querySelector("#qa-exp-notes")?.value || "").trim();
             const description =
@@ -729,7 +708,6 @@ export function openQuickAddModal(
               description,
               is_reward: isReward,
               account_id: accVal ? Number(accVal) : null,
-              locked_pocket_id: pocketVal ? Number(pocketVal) : null,
             });
             closeDrawer();
             showToast(res.message || "Pengeluaran tersimpan.", { type: "success" });

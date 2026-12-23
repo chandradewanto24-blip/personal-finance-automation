@@ -106,6 +106,20 @@ def validate_category_name(name: Any) -> str:
     return cleaned
 
 
+def validate_category_budget_scope(scope: Any) -> str:
+    """Memvalidasi tipe budget kategori ('daily' = Harian, 'special' = Budget Khusus)."""
+    if scope is None:
+        return "daily"
+    if not isinstance(scope, str):
+        raise ValidationError("Tipe budget kategori harus 'daily' (Harian) atau 'special' (Budget Khusus).")
+    cleaned = scope.strip().lower()
+    if not cleaned:
+        return "daily"
+    if cleaned not in ("daily", "special"):
+        raise ValidationError("Tipe budget kategori harus 'daily' (Harian) atau 'special' (Budget Khusus).")
+    return cleaned
+
+
 def validate_allocation_percentages(
     savings_percentage: Any,
     reward_percentage: Any,

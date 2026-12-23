@@ -137,7 +137,10 @@ def _filter_active_month_expenses(
         amt = to_money_decimal(tx.amount)
         if tx.is_reward:
             reward_by_day[tx.transaction_date] += amt
-        elif getattr(tx, "locked_pocket_id", None) is not None:
+        elif (
+            getattr(tx, "locked_pocket_id", None) is not None
+            or getattr(tx, "category_budget_scope", "daily") == "special"
+        ):
             locked_by_day[tx.transaction_date] += amt
         else:
             eligible_by_day[tx.transaction_date] += amt
@@ -994,6 +997,7 @@ def calculate_category_breakdown(
             or tx.transaction_type != "expense"
             or tx.is_reward
             or getattr(tx, "locked_pocket_id", None) is not None
+            or getattr(tx, "category_budget_scope", "daily") == "special"
         ):
             continue
         if tx.transaction_date < cutoff_date or tx.transaction_date < month_start or tx.transaction_date > month_end:

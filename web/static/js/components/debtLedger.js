@@ -235,7 +235,7 @@ export function openDebtFormDrawer({
 
           <div class="field">
             <label for="debt-form-dcat">Label Kategori Utang (Opsional)</label>
-            <input id="debt-form-dcat" name="debt_category" type="text" class="input" value="${escapeHtml(initialDebtCat)}" placeholder="Pinjaman, Reimburse, Split Bill" />
+            <input id="debt-form-dcat" name="debt_category" type="text" class="input" value="${escapeHtml(initialDebtCat)}" placeholder="Pinjaman, Utang & Piutang, Split Bill" />
           </div>
 
           <div class="field" id="debt-form-acc-wrap">
@@ -265,7 +265,7 @@ export function openDebtFormDrawer({
 
           <div class="field field-full">
             <label for="debt-form-desc">Keterangan</label>
-            <input id="debt-form-desc" name="description" type="text" class="input" value="${escapeHtml(initialDesc)}" placeholder="Misal: Makan siang atau talangan tiket" />
+            <input id="debt-form-desc" name="description" type="text" class="input" value="${escapeHtml(initialDesc)}" placeholder="Misal: Makan siang atau utang/piutang tiket" />
           </div>
         </div>
 
@@ -1368,7 +1368,7 @@ export function renderDebtLedgerSection(
         orphanSlot.querySelector("#btn-debt-clean-orphans")?.addEventListener("click", async () => {
           const ok = await confirmDialog({
             title: "Bersihkan Data Sisa Split Bill?",
-            message: `${count} catatan Talangan/Piutang sisa (${orphRes.total_amount_formatted || "Rp0"}) akan dihapus dan saldo dompet terkait otomatis dipulihkan.`,
+            message: `${count} catatan Utang & Piutang sisa (${orphRes.total_amount_formatted || "Rp0"}) akan dihapus dan saldo dompet terkait otomatis dipulihkan.`,
             okLabel: "Bersihkan Sekarang",
             danger: true,
           });

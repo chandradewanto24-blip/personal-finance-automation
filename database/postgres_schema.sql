@@ -48,6 +48,8 @@ CREATE TABLE IF NOT EXISTS public.categories (
     name TEXT NOT NULL,
     transaction_type TEXT NOT NULL DEFAULT 'expense'
         CHECK (transaction_type IN ('expense')),
+    budget_scope TEXT NOT NULL DEFAULT 'daily'
+        CHECK (budget_scope IN ('daily', 'special')),
     is_active BOOLEAN NOT NULL DEFAULT TRUE,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -791,3 +793,9 @@ DROP POLICY IF EXISTS category_keywords_owner_policy ON public.category_keywords
 CREATE POLICY category_keywords_owner_policy ON public.category_keywords
     FOR ALL USING (auth.uid() = user_id) WITH CHECK (auth.uid() = user_id);
 
+-- ============================================================================
+-- Migrasi Sesi 4: Tipe Budget Kategori (Harian vs Budget Khusus)
+-- ============================================================================
+ALTER TABLE public.categories
+    ADD COLUMN IF NOT EXISTS budget_scope TEXT NOT NULL DEFAULT 'daily'
+        CHECK (budget_scope IN ('daily', 'special'));

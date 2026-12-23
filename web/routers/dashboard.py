@@ -12,6 +12,7 @@ from utils.budget_calendar import (
     format_rupiah_short,
     format_signed_compact,
 )
+from utils.date_utils import resolve_effective_start_date
 from utils.formatting import (
     format_indonesian_date,
     format_month_year,
@@ -444,6 +445,30 @@ def get_dashboard(
     projection_payload = serialize_projection(projection_obj, period_exists=period_exists)
 
     saved_allocs = service.list_budget_allocations(y, m)
+    all_categories_map = {
+        int(c.id): c for c in service.list_categories(active_only=False) if c.id is not None
+    }
+    cutoff_dash = resolve_effective_start_date(y, m, bp.effective_start_date)
+    special_spent_by_cat: dict[int, Decimal] = {}
+    special_count_by_cat: dict[int, int] = {}
+    if ms.period_status != "future":
+        for tx in snapshot.transactions:
+            if (
+                tx.deleted_at is not None
+                or tx.transaction_type != "expense"
+                or tx.is_reward
+                or tx.category_id is None
+                or getattr(tx, "category_budget_scope", "daily") != "special"
+            ):
+                continue
+            if tx.transaction_date < cutoff_dash:
+                continue
+            if ms.period_status == "current" and tx.transaction_date > ref_date:
+                continue
+            cid_int = int(tx.category_id)
+            special_spent_by_cat[cid_int] = special_spent_by_cat.get(cid_int, Decimal("0.00")) + to_money_decimal(tx.amount)
+            special_count_by_cat[cid_int] = special_count_by_cat.get(cid_int, 0) + 1
+
     breakdown_by_cat = {
         item.category_id: item
         for item in snapshot.category_breakdown
@@ -454,10 +479,16 @@ def get_dashboard(
     is_whole_bp = bp_monthly_d == bp_monthly_d.to_integral_value()
     category_allocations_payload = []
     seen_alloc_cat_ids: set[int] = set()
+    special_alloc_total_d = Decimal("0.00")
+    special_spent_total_d = sum(special_spent_by_cat.values(), Decimal("0.00"))
+    special_cat_ids_seen: set[int] = set()
     for al in saved_allocs:
         if al.percentage <= 0 and al.allocated_amount <= 0:
             continue
-        seen_alloc_cat_ids.add(int(al.category_id))
+        cid_int = int(al.category_id)
+        seen_alloc_cat_ids.add(cid_int)
+        cat_obj = all_categories_map.get(cid_int)
+        cat_scope = "special" if (cat_obj is not None and getattr(cat_obj, "budget_scope", "daily") == "special") else "daily"
         if to_money_decimal(al.allocated_amount) > Decimal("0.00"):
             alloc_d = to_money_decimal(al.allocated_amount)
         elif is_whole_bp:
@@ -465,22 +496,33 @@ def get_dashboard(
         else:
             alloc_d = (bp_monthly_d * Decimal(int(al.percentage))) / Decimal(100)
         alloc_amt = to_money_number(alloc_d)
-        b_item = breakdown_by_cat.get(al.category_id)
-        spent_amt = to_money_number(b_item.total_amount) if b_item else 0
-        tx_cnt = int(b_item.transaction_count) if b_item else 0
-        pct_of_spend = round(float(b_item.percentage_of_expenses), 1) if b_item else 0.0
-        spent_d = to_money_decimal(spent_amt)
+        if cat_scope == "special":
+            special_alloc_total_d += alloc_d
+            special_cat_ids_seen.add(cid_int)
+            spent_d = special_spent_by_cat.get(cid_int, Decimal("0.00"))
+            spent_amt = to_money_number(spent_d)
+            tx_cnt = special_count_by_cat.get(cid_int, 0)
+            pct_of_spend = 0.0
+            daily_amt = 0
+        else:
+            b_item = breakdown_by_cat.get(al.category_id)
+            spent_amt = to_money_number(b_item.total_amount) if b_item else 0
+            tx_cnt = int(b_item.transaction_count) if b_item else 0
+            pct_of_spend = round(float(b_item.percentage_of_expenses), 1) if b_item else 0.0
+            spent_d = to_money_decimal(spent_amt)
+            daily_amt = (
+                to_money_number(int(alloc_d) // divisor_days)
+                if (is_whole_bp and alloc_d == alloc_d.to_integral_value())
+                else to_money_number(alloc_d / Decimal(divisor_days))
+            )
         rem_amt = to_money_number(alloc_d - spent_d)
-        daily_amt = (
-            to_money_number(int(alloc_d) // divisor_days)
-            if (is_whole_bp and alloc_d == alloc_d.to_integral_value())
-            else to_money_number(alloc_d / Decimal(divisor_days))
-        )
         used_pct = round(float((spent_d * Decimal(100)) / alloc_d), 1) if alloc_d > Decimal("0.00") else 0.0
         category_allocations_payload.append(
             {
-                "category_id": int(al.category_id),
+                "category_id": cid_int,
                 "category_name": sanitize_copy(al.category_name or f"Kategori #{al.category_id}"),
+                "budget_scope": cat_scope,
+                "budget_scope_label": "Khusus" if cat_scope == "special" else "Harian",
                 "percentage": int(al.percentage),
                 "allocated_amount": alloc_amt,
                 "allocated_formatted": format_rupiah(alloc_amt),
@@ -507,6 +549,8 @@ def get_dashboard(
             {
                 "category_id": cid,
                 "category_name": sanitize_copy(item.category_name),
+                "budget_scope": "daily",
+                "budget_scope_label": "Harian",
                 "percentage": 0,
                 "allocated_amount": 0,
                 "allocated_formatted": "Rp0",
@@ -522,6 +566,49 @@ def get_dashboard(
                 "is_over": False,
             }
         )
+
+    for cid_int, sp_dec in sorted(special_spent_by_cat.items(), key=lambda kv: -kv[1]):
+        if cid_int in seen_alloc_cat_ids:
+            continue
+        special_cat_ids_seen.add(cid_int)
+        cat_obj = all_categories_map.get(cid_int)
+        spent_amt = to_money_number(sp_dec)
+        unified_categories.append(
+            {
+                "category_id": cid_int,
+                "category_name": sanitize_copy(cat_obj.name if cat_obj else f"Kategori #{cid_int}"),
+                "budget_scope": "special",
+                "budget_scope_label": "Khusus",
+                "percentage": 0,
+                "allocated_amount": 0,
+                "allocated_formatted": "Rp0",
+                "daily_amount": 0,
+                "daily_formatted": "Rp0",
+                "spent_amount": spent_amt,
+                "spent_formatted": format_rupiah(spent_amt),
+                "transaction_count": special_count_by_cat.get(cid_int, 0),
+                "pct_of_spending": 0.0,
+                "remaining_amount": to_money_number(-sp_dec),
+                "remaining_formatted": format_signed_rupiah(-sp_dec),
+                "used_pct": 0.0,
+                "is_over": False,
+            }
+        )
+
+    for c_obj in all_categories_map.values():
+        if c_obj.id is not None and c_obj.is_active and getattr(c_obj, "budget_scope", "daily") == "special":
+            special_cat_ids_seen.add(int(c_obj.id))
+
+    special_rem_d = special_alloc_total_d - special_spent_total_d
+    special_budget_summary = {
+        "allocated_total": to_money_number(special_alloc_total_d),
+        "allocated_total_formatted": format_rupiah(special_alloc_total_d),
+        "spent_total": to_money_number(special_spent_total_d),
+        "spent_total_formatted": format_rupiah(special_spent_total_d),
+        "remaining_total": to_money_number(special_rem_d),
+        "remaining_total_formatted": format_signed_rupiah(special_rem_d),
+        "category_count": len(special_cat_ids_seen),
+    }
 
     rec_status = service.get_recurring_status(y, m, as_of_date=ref_date)
     cash_layers = service.get_cash_three_layers_summary(y, m, ref_date)
@@ -570,6 +657,7 @@ def get_dashboard(
             "projection": projection_payload,
             "category_allocations": category_allocations_payload,
             "unified_categories": unified_categories,
+            "special_budget_summary": special_budget_summary,
             "locked_pockets": [serialize_locked_pocket(p) for p in locked_pockets],
             "monthly_summary": monthly_summary_payload,
             "ledger_summary": ledger_payload,

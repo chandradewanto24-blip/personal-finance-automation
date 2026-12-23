@@ -1258,9 +1258,10 @@ def _build_sheet_payloads(
 
         settings_rows.append([])
         settings_rows.append([SECTION_CATEGORIES_MARKER])
-        settings_rows.append(["Nama Kategori", "Status"])
+        settings_rows.append(["Nama Kategori", "Status", "Tipe Budget"])
         for cat in categories:
-            settings_rows.append([_clean_text(cat.name), "Aktif" if cat.is_active else "Nonaktif"])
+            scope_label = "Khusus" if getattr(cat, "budget_scope", "daily") == "special" else "Harian"
+            settings_rows.append([_clean_text(cat.name), "Aktif" if cat.is_active else "Nonaktif", scope_label])
 
         category_keywords = service.list_category_keywords()
         if category_keywords:
@@ -1782,7 +1783,9 @@ def _parse_settings_sheet(rows: list[list[str]]) -> tuple[list[dict[str, Any]], 
                 continue
             status_raw = (row[1] if len(row) > 1 else "Aktif").lower()
             is_active = status_raw not in ("nonaktif", "tidak aktif", "inactive", "false", "0")
-            categories.append({"name": name, "is_active": is_active})
+            scope_raw = (row[2] if len(row) > 2 else "").strip().lower()
+            budget_scope = "special" if scope_raw in ("khusus", "budget khusus", "special") else "daily"
+            categories.append({"name": name, "is_active": is_active, "budget_scope": budget_scope})
         elif section == "meta":
             key = first.lower()
             val = row[1] if len(row) > 1 else ""
@@ -2959,16 +2962,23 @@ def pull_from_sheets(
                     if parsed_categories:
                         for cat_info in parsed_categories:
                             lower = cat_info["name"].lower()
+                            scope_val = "special" if cat_info.get("budget_scope") == "special" else "daily"
                             if lower in existing_cats and existing_cats[lower].id is not None:
                                 svc.update_category(
                                     int(existing_cats[lower].id),
                                     name=cat_info["name"],
                                     is_active=cat_info["is_active"],
+                                    budget_scope=scope_val,
                                 )
                             else:
-                                created = svc.create_category(cat_info["name"])
+                                created = svc.create_category(cat_info["name"], budget_scope=scope_val)
                                 if not cat_info["is_active"] and created.id is not None:
-                                    svc.update_category(int(created.id), name=created.name, is_active=False)
+                                    svc.update_category(
+                                        int(created.id),
+                                        name=created.name,
+                                        is_active=False,
+                                        budget_scope=scope_val,
+                                    )
                     elif not existing_cats:
                         for default_name, _ in DEFAULT_CATEGORIES:
                             svc.create_category(default_name)

@@ -258,13 +258,18 @@ def list_transactions(
         if tx.deleted_at is None:
             active_expense_rows.append(tx)
         is_locked = getattr(tx, "locked_pocket_id", None) is not None
+        is_special = getattr(tx, "category_budget_scope", "daily") == "special"
         if is_locked:
             entry_kind = "locked"
             badge_label = f"Pos: {getattr(tx, 'locked_pocket_name', '') or 'Terkunci'}"
             badge_tone = "blue"
         elif tx.is_reward:
             entry_kind = "reward"
-            badge_label = "Reward"
+            badge_label = "Di luar jatah harian"
+            badge_tone = "amber"
+        elif is_special:
+            entry_kind = "special"
+            badge_label = "Budget Khusus"
             badge_tone = "amber"
         else:
             entry_kind = "budget"
@@ -273,7 +278,9 @@ def list_transactions(
 
         if category_id is not None and tx.category_id != category_id:
             continue
-        if clean_kind != "all" and entry_kind != clean_kind:
+        if clean_kind == "expense":
+            pass
+        elif clean_kind != "all" and entry_kind != clean_kind:
             continue
 
         ser = serialize_transaction(tx)

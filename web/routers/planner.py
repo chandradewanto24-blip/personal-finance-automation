@@ -69,9 +69,12 @@ def _serialize_planner_payload(
         lp_spent_amt = to_money_number(row.get("locked_pocket_spent_amount", 0))
         rem_amt = to_money_number(row["remaining_amount"])
         used_pct = round((float(spent_amt) / float(alloc_amt)) * 100.0, 1) if alloc_amt > 0 else 0.0
+        cat_scope = "special" if row.get("budget_scope") == "special" else "daily"
         category_allocations.append(
             {
                 **row,
+                "budget_scope": cat_scope,
+                "budget_scope_label": row.get("budget_scope_label") or ("Budget Khusus" if cat_scope == "special" else "Harian"),
                 "allocated_amount": alloc_amt,
                 "daily_amount": daily_amt,
                 "spent_amount": spent_amt,
@@ -95,6 +98,9 @@ def _serialize_planner_payload(
     locked_total = to_money_number(state.get("locked_pocket_total", 0))
     free_after = to_money_number(state.get("free_after_operational_and_locked", 0))
     eff_start = state.get("effective_start_date")
+    special_alloc_total = to_money_number(state.get("special_allocated_total", 0))
+    special_spent_total = to_money_number(state.get("special_spent_total", 0))
+    daily_pool_amount = to_money_number(state.get("daily_pool_amount", period.monthly_budget))
 
     return sanitize_payload(
         {
@@ -115,6 +121,12 @@ def _serialize_planner_payload(
             "locked_pocket_total_formatted": format_rupiah(locked_total),
             "free_after_operational_and_locked": free_after,
             "free_after_operational_and_locked_formatted": format_signed_rupiah(free_after),
+            "special_allocated_total": special_alloc_total,
+            "special_allocated_total_formatted": format_rupiah(special_alloc_total),
+            "special_spent_total": special_spent_total,
+            "special_spent_total_formatted": format_rupiah(special_spent_total),
+            "daily_pool_amount": daily_pool_amount,
+            "daily_pool_amount_formatted": format_rupiah(daily_pool_amount),
             "cash_three_layers": cash_layers,
             "category_allocations": category_allocations,
             "total_allocated_pct": int(state["total_allocated_pct"]),
