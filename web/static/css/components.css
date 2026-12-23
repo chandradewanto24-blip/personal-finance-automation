@@ -4515,3 +4515,139 @@ button.wallet-kpi-card.is-selected {
     flex-wrap: wrap;
   }
 }
+
+/* Ringkasan Bulan Ini (4 Kartu Interaktif Dashboard & Budget) */
+.dash-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+
+button.dash-summary-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 4px;
+  width: 100%;
+  min-height: 76px;
+  padding: 13px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+  min-width: 0;
+  transition: border-color var(--motion-fast) ease, background var(--motion-fast) ease;
+}
+
+button.dash-summary-card:hover {
+  background: var(--bg-surface-soft);
+  border-color: var(--border-strong);
+}
+
+button.dash-summary-card:focus-visible {
+  outline: 2px solid var(--brand-accent);
+  outline-offset: 2px;
+}
+
+.dash-summary-label {
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+
+.dash-summary-value {
+  font-size: 1.08rem;
+  font-weight: 800;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.25;
+}
+
+.dash-summary-sub {
+  font-size: 0.72rem;
+  color: var(--text-secondary);
+  line-height: 1.3;
+}
+
+.dash-proj-inline {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-subtle);
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+  line-height: 1.45;
+}
+
+.dash-proj-inline strong {
+  color: var(--text-primary);
+}
+
+/* Toggle Tipe Budget Kategori: Harian vs Khusus */
+.scope-toggle-group {
+  display: inline-flex;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface-soft);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.scope-toggle-btn {
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 0.7rem;
+  font-weight: 700;
+  padding: 4px 8px;
+  min-height: 26px;
+  cursor: pointer;
+  transition: background var(--motion-fast) ease, color var(--motion-fast) ease;
+}
+
+.scope-toggle-btn:hover:not(:disabled) {
+  background: var(--bg-surface);
+  color: var(--text-primary);
+}
+
+.scope-toggle-btn:focus-visible {
+  outline: 2px solid var(--brand-accent);
+  outline-offset: -2px;
+}
+
+.scope-toggle-btn.is-active {
+  background: var(--brand-accent);
+  color: #ffffff;
+}
+
+.scope-toggle-btn.is-special.is-active {
+  background: var(--tone-amber-bar, #d97706);
+  color: #ffffff;
+}
+
+.scope-toggle-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+@media (max-width: 768px) {
+  .dash-summary-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+
+  button.dash-summary-card {
+    min-height: 68px;
+    padding: 11px 12px;
+  }
+
+  .scope-toggle-btn {
+    min-height: 36px;
+    padding: 6px 10px;
+  }
+}
+

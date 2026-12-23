@@ -274,7 +274,7 @@ def create_category(
     body: CategoryCreateRequest,
     service: BudgetControlService = Depends(get_service),
 ) -> dict:
-    created = service.create_category(body.name)
+    created = service.create_category(body.name, budget_scope=body.budget_scope)
     trigger_sheets_sync_after_write(service, reason="create_category")
     return sanitize_payload(
         {
@@ -290,7 +290,12 @@ def update_category(
     body: CategoryUpdateRequest,
     service: BudgetControlService = Depends(get_service),
 ) -> dict:
-    updated = service.update_category(category_id, name=body.name, is_active=bool(body.is_active))
+    updated = service.update_category(
+        category_id,
+        name=body.name,
+        is_active=body.is_active,
+        budget_scope=body.budget_scope,
+    )
     trigger_sheets_sync_after_write(service, reason="update_category")
     return sanitize_payload(
         {

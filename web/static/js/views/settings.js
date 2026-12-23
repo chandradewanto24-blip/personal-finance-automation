@@ -1,23 +1,15 @@
 /* Menu 5: Pengaturan (4 Sub-tab: Kategori | Kelola Akun | Rutin | Google Sheets & Ekspor) */
 
 import { api } from "../api.js";
-import { renderBudgetPlanner } from "../components/budgetPlanner.js";
 import { openCategoryDetailDrawer } from "../components/categoryDrawer.js";
-import { openAccountEditor, openBudgetPeriodEditor, openCategoryEditor } from "../components/editors.js";
+import { openAccountEditor, openCategoryEditor } from "../components/editors.js";
 import { renderRecurringSection } from "../components/recurringSection.js";
 import {
   confirmDialog,
   escapeHtml,
-  formatNominalInputValue,
   getCurrentTheme,
-  parseNominal,
   showToast,
 } from "../utils.js";
-
-const MONTHS_ID = [
-  "Januari", "Februari", "Maret", "April", "Mei", "Juni",
-  "Juli", "Agustus", "September", "Oktober", "November", "Desember",
-];
 
 export async function renderSettingsView(container, app) {
   const { state } = app;
@@ -121,11 +113,15 @@ function renderCategoriesTab(subBody, data, app) {
           <h2>Kategori Transaksi (${data.categories.length})</h2>
           <p class="text-muted" style="font-size:0.8rem;margin-top:2px;">Ketuk kategori mana saja untuk melihat daftar transaksinya bulan ini, atau Edit/Hapus kategori.</p>
         </div>
-        <button type="button" class="btn btn-subtle btn-sm" id="btn-cat-goto-planner">Atur Alokasi di Rencana Bulanan</button>
+        <button type="button" class="btn btn-subtle btn-sm" id="btn-cat-goto-planner">Atur Budget Bulanan</button>
       </div>
 
       <form id="settings-add-cat-form" style="display:flex;gap:10px;align-items:center;margin-bottom:14px;flex-wrap:wrap;">
         <input type="text" id="new-cat-name" name="name" class="input" style="flex:1;min-width:200px;" placeholder="Nama kategori baru, misal: Kopi & Nongkrong" required />
+        <select id="new-cat-scope" name="budget_scope" class="select" style="width:auto;min-width:155px;" aria-label="Tipe budget kategori baru">
+          <option value="daily">Harian</option>
+          <option value="special">Budget Khusus</option>
+        </select>
         <button type="submit" class="btn btn-primary btn-sm">+ Tambah Kategori</button>
       </form>
 
@@ -133,15 +129,20 @@ function renderCategoriesTab(subBody, data, app) {
         ${data.categories
           .map(
             (cat) => `
-          <div class="list-row" style="padding:10px 12px;">
+          <div class="list-row" style="padding:10px 12px;flex-wrap:wrap;gap:8px;">
             <button type="button" class="cat-settings-main-btn" data-open-cat-detail="${cat.id}" aria-label="Lihat transaksi kategori ${escapeHtml(cat.name)}">
               <div class="list-row-title">
                 <span class="cat-settings-title">${escapeHtml(cat.name)}</span>
+                <span class="badge ${cat.budget_scope === "special" ? "badge-amber" : "badge-teal"}">${cat.budget_scope === "special" ? "Budget Khusus" : "Harian"}</span>
                 ${cat.is_active ? "" : '<span class="badge badge-neutral">Nonaktif</span>'}
               </div>
               <div class="list-row-sub">${cat.usage_count > 0 ? `${cat.usage_count} transaksi | Lihat rincian ->` : "Belum dipakai"}</div>
             </button>
-            <div class="row-actions">
+            <div class="row-actions" style="flex-wrap:wrap;">
+              <div class="scope-toggle-group" role="group" aria-label="Ubah tipe budget ${escapeHtml(cat.name)}">
+                <button type="button" class="scope-toggle-btn ${cat.budget_scope !== "special" ? "is-active" : ""}" data-toggle-cat-scope="${cat.id}" data-scope-val="daily">Harian</button>
+                <button type="button" class="scope-toggle-btn ${cat.budget_scope === "special" ? "is-active" : ""}" data-toggle-cat-scope="${cat.id}" data-scope-val="special">Khusus</button>
+              </div>
               <button type="button" class="btn btn-subtle btn-xs" data-edit-cat="${cat.id}">Edit</button>
               <button type="button" class="btn btn-danger-soft btn-xs" data-del-cat="${cat.id}">Hapus</button>
             </div>
@@ -209,14 +210,36 @@ function renderCategoriesTab(subBody, data, app) {
   subBody.querySelector("#settings-add-cat-form")?.addEventListener("submit", async (ev) => {
     ev.preventDefault();
     const input = subBody.querySelector("#new-cat-name");
+    const scopeSel = subBody.querySelector("#new-cat-scope");
     try {
-      const res = await api.createCategory({ name: input.value.trim() });
+      const res = await api.createCategory({
+        name: input.value.trim(),
+        budget_scope: scopeSel ? scopeSel.value : "daily",
+      });
       showToast(res.message, { type: "success" });
       input.value = "";
+      if (scopeSel) scopeSel.value = "daily";
       await app.refreshAll();
     } catch (err) {
       showToast(err.message, { type: "error" });
     }
+  });
+
+  subBody.querySelectorAll("[data-toggle-cat-scope]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const cat = data.categories.find((c) => c.id === Number(btn.dataset.toggleCatScope));
+      const nextScope = btn.dataset.scopeVal;
+      if (!cat || !nextScope || cat.budget_scope === nextScope) return;
+      btn.disabled = true;
+      try {
+        const res = await api.updateCategory(cat.id, { budget_scope: nextScope });
+        showToast(res.message || "Tipe budget kategori diperbarui.", { type: "success" });
+        await app.refreshAll();
+      } catch (err) {
+        showToast(err.message, { type: "error" });
+        btn.disabled = false;
+      }
+    });
   });
 
   subBody.querySelectorAll("[data-edit-cat]").forEach((btn) => {
@@ -292,11 +315,6 @@ function renderAccountsAndPeriodTab(subBody, data, walletData, app) {
   const pinEnabled = Boolean(data.pin_enabled);
   const currentTheme = getCurrentTheme();
   const accounts = walletData?.accounts || [];
-
-  const apMm = String(ap.month).padStart(2, "0");
-  const apMaxDay = String(new Date(ap.year, ap.month, 0).getDate()).padStart(2, "0");
-  const apMinDate = `${ap.year}-${apMm}-01`;
-  const apMaxDate = `${ap.year}-${apMm}-${apMaxDay}`;
 
   subBody.innerHTML = `
     <!-- 1. Kelola Akun Dompet & Rekening -->
@@ -391,141 +409,29 @@ function renderAccountsAndPeriodTab(subBody, data, walletData, app) {
       </div>
     </section>
 
-    <!-- 3. Budget & Periode -->
-    <section class="section-block grid-2">
-      <div class="card">
-        <div class="card-title-row">
-          <div>
-            <h2>Budget & Periode (${escapeHtml(ap.label)})</h2>
-            <p class="text-muted" style="font-size:0.8rem;margin-top:2px;">
-              ${
-                periodExists
-                  ? "Target bulan ini sudah aktif. Atur jatah harian dinamis atau pembagian kategori di menu Budget."
-                  : "Belum diatur. Isi target bulanan dan harian di bawah untuk mengaktifkan jatah harian."
-              }
-            </p>
-          </div>
-          <span class="badge ${ap.period_closed ? "badge-neutral" : periodExists ? "badge-green" : "badge-yellow"}">
-            ${ap.period_closed ? "Tertutup" : periodExists ? "Aktif" : "Belum Diatur"}
-          </span>
+    <!-- 3. Tautan ke Menu Budget > Atur Budget -->
+    <section class="section-block card">
+      <div class="card-title-row" style="margin-bottom:0;align-items:center;">
+        <div>
+          <h2>Target Budget Bulanan (${escapeHtml(ap.label)})</h2>
+          <p class="text-muted" style="font-size:0.8rem;margin-top:2px;">
+            ${
+              periodExists
+                ? `Budget bulan ini ${escapeHtml(ap.monthly_budget_formatted)} | Jatah harian ${escapeHtml(ap.default_daily_budget_formatted)}.`
+                : "Target budget bulan ini belum diatur."
+            }
+          </p>
         </div>
-
-        <form id="settings-period-form">
-          <div class="form-grid">
-            <div class="field">
-              <label for="sp-month">Bulan</label>
-              <select id="sp-month" name="month" class="select">
-                ${MONTHS_ID.map((name, idx) => `<option value="${idx + 1}" ${idx + 1 === ap.month ? "selected" : ""}>${name}</option>`).join("")}
-              </select>
-            </div>
-            <div class="field">
-              <label for="sp-year">Tahun</label>
-              <input id="sp-year" name="year" type="number" class="input num" value="${ap.year}" min="2000" max="2100" required />
-            </div>
-            <div class="field">
-              <label for="sp-monthly">Target Bulanan (Rp)</label>
-              <input id="sp-monthly" name="monthly_budget" type="text" class="input num" value="${periodExists ? formatNominalInputValue(ap.monthly_budget, { keepZero: false }) : ""}" placeholder="Contoh: 3.000.000" inputmode="decimal" data-nominal required />
-            </div>
-            <div class="field">
-              <label for="sp-daily">Budget Harian (Rp)</label>
-              <input id="sp-daily" name="default_daily_budget" type="text" class="input num" value="${periodExists ? formatNominalInputValue(ap.default_daily_budget, { keepZero: false }) : ""}" placeholder="Contoh: 100.000" inputmode="decimal" data-nominal required />
-            </div>
-            <div class="field field-full">
-              <label for="sp-eff-start">Mulai Efektif Periode (Cutoff Tanggal Mulai, Opsional)</label>
-              <input id="sp-eff-start" name="effective_start_date" type="date" class="input" min="${apMinDate}" max="${apMaxDate}" value="${escapeHtml(ap.effective_start_date || "")}" />
-              <div class="form-hint">Kosongkan untuk mulai dari tanggal 1. Tanggal sebelum cutoff tidak memicu rollover maupun burn rate.</div>
-            </div>
-          </div>
-
-          <details style="margin-top:12px;">
-            <summary style="cursor:pointer;font-weight:700;font-size:0.82rem;color:var(--text-secondary);">
-              Aturan Rollover & Pembagian Sisa (Opsional)
-            </summary>
-            <div class="form-grid" style="margin-top:10px;">
-              <div class="field">
-                <label for="sp-sav">Porsi Tabungan (%)</label>
-                <input id="sp-sav" name="savings_percentage" type="number" class="input num" value="${ap.savings_percentage}" min="0" max="100" required />
-              </div>
-              <div class="field">
-                <label for="sp-rew">Porsi Reward (%)</label>
-                <input id="sp-rew" name="reward_percentage" type="number" class="input num" value="${ap.reward_percentage}" min="0" max="100" required />
-              </div>
-              <div class="field">
-                <label for="sp-buf">Cadangan Bulan Depan (%)</label>
-                <input id="sp-buf" name="next_month_buffer_percentage" type="number" class="input num" value="${ap.next_month_buffer_percentage}" min="0" max="100" required />
-              </div>
-              <div class="field">
-                <label for="sp-maxrew">Maksimal Reward (Rp)</label>
-                <input id="sp-maxrew" name="maximum_reward" type="text" class="input num" value="${periodExists ? formatNominalInputValue(ap.maximum_reward) : ""}" placeholder="Contoh: 100.000" inputmode="decimal" data-nominal />
-              </div>
-              <div class="field">
-                <label for="sp-roll-pct">Pelepasan Rollover (%)</label>
-                <input id="sp-roll-pct" name="rollover_release_percentage" type="number" class="input num" value="${ap.rollover_release_percentage}" min="0" max="100" required />
-              </div>
-              <div class="field">
-                <label for="sp-roll-cap">Batas Tambahan Harian (kosong=bebas)</label>
-                <input id="sp-roll-cap" name="max_daily_rollover_cap" type="text" class="input num" value="${periodExists && ap.max_daily_rollover_cap ? formatNominalInputValue(ap.max_daily_rollover_cap, { keepZero: false }) : ""}" placeholder="Contoh: 150.000" inputmode="decimal" data-nominal />
-              </div>
-              <div class="field field-full">
-                <label for="sp-prot">Dana Tabungan Dikunci (Rp)</label>
-                <input id="sp-prot" name="protected_savings_buffer" type="text" class="input num" value="${periodExists && ap.protected_savings_buffer ? formatNominalInputValue(ap.protected_savings_buffer, { keepZero: false }) : ""}" placeholder="Contoh: 500.000 (opsional)" inputmode="decimal" data-nominal />
-              </div>
-            </div>
-          </details>
-
-          <div class="form-actions" style="justify-content:space-between;flex-wrap:wrap;">
-            <button type="button" class="btn btn-subtle btn-sm" id="btn-toggle-visual-planner">
-              Buka Rencana Bulanan
-            </button>
-            <button type="submit" class="btn btn-primary btn-sm" ${ap.period_closed ? "disabled" : ""}>Simpan Target Budget</button>
-          </div>
-        </form>
-      </div>
-
-      <div class="card">
-        <div class="card-title-row">
-          <div>
-            <h2>Periode Tersimpan (${data.periods.length})</h2>
-            <p class="text-muted" style="font-size:0.8rem;margin-top:2px;">Kelola target budget bulan yang sudah pernah kamu simpan.</p>
-          </div>
-        </div>
-        ${
-          data.periods.length
-            ? `<div class="list-stack">
-                ${data.periods
-                  .map(
-                    (p) => `
-                  <div class="list-row" style="padding:10px 12px;">
-                    <div class="list-row-main">
-                      <div class="list-row-title">
-                        <span>${escapeHtml(p.label)}</span>
-                        <span class="badge ${p.period_closed ? "badge-neutral" : "badge-green"}">${p.period_closed ? "Tertutup" : "Terbuka"}</span>
-                      </div>
-                      <div class="list-row-sub">
-                        Bulanan ${escapeHtml(p.monthly_budget_formatted)} | Harian ${escapeHtml(p.default_daily_budget_formatted)}
-                      </div>
-                    </div>
-                    <div class="row-actions">
-                      <button type="button" class="btn btn-subtle btn-xs" data-edit-period="${p.year}-${p.month}" ${p.period_closed ? "disabled" : ""}>Edit</button>
-                      <button type="button" class="btn btn-danger-soft btn-xs" data-del-period="${p.year}-${p.month}" ${p.period_closed ? "disabled" : ""}>Hapus</button>
-                    </div>
-                  </div>
-                `
-                  )
-                  .join("")}
-              </div>`
-            : `<div class="empty-state" style="padding:20px;">
-                <p style="margin:0;">Belum ada target budget bulanan tersimpan. Isi form di samping untuk mulai mengatur budget pertamamu.</p>
-              </div>`
-        }
+        <button type="button" class="btn btn-primary btn-sm" id="btn-set-goto-budget-planner">Atur Budget Bulanan</button>
       </div>
     </section>
-
-    <section id="settings-planner-slot" class="section-block" hidden></section>
   `;
 
   subBody.querySelector("#btn-set-goto-wallets")?.addEventListener("click", () => {
     app.navigate("wallets", { walletSubTab: "accounts" });
+  });
+  subBody.querySelector("#btn-set-goto-budget-planner")?.addEventListener("click", () => {
+    app.navigate("budget", { budgetSubTab: "planner" });
   });
   subBody.querySelector("#btn-set-add-account")?.addEventListener("click", () => {
     openAccountEditor(null, { state, onSaved: () => app.refreshAll() });
@@ -565,88 +471,6 @@ function renderAccountsAndPeriodTab(subBody, data, walletData, app) {
     });
   });
   subBody.querySelector("#btn-settings-lock-now")?.addEventListener("click", () => app.handleLockNow());
-
-  let plannerMounted = false;
-  const plannerSlot = subBody.querySelector("#settings-planner-slot");
-  const togglePlannerBtn = subBody.querySelector("#btn-toggle-visual-planner");
-  togglePlannerBtn?.addEventListener("click", async () => {
-    if (!plannerSlot) return;
-    const willOpen = plannerSlot.hidden;
-    plannerSlot.hidden = !willOpen;
-    togglePlannerBtn.textContent = willOpen ? "Tutup Rencana Bulanan" : "Buka Rencana Bulanan";
-    if (willOpen && !plannerMounted) {
-      plannerMounted = true;
-      await renderBudgetPlanner(plannerSlot, app, { idPrefix: "set-bp" });
-    }
-  });
-
-  subBody.querySelector("#settings-period-form")?.addEventListener("submit", async (ev) => {
-    ev.preventDefault();
-    const fd = new FormData(ev.currentTarget);
-    const targetYear = Number(fd.get("year"));
-    const targetMonth = Number(fd.get("month"));
-    const monthlyVal = parseNominal(fd.get("monthly_budget"));
-    const dailyVal = parseNominal(fd.get("default_daily_budget"));
-    if (!monthlyVal || monthlyVal <= 0 || !dailyVal || dailyVal <= 0) {
-      showToast("Target bulanan dan budget harian wajib lebih dari Rp0.", { type: "error" });
-      return;
-    }
-    const maxRewRaw = String(fd.get("maximum_reward") || "").trim();
-    const rollCapRaw = String(fd.get("max_daily_rollover_cap") || "").trim();
-    const protRaw = String(fd.get("protected_savings_buffer") || "").trim();
-    const effStartRaw = String(fd.get("effective_start_date") || "").trim();
-    try {
-      const res = await api.saveBudgetPeriod(targetYear, targetMonth, {
-        monthly_budget: monthlyVal,
-        default_daily_budget: dailyVal,
-        savings_percentage: Number(fd.get("savings_percentage") || 80),
-        reward_percentage: Number(fd.get("reward_percentage") || 10),
-        next_month_buffer_percentage: Number(fd.get("next_month_buffer_percentage") || 10),
-        maximum_reward: maxRewRaw ? (parseNominal(maxRewRaw) ?? 0) : Number(ap.maximum_reward || 100000),
-        rollover_release_percentage: Number(fd.get("rollover_release_percentage") || 100),
-        max_daily_rollover_cap: rollCapRaw ? (parseNominal(rollCapRaw) ?? 0) : 0,
-        protected_savings_buffer: protRaw ? (parseNominal(protRaw) ?? 0) : 0,
-        effective_start_date: effStartRaw || null,
-        update_effective_start_date: true,
-      });
-      state.year = targetYear;
-      state.month = targetMonth;
-      showToast(res.message, { type: "success" });
-      await app.refreshAll();
-    } catch (err) {
-      showToast(err.message, { type: "error" });
-    }
-  });
-
-  subBody.querySelectorAll("[data-edit-period]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const [yStr, mStr] = btn.dataset.editPeriod.split("-");
-      const p = data.periods.find((item) => item.year === Number(yStr) && item.month === Number(mStr));
-      if (p) openBudgetPeriodEditor({ ...p, exists: true }, { onSaved: () => app.refreshAll() });
-    });
-  });
-
-  subBody.querySelectorAll("[data-del-period]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const [yStr, mStr] = btn.dataset.delPeriod.split("-");
-      const y = Number(yStr);
-      const m = Number(mStr);
-      const ok = await confirmDialog({
-        title: `Hapus target budget ${MONTHS_ID[m - 1]} ${y}?`,
-        message: "Target budget bulan ini akan dihapus. Transaksi yang sudah tercatat tidak ikut terhapus.",
-        okLabel: "Hapus Target",
-        danger: true,
-      });
-      if (!ok) return;
-      try {
-        const res = await api.deleteBudgetPeriod(y, m);
-        showToast(res.message, { type: "success" });
-        await app.refreshAll();
-      } catch (err) {
-        showToast(err.message, { type: "error" });
-      }
-    });
-  });
 }
 
 function renderSheetsExportTab(subBody, data, sync, syncBadgeClass, ap, app) {
@@ -683,7 +507,7 @@ function renderSheetsExportTab(subBody, data, sync, syncBadgeClass, ap, app) {
               sync.last_sync_at
                 ? `Sinkron terakhir: <strong>${escapeHtml(sync.last_sync_at)}</strong> (${escapeHtml(sync.last_sync_message || "")})`
                 : sync.configured
-                  ? "Siap sinkron 2 arah (10 tab otomatis termasuk Jatah Harian Custom, Pos Terkunci, dan Kekayaan)."
+                  ? "Siap sinkron 2 arah (10 tab otomatis termasuk Jatah Harian Custom, Tipe Budget Kategori, dan Kekayaan)."
                   : "Aplikasi berjalan lancar di SQLite lokal tanpa butuh koneksi Google Sheets."
             }
           </span>

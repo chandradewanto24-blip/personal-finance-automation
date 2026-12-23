@@ -154,11 +154,13 @@ class AiConfigSaveRequest(BaseModel):
 
 class CategoryCreateRequest(BaseModel):
     name: str
+    budget_scope: str = "daily"
 
 
 class CategoryUpdateRequest(BaseModel):
-    name: str
-    is_active: bool = True
+    name: str | None = None
+    is_active: bool | None = None
+    budget_scope: str | None = None
 
 
 class LockedPocketSaveRequest(BaseModel):

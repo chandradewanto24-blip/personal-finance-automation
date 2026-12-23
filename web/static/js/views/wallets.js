@@ -1,4 +1,4 @@
-/* Menu 4: Dompet Bersih (2 Sub-tab: Rekening | Cek Saldo, Kas 3 Lapis, & Drawer Mutasi m-Banking) */
+/* Menu 4: Dompet (2 Sub-tab: Rekening | Cek Saldo & Drawer Mutasi m-Banking) */
 
 import { api } from "../api.js";
 import {
@@ -6,9 +6,7 @@ import {
   openIncomeDrawer,
   openTransferDrawer,
 } from "../components/accountMutationsDrawer.js";
-import { renderCashThreeLayersCard } from "../components/cashLayersCard.js";
 import { openAccountEditor } from "../components/editors.js";
-import { openLockedPocketModal } from "../components/lockedPocketsPanel.js";
 import {
   closeDrawer,
   confirmDialog,
@@ -28,20 +26,15 @@ export async function renderWalletsView(container, app) {
     as_of_date: state.asOfDate,
   });
 
-  const ledger = data.ledger_summary;
-  const cashLayers = data.cash_three_layers || {};
   const subTab = state.walletSubTab === "reconcile" ? "reconcile" : "accounts";
   state.walletSubTab = subTab;
-  const walletFilter = state.walletFilter || "all";
+  const walletFilter = ["all", "liquid", "savings"].includes(state.walletFilter)
+    ? state.walletFilter
+    : "all";
   state.walletFilter = walletFilter;
 
   const activeAccounts = (data.accounts || []).filter((a) => a.is_active);
   const incomeSources = state.meta?.income_sources || ["Gaji Bulanan", "Bonus", "Cashback", "Lainnya"];
-  const pocketTypes = state.meta?.locked_pocket_types || [
-    { value: "savings_buffer", label: "Tabungan / Buffer" },
-    { value: "routine_obligation", label: "Kewajiban Rutin" },
-    { value: "other", label: "Lainnya" },
-  ];
 
   container.innerHTML = `
     <div class="page-header">
@@ -56,10 +49,6 @@ export async function renderWalletsView(container, app) {
       </div>
     </div>
 
-    <!-- Kas 3 Lapis (Single Source of Truth Backend) -->
-    <div id="wallets-cash-layers-slot"></div>
-
-    <!-- Submenu Dompet Bersih (2 Tab: Rekening | Cek Saldo) -->
     <section class="section-block card">
       <div class="card-title-row" style="margin-bottom:14px;">
         <div class="tabs-bar" role="tablist" aria-label="Menu Dompet">
@@ -70,22 +59,6 @@ export async function renderWalletsView(container, app) {
       <div id="wallet-sub-slot"></div>
     </section>
   `;
-
-  renderCashThreeLayersCard(container.querySelector("#wallets-cash-layers-slot"), cashLayers, {
-    title: "Kas 3 Lapis",
-    subtitle: "Total Saldo Dompet = Sisa Budget Operasional + Sisa Pos Terkunci + Dana Bebas Murni.",
-    onLockFund: () =>
-      openLockedPocketModal({
-        pocket: null,
-        cashLayers,
-        accounts: activeAccounts,
-        pocketTypes,
-        state,
-        onSaved: () => app.refreshAll(),
-      }),
-    onNavigateBudget: () => app.navigate("budget", { budgetSubTab: "planner" }),
-    onNavigatePockets: () => app.navigate("budget", { budgetSubTab: "pockets" }),
-  });
 
   container.querySelector("#btn-add-account")?.addEventListener("click", () => {
     openAccountEditor(null, { state, onSaved: () => app.refreshAll() });
@@ -126,7 +99,6 @@ function renderAccountsSubTab(slot, data, walletFilter, rootContainer, app) {
   const matchesFilter = (acc) => {
     if (walletFilter === "liquid") return ["bank", "ewallet", "cash"].includes(acc.account_type);
     if (walletFilter === "savings") return acc.account_type === "savings";
-    if (walletFilter === "reward") return acc.account_type === "reward_wallet";
     return true;
   };
   const filtered = (data.accounts || []).filter(matchesFilter);
@@ -163,9 +135,8 @@ function renderAccountsSubTab(slot, data, walletFilter, rootContainer, app) {
     <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:14px;">
       <div class="tabs-bar" role="group" aria-label="Filter jenis akun">
         <button type="button" class="tab-btn ${walletFilter === "all" ? "is-active" : ""}" data-af="all">Semua (${(data.accounts || []).length})</button>
-        <button type="button" class="tab-btn ${walletFilter === "liquid" ? "is-active" : ""}" data-af="liquid">Dana Cair</button>
+        <button type="button" class="tab-btn ${walletFilter === "liquid" ? "is-active" : ""}" data-af="liquid">Harian</button>
         <button type="button" class="tab-btn ${walletFilter === "savings" ? "is-active" : ""}" data-af="savings">Tabungan</button>
-        <button type="button" class="tab-btn ${walletFilter === "reward" ? "is-active" : ""}" data-af="reward">Reward</button>
       </div>
       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
         <button type="button" class="btn btn-subtle btn-xs" id="btn-run-automation">Proses Bunga/Biaya Sekarang</button>
@@ -176,9 +147,6 @@ function renderAccountsSubTab(slot, data, walletFilter, rootContainer, app) {
         ? `<div class="grid-auto-wallets">
             ${filtered
               .map((acc) => {
-                const lockedVal = Number(acc.locked_amount || 0);
-                const linkedCount = Number(acc.linked_pocket_count || 0);
-                const hasLockedSplit = lockedVal > 0 || linkedCount > 0;
                 const intSum = acc.interest_summary || {};
                 const hasInterest = Boolean(acc.interest_enabled && intSum.badge_text);
                 const hasAdminFee = Boolean(acc.admin_fee_enabled && Number(acc.monthly_admin_fee || 0) > 0);
@@ -195,17 +163,8 @@ function renderAccountsSubTab(slot, data, walletFilter, rootContainer, app) {
                   </div>
                 </div>
                 <div>
-                  <div class="metric-label">Saldo Asli Rekening</div>
+                  <div class="metric-label">Saldo Saat Ini</div>
                   <div class="wallet-balance num">${escapeHtml(acc.current_balance_formatted)}</div>
-                  ${
-                    hasLockedSplit
-                      ? `<div class="wallet-lock-split num">
-                          <span>Terkunci ${escapeHtml(acc.locked_amount_formatted)}</span>
-                          <span class="sep">|</span>
-                          <span class="${acc.is_free_deficit ? "text-neg" : "text-pos"}">Bebas ${escapeHtml(acc.free_amount_formatted)}</span>
-                        </div>`
-                      : ""
-                  }
                   <div class="text-muted" style="font-size:0.74rem;margin-top:4px;">
                     Saldo awal ${escapeHtml(acc.initial_balance_formatted)}
                     ${Number(acc.mutation_count ?? acc.reference_count ?? 0) > 0 ? ` | ${Number(acc.mutation_count ?? acc.reference_count ?? 0)} mutasi` : ""}

@@ -46,6 +46,7 @@ class Category:
     name: str
     transaction_type: str = "expense"
     is_active: bool = True
+    budget_scope: str = "daily"
     created_at: datetime | None = None
     updated_at: datetime | None = None
 
@@ -90,6 +91,7 @@ class Transaction:
     locked_pocket_id: int | None = None
     locked_pocket_name: str | None = None
     split_bill_id: int | None = None
+    category_budget_scope: str = "daily"
 
 
 @dataclass

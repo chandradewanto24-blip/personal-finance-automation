@@ -344,11 +344,14 @@ class PostgresCategoryRepository(CategoryRepository):
 
     @staticmethod
     def _row_to_model(row: dict[str, Any]) -> Category:
+        raw_scope = str(row.get("budget_scope") or "daily").strip().lower()
+        scope = "special" if raw_scope == "special" else "daily"
         return Category(
             id=int(row["id"]),
             name=str(row["name"]),
             transaction_type=str(row["transaction_type"]),
             is_active=bool(row["is_active"]),
+            budget_scope=scope,
             created_at=_as_dt(row.get("created_at")),
             updated_at=_as_dt(row.get("updated_at")),
         )
@@ -378,32 +381,58 @@ class PostgresCategoryRepository(CategoryRepository):
             row = cur.fetchone()
         return self._row_to_model(row) if row else None
 
-    def create(self, name: str, transaction_type: str = "expense") -> Category:
+    def create(
+        self,
+        name: str,
+        transaction_type: str = "expense",
+        *,
+        budget_scope: str = "daily",
+    ) -> Category:
         now = _utc_now()
+        clean_scope = "special" if str(budget_scope or "").strip().lower() == "special" else "daily"
         with self._cm.cursor() as cur:
             cur.execute(
                 """
-                INSERT INTO public.categories (name, transaction_type, is_active, created_at, updated_at)
-                VALUES (%s, %s, TRUE, %s, %s)
+                INSERT INTO public.categories (name, transaction_type, budget_scope, is_active, created_at, updated_at)
+                VALUES (%s, %s, %s, TRUE, %s, %s)
                 RETURNING *;
                 """,
-                (name.strip(), transaction_type, now, now),
+                (name.strip(), transaction_type, clean_scope, now, now),
             )
             row = cur.fetchone()
         assert row is not None
         return self._row_to_model(row)
 
-    def update(self, category_id: int, *, name: str, is_active: bool) -> Category:
+    def update(
+        self,
+        category_id: int,
+        *,
+        name: str,
+        is_active: bool,
+        budget_scope: str | None = None,
+    ) -> Category:
         with self._cm.cursor() as cur:
-            cur.execute(
-                """
-                UPDATE public.categories
-                SET name = %s, is_active = %s, updated_at = %s
-                WHERE id = %s
-                RETURNING *;
-                """,
-                (name.strip(), is_active, _utc_now(), category_id),
-            )
+            if budget_scope is not None:
+                clean_scope = "special" if str(budget_scope).strip().lower() == "special" else "daily"
+                cur.execute(
+                    """
+                    UPDATE public.categories
+                    SET name = %s, is_active = %s, budget_scope = %s, updated_at = %s
+                    WHERE id = %s
+                    RETURNING *;
+                    """,
+                    (name.strip(), is_active, clean_scope, _utc_now(), category_id),
+                )
+            else:
+                cur.execute(
+                    """
+                    UPDATE public.categories
+                    SET name = %s, is_active = %s, updated_at = %s
+                    WHERE id = %s
+                    RETURNING *;
+                    """,
+                    (name.strip(), is_active, _utc_now(), category_id),
+                )
             row = cur.fetchone()
         if row is None:
             raise LookupError(f"Kategori ID {category_id} tidak ditemukan.")
@@ -555,7 +584,7 @@ class PostgresTransactionRepository(TransactionRepository):
     """Implementasi PostgreSQL / Supabase untuk `transactions`."""
 
     _BASE_SELECT = """
-        SELECT t.*, c.name AS category_name, a.name AS account_name, lp.name AS locked_pocket_name
+        SELECT t.*, c.name AS category_name, COALESCE(c.budget_scope, 'daily') AS category_budget_scope, a.name AS account_name, lp.name AS locked_pocket_name
         FROM public.transactions t
         LEFT JOIN public.categories c ON c.id = t.category_id
         LEFT JOIN public.accounts a ON a.id = t.account_id
@@ -567,6 +596,8 @@ class PostgresTransactionRepository(TransactionRepository):
 
     @staticmethod
     def _row_to_model(row: dict[str, Any]) -> Transaction:
+        raw_cat_scope = str(row.get("category_budget_scope") or "daily").strip().lower()
+        cat_scope = "special" if raw_cat_scope == "special" else "daily"
         return Transaction(
             id=int(row["id"]),
             transaction_date=_as_date(row["transaction_date"]),
@@ -594,6 +625,7 @@ class PostgresTransactionRepository(TransactionRepository):
             split_bill_id=(
                 int(row["split_bill_id"]) if row.get("split_bill_id") is not None else None
             ),
+            category_budget_scope=cat_scope,
         )
 
     def create(self, transaction: Transaction) -> Transaction:

@@ -33,7 +33,6 @@ const WEALTH_TITLES = {
   networth: "Kekayaan Bersih",
   cashflow: "Arus Kas",
   progress: "Progress Bulanan",
-  checkup: "Financial Checkup",
 };
 
 const MENU_ORDER = ["dashboard", "budget", "transactions", "wallets", "settings"];
@@ -41,11 +40,11 @@ const MENU_ORDER = ["dashboard", "budget", "transactions", "wallets", "settings"
 const state = {
   appMode: "daily", // "daily" | "wealth"
   activeMenu: "dashboard",
-  wealthTab: "networth", // "networth" | "cashflow" | "progress" | "checkup"
+  wealthTab: "networth", // "networth" | "cashflow" | "progress"
   dashboardTab: "summary",
-  budgetSubTab: "calendar", // "calendar" | "planner" | "pockets"
+  budgetSubTab: "calendar", // "calendar" | "planner"
   categorySort: "spent", // "spent" | "allocated"
-  walletFilter: "all", // "all" | "liquid" | "savings" | "reward"
+  walletFilter: "all", // "all" | "liquid" | "savings"
   txSubTab: "history", // "history" | "talangan" | "split_bills"
   talanganFilter: "open",
   debtDirection: "all", // "all" | "receivable" | "payable"
@@ -247,7 +246,7 @@ function updateShellChrome() {
   }
   const subEl = document.getElementById("sidebar-mode-sub");
   if (subEl) {
-    subEl.textContent = isWealth ? "Kekayaan & Checkup" : "Kontrol Budget Harian";
+    subEl.textContent = isWealth ? "Kekayaan Bersih" : "Kontrol Budget Harian";
   }
 
   // Mode Switcher active state
@@ -411,9 +410,9 @@ const app = {
   },
 
   async setWealthTab(tab) {
-    if (!["networth", "cashflow", "progress", "checkup"].includes(tab)) return;
+    const nextTab = ["networth", "cashflow", "progress"].includes(tab) ? tab : "networth";
     state.appMode = "wealth";
-    state.wealthTab = tab;
+    state.wealthTab = nextTab;
     closeDrawer();
     await renderCurrentView();
     window.scrollTo({ top: 0, behavior: "instant" });
@@ -428,7 +427,9 @@ const app = {
     state.appMode = "daily";
     state.activeMenu = targetMenu;
     if (options.dashboardTab) state.dashboardTab = options.dashboardTab;
-    if (options.budgetSubTab) state.budgetSubTab = options.budgetSubTab;
+    if (options.budgetSubTab) {
+      state.budgetSubTab = options.budgetSubTab === "pockets" ? "planner" : options.budgetSubTab;
+    }
     if (options.txSubTab) {
       if (options.txSubTab === "recurring") {
         state.activeMenu = "settings";
@@ -437,14 +438,24 @@ const app = {
         state.txSubTab = options.txSubTab;
       }
     }
+    if (options.txKind !== undefined) {
+      state.txFilters = {
+        ...state.txFilters,
+        kind: options.txKind,
+        category_id: "",
+        search: "",
+      };
+    }
+    if (options.txFilters && typeof options.txFilters === "object") {
+      state.txFilters = { ...state.txFilters, ...options.txFilters };
+    }
     if (options.settingsSubTab) state.settingsSubTab = options.settingsSubTab;
     if (options.reconcileAccountId !== undefined) state.reconcileAccountId = options.reconcileAccountId;
     const targetWalletSubtab = options.walletSubTab || (targetMenu === "wallets" ? options.subtab : null);
     if (targetWalletSubtab) {
-      // Deep link dari Dompet -> Pos Terkunci / Utang / Split Bill langsung diarahkan ke rumah barunya
       if (targetWalletSubtab === "pockets") {
         state.activeMenu = "budget";
-        state.budgetSubTab = "pockets";
+        state.budgetSubTab = "planner";
       } else if (targetWalletSubtab === "debts") {
         state.activeMenu = "transactions";
         state.txSubTab = "talangan";
@@ -455,7 +466,9 @@ const app = {
         state.walletSubTab = targetWalletSubtab;
       }
     }
-    if (options.walletFilter) state.walletFilter = options.walletFilter;
+    if (options.walletFilter) {
+      state.walletFilter = options.walletFilter === "reward" ? "all" : options.walletFilter;
+    }
     if (options.debtDirection) state.debtDirection = options.debtDirection;
     if (options.debtStatus) state.debtStatus = options.debtStatus;
     if (options.debtViewMode) state.debtViewMode = options.debtViewMode;
@@ -498,7 +511,7 @@ const app = {
     const ok = await confirmDialog({
       title: "Reset semua angka ke 0?",
       message:
-        "Seluruh akun, saldo awal, transaksi, talangan, aset kekayaan, target finansial, dan target budget akan dikosongkan ke 0. Halaman tetap kosong walau di-refresh.",
+        "Seluruh akun, saldo awal, transaksi, utang & piutang, aset kekayaan, target finansial, dan target budget akan dikosongkan ke 0. Halaman tetap kosong walau di-refresh.",
       okLabel: "Ya, Reset ke 0",
       danger: true,
     });
@@ -517,7 +530,7 @@ const app = {
     const ok = await confirmDialog({
       title: "Isi data contoh simulasi?",
       message:
-        "Database lokal akan diisi 4 bulan data contoh lengkap (budget, alokasi kategori, talangan, dompet, aset kekayaan, utang, target finansial, dan snapshot Net Worth).",
+        "Database lokal akan diisi 4 bulan data contoh lengkap (budget, alokasi kategori, utang & piutang, dompet, aset kekayaan, utang, target finansial, dan snapshot Net Worth).",
       okLabel: "Isi Data Contoh",
       danger: false,
     });

@@ -485,7 +485,7 @@ export async function openAccountMutationsDrawer({
         bodyEl.querySelector("#mut-btn-clean-orphans")?.addEventListener("click", async () => {
           const ok = await confirmDialog({
             title: "Bersihkan Data Sisa Split Bill?",
-            message: `${orphanCount} catatan Talangan/Piutang sisa (${res.orphan_total_formatted || "Rp0"}) di rekening ${acc.name} akan dihapus dan saldo otomatis dipulihkan.`,
+            message: `${orphanCount} catatan Utang & Piutang sisa (${res.orphan_total_formatted || "Rp0"}) di rekening ${acc.name} akan dihapus dan saldo otomatis dipulihkan.`,
             okLabel: "Bersihkan",
             danger: true,
           });
@@ -685,9 +685,9 @@ export async function openAccountMutationsDrawer({
               Boolean(m.split_bill_id) &&
               !m.is_orphan;
             const ok = await confirmDialog({
-              title: isLiveSplitBill ? "Hapus Split Bill ini beserta seluruh talangan?" : `Hapus ${m.badge}?`,
+              title: isLiveSplitBill ? "Hapus Split Bill ini beserta seluruh Utang & Piutang?" : `Hapus ${m.badge}?`,
               message: isLiveSplitBill
-                ? "Induk Split Bill, porsi pengeluaran pribadi, seluruh catatan Talangan/Piutang teman, dan semua jejak mutasinya akan dihapus tuntas."
+                ? "Induk Split Bill, porsi pengeluaran pribadi, seluruh catatan Utang & Piutang teman, dan semua jejak mutasinya akan dihapus tuntas."
                 : "Saldo rekening terkait akan otomatis dihitung ulang.",
               okLabel: "Hapus",
               danger: true,

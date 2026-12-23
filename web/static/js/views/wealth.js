@@ -56,7 +56,11 @@ function mergeWealthCategories(defaultsList, customCategories, entityType, paren
 
 export async function renderWealthView(container, app) {
   const { state } = app;
-  const activeTab = state.wealthTab || "networth";
+  let activeTab = state.wealthTab || "networth";
+  if (!["networth", "cashflow", "progress"].includes(activeTab)) {
+    activeTab = "networth";
+    state.wealthTab = "networth";
+  }
 
   const data = await api.getWealthOverview({
     year: state.year,
@@ -67,16 +71,15 @@ export async function renderWealthView(container, app) {
   container.innerHTML = `
     <div class="page-header">
       <div>
-        <h1>Kekayaan & Financial Checkup</h1>
+        <h1>Kekayaan Bersih</h1>
         <p class="page-header-sub">
-          Evaluasi kekayaan bersih, aset, piutang/utang aktif, progress bulanan, dan 6 rasio keuangan (${escapeHtml(data.month_label)}).
+          Evaluasi kekayaan bersih, aset, piutang/utang aktif, arus kas, dan progress bulanan (${escapeHtml(data.month_label)}).
         </p>
       </div>
       <div class="tabs-bar wealth-subtabs" role="tablist" aria-label="Submenu Mode Kekayaan">
         <button type="button" class="tab-btn ${activeTab === "networth" ? "is-active" : ""}" data-wsub="networth" id="tab-wealth-networth">Kekayaan Bersih</button>
         <button type="button" class="tab-btn ${activeTab === "cashflow" ? "is-active" : ""}" data-wsub="cashflow" id="tab-wealth-cashflow">Arus Kas</button>
         <button type="button" class="tab-btn ${activeTab === "progress" ? "is-active" : ""}" data-wsub="progress" id="tab-wealth-progress">Progress Bulanan</button>
-        <button type="button" class="tab-btn ${activeTab === "checkup" ? "is-active" : ""}" data-wsub="checkup" id="tab-wealth-checkup">Financial Checkup</button>
       </div>
     </div>
 
@@ -94,8 +97,6 @@ export async function renderWealthView(container, app) {
     renderCashFlowTab(body, data, app);
   } else if (activeTab === "progress") {
     renderProgressTab(body, data, app);
-  } else if (activeTab === "checkup") {
-    renderCheckupTab(body, data, app);
   } else {
     renderNetWorthTab(body, data, app);
   }
@@ -203,7 +204,6 @@ function renderCashFlowTab(body, data, app) {
           <h2>Diagram Aliran Uang</h2>
           <p class="text-muted" style="font-size:0.78rem;margin-top:2px;">${escapeHtml(cf.summary_note || "")}</p>
         </div>
-        <button type="button" class="btn btn-subtle btn-sm" id="btn-cf-assumptions">Atur Asumsi Bulanan</button>
       </div>
       <div id="cashflow-diagram-slot"></div>
     </section>
@@ -233,7 +233,6 @@ function renderCashFlowTab(body, data, app) {
   `;
 
   renderCashFlowDiagram(body.querySelector("#cashflow-diagram-slot"), cf);
-  body.querySelector("#btn-cf-assumptions")?.addEventListener("click", () => app.setWealthTab("checkup"));
 }
 
 function renderNetWorthTab(body, data, app) {
@@ -394,7 +393,7 @@ function renderNetWorthTab(body, data, app) {
       <div class="card-title-row">
         <div>
           <h2>Target Finansial</h2>
-          <p class="text-muted" style="font-size:0.78rem;margin-top:2px;">Tambah dana langsung ke target atau tautkan ke dompet, Pos Terkunci, atau aset.</p>
+          <p class="text-muted" style="font-size:0.78rem;margin-top:2px;">Tambah dana langsung ke target atau tautkan ke dompet atau aset.</p>
         </div>
         <button type="button" class="btn btn-primary btn-xs" id="btn-add-goal">+ Tambah Target</button>
       </div>
@@ -411,7 +410,7 @@ function renderNetWorthTab(body, data, app) {
             <span class="badge badge-neutral">Read-only</span>
           </div>
           <p class="text-muted" style="font-size:0.78rem;margin-top:4px;">
-            Saldo rekening Mode Harian & posisi bersih Utang/Piutang aktif otomatis masuk ke Net Worth & 6 rasio Checkup. Tidak perlu input ulang atau duplikat di aset manual (saham/reksa dana/emas tetap di Aset Investasi).
+            Saldo rekening Mode Harian & posisi bersih Utang & Piutang aktif otomatis masuk ke Net Worth. Tidak perlu input ulang atau duplikat di aset manual (saham/reksa dana/emas tetap di Aset Investasi).
           </p>
         </div>
         <strong class="num" style="font-size:1.05rem;">${escapeHtml(nw.cash_assets_formatted)}</strong>
@@ -1641,12 +1640,11 @@ function openGoalEditorDrawer(item, { state, data, goalCats, onSaved }) {
     { label: "Liburan", name: "Liburan", category: "Liburan", target: null },
   ];
   const accounts = data.cash_accounts || [];
-  const pockets = data.locked_pockets || [];
   const assets = data.assets || [];
 
   openDrawer({
     title: isEdit ? `Edit Target: ${item.name}` : "Tambah Target Finansial",
-    subtitle: "Atur target, kategori custom, atau tautkan ke dompet, Pos Terkunci, atau aset tertentu.",
+    subtitle: "Atur target, kategori custom, atau tautkan ke dompet atau aset tertentu.",
     html: `
       <form id="drawer-goal-form">
         ${
@@ -1694,13 +1692,6 @@ function openGoalEditorDrawer(item, { state, data, goalCats, onSaved }) {
             <select id="gl-link-acc" name="linked_account_id" class="select">
               <option value="">(Tidak ditautkan)</option>
               ${accounts.map((a) => `<option value="${a.id}" ${a.id === item?.linked_account_id ? "selected" : ""}>${escapeHtml(a.name)}</option>`).join("")}
-            </select>
-          </div>
-          <div class="field">
-            <label for="gl-link-pocket">Tautkan Pos Terkunci (Opsional)</label>
-            <select id="gl-link-pocket" name="linked_pocket_id" class="select">
-              <option value="">(Tidak ditautkan)</option>
-              ${pockets.map((p) => `<option value="${p.id}" ${p.id === item?.linked_pocket_id ? "selected" : ""}>${escapeHtml(p.name)}</option>`).join("")}
             </select>
           </div>
           <div class="field">
@@ -1782,7 +1773,7 @@ function openGoalEditorDrawer(item, { state, data, goalCats, onSaved }) {
             target_date: String(fd.get("target_date") || "").trim() || null,
             notes: String(fd.get("notes") || ""),
             linked_account_id: fd.get("linked_account_id") ? Number(fd.get("linked_account_id")) : null,
-            linked_pocket_id: fd.get("linked_pocket_id") ? Number(fd.get("linked_pocket_id")) : null,
+            linked_pocket_id: item?.linked_pocket_id ?? null,
             linked_asset_id: fd.get("linked_asset_id") ? Number(fd.get("linked_asset_id")) : null,
           };
           const res = isEdit

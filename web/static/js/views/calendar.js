@@ -114,7 +114,7 @@ export async function renderCalendarView(container, app, { embeddedInBudget = fa
     ${
       !data.period_exists
         ? `<div class="callout callout-warn" style="margin-bottom:14px;">
-            Target budget <b>${escapeHtml(data.month_label)}</b> belum diatur (Rp0). Kamu tetap bisa ketuk tanggal atau atur target dulu di tab <b>Rencana Bulanan</b>.
+            Target budget <b>${escapeHtml(data.month_label)}</b> belum diatur (Rp0). Kamu tetap bisa ketuk tanggal atau atur target dulu di tab <b>Atur Budget</b>.
           </div>`
         : ""
     }
@@ -495,8 +495,8 @@ async function openCalendarDayDrawer(dateStr, calContainer, app, embeddedInBudge
             <div class="list-row-main">
               <div class="list-row-title">
                 <span>${escapeHtml(tx.description || tx.category_name)}</span>
-                ${tx.is_reward ? '<span class="badge badge-amber">Reward</span>' : ""}
-                ${tx.locked_pocket_id || tx.locked_pocket_name ? `<span class="badge badge-neutral">Pos: ${escapeHtml(tx.locked_pocket_name || "Terkunci")}</span>` : ""}
+                ${tx.category_budget_scope === "special" ? '<span class="badge badge-amber">Budget Khusus</span>' : ""}
+                ${tx.is_reward ? '<span class="badge badge-neutral">Di luar jatah harian</span>' : ""}
                 ${tx.split_bill_id ? '<span class="badge badge-teal">Split Bill</span>' : ""}
               </div>
               <div class="list-row-sub">${escapeHtml(tx.category_name)} | ${escapeHtml(tx.account_name)}</div>
@@ -630,7 +630,7 @@ async function openCalendarDayDrawer(dateStr, calContainer, app, embeddedInBudge
         <h3 style="margin-bottom:10px;">Tambah Pengeluaran di Tanggal Ini</h3>
         ${
           dayData.period_closed
-            ? '<div class="callout">Bulan ini sudah ditutup. Buka kembali periode di Dashboard (Analitik & Reward) jika ingin menambah transaksi.</div>'
+            ? '<div class="callout">Bulan ini sudah ditutup. Buka kembali periode di Dashboard (Analitik) jika ingin menambah transaksi.</div>'
             : `
           <form id="drawer-cal-add-form">
             <div class="form-grid">
@@ -651,22 +651,6 @@ async function openCalendarDayDrawer(dateStr, calContainer, app, embeddedInBudge
                   ${accounts.map((a) => `<option value="${a.id}">${escapeHtml(a.name)}</option>`).join("")}
                 </select>
               </div>
-              ${
-                (state.meta?.locked_pockets || []).length
-                  ? `<div class="field field-full">
-                      <label for="cal-add-pocket">Ambil dari Pos Terkunci (Opsional)</label>
-                      <select id="cal-add-pocket" name="locked_pocket_id" class="select">
-                        <option value="">Tidak (pakai budget harian)</option>
-                        ${(state.meta?.locked_pockets || [])
-                          .map(
-                            (p) =>
-                              `<option value="${p.id}">${escapeHtml(p.name)} (Sisa ${escapeHtml(p.remaining_amount_formatted)})</option>`
-                          )
-                          .join("")}
-                      </select>
-                    </div>`
-                  : ""
-              }
               <div class="field field-full">
                 <label for="cal-add-desc">Catatan</label>
                 <input id="cal-add-desc" name="description" type="text" class="input" placeholder="Contoh: Makan siang" />
@@ -674,7 +658,7 @@ async function openCalendarDayDrawer(dateStr, calContainer, app, embeddedInBudge
               <div class="field field-full">
                 <label class="checkbox-row">
                   <input type="checkbox" name="is_reward" />
-                  <span>Pakai dana Reward (di luar budget harian)</span>
+                  <span>Di luar jatah harian</span>
                 </label>
               </div>
             </div>
@@ -842,7 +826,6 @@ async function openCalendarDayDrawer(dateStr, calContainer, app, embeddedInBudge
             amount: String(fd.get("amount") || ""),
             category_id: fd.get("category_id") ? Number(fd.get("category_id")) : null,
             account_id: fd.get("account_id") ? Number(fd.get("account_id")) : null,
-            locked_pocket_id: fd.get("locked_pocket_id") ? Number(fd.get("locked_pocket_id")) : null,
             description: String(fd.get("description") || ""),
             is_reward: fd.get("is_reward") === "on",
             is_complete: true,

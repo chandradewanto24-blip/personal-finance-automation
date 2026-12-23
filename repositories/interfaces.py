@@ -98,12 +98,25 @@ class CategoryRepository(ABC):
         """Mengambil kategori berdasarkan nama."""
 
     @abstractmethod
-    def create(self, name: str, transaction_type: str = "expense") -> Category:
+    def create(
+        self,
+        name: str,
+        transaction_type: str = "expense",
+        *,
+        budget_scope: str = "daily",
+    ) -> Category:
         """Membuat kategori baru."""
 
     @abstractmethod
-    def update(self, category_id: int, *, name: str, is_active: bool) -> Category:
-        """Memperbarui nama dan status aktif kategori."""
+    def update(
+        self,
+        category_id: int,
+        *,
+        name: str,
+        is_active: bool,
+        budget_scope: str | None = None,
+    ) -> Category:
+        """Memperbarui nama, status aktif, dan tipe budget kategori."""
 
     @abstractmethod
     def count_usage(self, category_id: int) -> int:

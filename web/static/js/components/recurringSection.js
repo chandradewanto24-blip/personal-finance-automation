@@ -29,7 +29,7 @@ export async function renderRecurringSection(subBody, app) {
         <div>
           <h2 style="margin-bottom:2px;">Transaksi Rutin & Tagihan (${escapeHtml(res.month_label || "")})</h2>
           <p class="text-muted" style="font-size:0.8rem;">
-            Catat tagihan kos, internet, langganan, gaji, atau setoran Pos Terkunci dalam 1 klik tanpa dobel catat.
+            Catat tagihan kos, internet, langganan, atau gaji rutin dalam 1 klik tanpa dobel catat.
           </p>
         </div>
         <button type="button" class="btn btn-primary btn-sm" id="btn-add-recurring">+ Tambah Template Rutin</button>
@@ -201,9 +201,9 @@ function openRecurringTemplateDrawer(tpl, { state, categories, accounts, pockets
           <div class="field">
             <label for="rec-type">Tipe</label>
             <select id="rec-type" name="tx_type" class="select">
-              <option value="pengeluaran" ${initType === "pengeluaran" ? "selected" : ""}>Pengeluaran Budget Harian</option>
+              <option value="pengeluaran" ${initType === "pengeluaran" ? "selected" : ""}>Pengeluaran</option>
               <option value="pemasukan" ${initType === "pemasukan" ? "selected" : ""}>Pemasukan Dompet</option>
-              <option value="pos_terkunci" ${initType === "pos_terkunci" ? "selected" : ""}>Pos Terkunci (Setor / Tagihan)</option>
+              ${initType === "pos_terkunci" ? '<option value="pos_terkunci" selected>Pos Lama (Tersimpan)</option>' : ""}
             </select>
           </div>
           <div class="field">
@@ -248,18 +248,6 @@ function openRecurringTemplateDrawer(tpl, { state, categories, accounts, pockets
                 .join("")}
             </select>
           </div>
-          <div class="field" id="rec-pocket-wrap">
-            <label for="rec-pocket">Pos Terkunci Tujuan</label>
-            <select id="rec-pocket" name="locked_pocket_id" class="select">
-              <option value="">-- Pilih Pos Terkunci --</option>
-              ${pockets
-                .map(
-                  (p) =>
-                    `<option value="${p.id}" ${Number(tpl?.locked_pocket_id) === Number(p.id) ? "selected" : ""}>${escapeHtml(p.name)}</option>`
-                )
-                .join("")}
-            </select>
-          </div>
           <div class="field field-full">
             <label for="rec-notes">Catatan (Opsional)</label>
             <input id="rec-notes" name="notes" type="text" class="input" value="${escapeHtml(tpl?.notes || "")}" placeholder="Contoh: Transfer ke pemilik kos" />
@@ -282,13 +270,11 @@ function openRecurringTemplateDrawer(tpl, { state, categories, accounts, pockets
       const typeSel = panel.querySelector("#rec-type");
       const catWrap = panel.querySelector("#rec-cat-wrap");
       const srcWrap = panel.querySelector("#rec-src-wrap");
-      const pocketWrap = panel.querySelector("#rec-pocket-wrap");
 
       const syncTypeFields = () => {
         const val = typeSel.value;
         catWrap.style.display = val === "pengeluaran" || val === "pos_terkunci" ? "" : "none";
         srcWrap.style.display = val === "pemasukan" ? "" : "none";
-        pocketWrap.style.display = val === "pos_terkunci" ? "" : "none";
       };
       syncTypeFields();
       typeSel.addEventListener("change", syncTypeFields);
@@ -307,7 +293,7 @@ function openRecurringTemplateDrawer(tpl, { state, categories, accounts, pockets
           due_day: Number(fd.get("due_day") || 1),
           account_id: fd.get("account_id") ? Number(fd.get("account_id")) : null,
           category_id: needsCat && fd.get("category_id") ? Number(fd.get("category_id")) : null,
-          locked_pocket_id: txType === "pos_terkunci" && fd.get("locked_pocket_id") ? Number(fd.get("locked_pocket_id")) : null,
+          locked_pocket_id: txType === "pos_terkunci" ? (tpl?.locked_pocket_id ? Number(tpl.locked_pocket_id) : null) : null,
           income_source: txType === "pemasukan" ? String(fd.get("income_source") || "Lainnya") : "Lainnya",
           notes: String(fd.get("notes") || ""),
           is_active: form.querySelector("#rec-active").checked,

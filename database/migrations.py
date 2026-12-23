@@ -1365,6 +1365,22 @@ def _apply_migration_010_category_keywords(conn: sqlite3.Connection) -> None:
     )
 
 
+def _apply_migration_011_category_budget_scope(conn: sqlite3.Connection) -> None:
+    """Migrasi 011: Tambah kolom budget_scope ('daily' | 'special') pada tabel categories secara idempotent."""
+    existing_cols = {
+        str(row["name"])
+        for row in conn.execute("PRAGMA table_info(categories);").fetchall()
+    }
+    if "budget_scope" not in existing_cols:
+        conn.execute(
+            """
+            ALTER TABLE categories
+            ADD COLUMN budget_scope TEXT NOT NULL DEFAULT 'daily'
+                CHECK (budget_scope IN ('daily', 'special'));
+            """
+        )
+
+
 PYTHON_MIGRATIONS: tuple[tuple[str, str, object], ...] = (
     ("002", "add_period_closing_fields", _apply_migration_002_period_closing),
     ("003", "add_phase2_ledger_and_automation", _apply_migration_003_phase2_ledger),
@@ -1375,6 +1391,7 @@ PYTHON_MIGRATIONS: tuple[tuple[str, str, object], ...] = (
     ("008", "automation_recurring_and_recon_fix", _apply_migration_008_automation_recurring_and_recon_fix),
     ("009", "session2_dynamic_daily_overrides", _apply_migration_009_session2_features),
     ("010", "session3_category_keywords", _apply_migration_010_category_keywords),
+    ("011", "add_category_budget_scope", _apply_migration_011_category_budget_scope),
 )
 
 

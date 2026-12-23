@@ -461,11 +461,14 @@ def serialize_period(period: BudgetPeriod, *, exists: bool = True) -> dict[str, 
 
 
 def serialize_category(cat: Category) -> dict[str, Any]:
+    scope = "special" if getattr(cat, "budget_scope", "daily") == "special" else "daily"
     return {
         "id": cat.id,
         "name": cat.name,
         "transaction_type": cat.transaction_type,
         "is_active": bool(cat.is_active),
+        "budget_scope": scope,
+        "budget_scope_label": "Budget Khusus" if scope == "special" else "Harian",
     }
 
 
@@ -727,6 +730,7 @@ def serialize_transaction(tx: Transaction) -> dict[str, Any]:
         "amount_formatted": format_rupiah(amt),
         "category_id": tx.category_id,
         "category_name": tx.category_name or "Tanpa Kategori",
+        "category_budget_scope": "special" if getattr(tx, "category_budget_scope", "daily") == "special" else "daily",
         "account_id": tx.account_id,
         "account_name": tx.account_name or "Tanpa Akun",
         "locked_pocket_id": getattr(tx, "locked_pocket_id", None),
