@@ -4,6 +4,7 @@ import { api } from "../api.js";
 import { openAccountMutationsDrawer } from "../components/accountMutationsDrawer.js";
 import { renderCashThreeLayersCard } from "../components/cashLayersCard.js";
 import { openCategoryDetailDrawer } from "../components/categoryDrawer.js";
+import { openDebtFormDrawer } from "../components/debtLedger.js";
 import { openBudgetPeriodEditor } from "../components/editors.js";
 import { openLockedPocketModal } from "../components/lockedPocketsPanel.js";
 import { renderQuickInputWidget } from "../components/quickInput.js";
@@ -159,6 +160,14 @@ function renderDashboardSummaryTab(body, data, rootContainer, app) {
           <span class="hero-metric-val">${escapeHtml(hero.usable_opening_formatted)}</span>
         </div>
       </div>
+    </section>
+
+    <!-- Aksi Cepat Harian (1-2 Klik dari Layar Utama) -->
+    <section class="daily-action-strip" aria-label="Aksi cepat harian">
+      <button type="button" class="daily-action-btn is-primary" id="btn-dash-act-expense">+ Pengeluaran</button>
+      <button type="button" class="daily-action-btn" id="btn-dash-act-income">+ Pemasukan</button>
+      <button type="button" class="daily-action-btn" id="btn-dash-act-transfer">Transfer</button>
+      <button type="button" class="daily-action-btn" id="btn-dash-act-debt">Utang / Piutang</button>
     </section>
 
     ${
@@ -496,6 +505,24 @@ function renderDashboardSummaryTab(body, data, rootContainer, app) {
   });
   body.querySelector("#btn-hero-edit-target")?.addEventListener("click", () => {
     openBudgetPeriodEditor(data.period, { onSaved: () => app.refreshAll() });
+  });
+  body.querySelector("#btn-dash-act-expense")?.addEventListener("click", () => {
+    app.openQuickAdd({ initialTab: "expense" });
+  });
+  body.querySelector("#btn-dash-act-income")?.addEventListener("click", () => {
+    app.openQuickAdd({ initialTab: "income" });
+  });
+  body.querySelector("#btn-dash-act-transfer")?.addEventListener("click", () => {
+    app.openQuickAdd({ initialTab: "transfer" });
+  });
+  body.querySelector("#btn-dash-act-debt")?.addEventListener("click", () => {
+    openDebtFormDrawer({
+      state,
+      accounts: state.meta?.accounts || [],
+      categories: state.meta?.categories || [],
+      knownPeople: state.meta?.known_people || [],
+      onSaved: () => app.refreshAll(),
+    });
   });
 
   renderQuickInputWidget(body.querySelector("#dash-quick-input-slot"), {

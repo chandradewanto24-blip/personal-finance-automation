@@ -27,7 +27,7 @@ export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = 
   const minDate = `${data.year}-${mm}-01`;
   const maxDate = `${data.year}-${mm}-${String(data.days_in_month).padStart(2, "0")}`;
 
-  let fundingMode = data.funding_mode === "auto_accounts" ? "auto_accounts" : "manual";
+  let fundingMode = data.funding_mode === "accounts" ? "accounts" : "manual";
   let manualMonthly = Number(period.monthly_budget || 0);
   let manualDaily = Number(period.default_daily_budget || 0);
   let effStartDate = data.effective_start_date || period.effective_start_date || "";
@@ -54,10 +54,14 @@ export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = 
     return Math.max(1, Number(data.days_in_month || 30) - dayNum + 1);
   }
 
+  function freeBaseOfSource(s) {
+    return Math.max(0, Number(s.available_free_balance ?? s.current_balance ?? 0));
+  }
+
   function currentMonthlyTotal() {
-    if (fundingMode === "auto_accounts") {
+    if (fundingMode === "accounts") {
       return srcList.reduce(
-        (acc, s) => acc + Math.max(0, Number(s.current_balance || 0)) * (Number(s.percentage || 0) / 100),
+        (acc, s) => acc + freeBaseOfSource(s) * (Number(s.percentage || 0) / 100),
         0
       );
     }
@@ -65,7 +69,7 @@ export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = 
   }
 
   function currentDailyBase(monthlyTot, activeDays) {
-    if (fundingMode === "auto_accounts") {
+    if (fundingMode === "accounts") {
       return Math.round((monthlyTot / Math.max(1, activeDays)) * 100) / 100;
     }
     return manualDaily > 0 ? manualDaily : Math.round((monthlyTot / Math.max(1, activeDays)) * 100) / 100;
@@ -100,7 +104,7 @@ export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = 
           <label>Metode Target Bulanan</label>
           <div class="tabs-bar" role="group" aria-label="Metode sumber dana">
             <button type="button" class="tab-btn ${fundingMode === "manual" ? "is-active" : ""}" data-bp-mode="manual" ${isClosed ? "disabled" : ""}>Input Nominal</button>
-            <button type="button" class="tab-btn ${fundingMode === "auto_accounts" ? "is-active" : ""}" data-bp-mode="auto_accounts" ${isClosed ? "disabled" : ""}>Tarik dari Dompet</button>
+            <button type="button" class="tab-btn ${fundingMode === "accounts" ? "is-active" : ""}" data-bp-mode="accounts" ${isClosed ? "disabled" : ""}>Tarik dari Dompet</button>
           </div>
         </div>
       </div>
@@ -116,26 +120,32 @@ export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = 
         </div>
       </div>
 
-      <div id="${idPrefix}-auto-box" ${fundingMode === "auto_accounts" ? "" : "hidden"} style="margin-bottom:14px;">
+      <div id="${idPrefix}-auto-box" ${fundingMode === "accounts" ? "" : "hidden"} style="margin-bottom:14px;">
         ${
           srcList.length
             ? `<div class="list-stack" id="${idPrefix}-sources-list">
                 ${srcList
-                  .map(
-                    (s, idx) => `
-                  <div class="list-row" style="padding:10px 12px;">
-                    <div class="list-row-main" style="min-width:160px;">
+                  .map((s, idx) => {
+                    const lockedAmt = Number(s.locked_amount || 0);
+                    const freeAmt = freeBaseOfSource(s);
+                    const subInfo =
+                      lockedAmt > 0
+                        ? `Saldo asli: ${escapeHtml(s.current_balance_formatted)} | Terkunci: ${escapeHtml(s.locked_amount_formatted || formatRupiah(lockedAmt))} | Bebas: <strong class="num text-pos">${escapeHtml(s.available_free_balance_formatted || formatRupiah(freeAmt))}</strong>`
+                        : `Saldo bebas: <strong class="num">${escapeHtml(s.available_free_balance_formatted || s.current_balance_formatted)}</strong>`;
+                    return `
+                  <div class="list-row bp-slider-row">
+                    <div class="list-row-main">
                       <div class="list-row-title">${escapeHtml(s.account_name || s.name || "")} <span class="badge badge-neutral">${escapeHtml(s.account_type_label || "")}</span></div>
-                      <div class="list-row-sub">Saldo asli: <strong class="num">${escapeHtml(s.current_balance_formatted)}</strong></div>
+                      <div class="list-row-sub">${subInfo}</div>
                     </div>
-                    <div style="display:flex;align-items:center;gap:10px;flex:1;min-width:200px;">
-                      <input type="range" class="slider-input" min="0" max="100" step="1" value="${Number(s.percentage || 0)}" data-bp-src-idx="${idx}" style="flex:1;" ${isClosed ? "disabled" : ""} />
-                      <span class="num" style="min-width:44px;text-align:right;font-weight:700;" data-bp-src-pct="${idx}">${Number(s.percentage || 0)}%</span>
-                      <span class="num" style="min-width:110px;text-align:right;font-weight:700;" data-bp-src-amt="${idx}">${escapeHtml(s.drawn_amount_formatted)}</span>
+                    <div class="bp-slider-controls">
+                      <input type="range" class="slider-input" min="0" max="100" step="1" value="${Number(s.percentage || 0)}" data-bp-src-idx="${idx}" ${isClosed || freeAmt <= 0 ? "disabled" : ""} />
+                      <span class="num bp-slider-pct" data-bp-src-pct="${idx}">${Number(s.percentage || 0)}%</span>
+                      <span class="num bp-slider-amt" data-bp-src-amt="${idx}">${escapeHtml(s.drawn_amount_formatted)}</span>
                     </div>
                   </div>
-                `
-                  )
+                `;
+                  })
                   .join("")}
               </div>`
             : `<div class="callout">Tambahkan akun rekening/dompet aktif di menu Dompet untuk mode Tarik dari Dompet.</div>`
@@ -186,7 +196,7 @@ export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = 
         <div class="card-title-row" style="margin-bottom:8px;">
           <div>
             <h3>Alokasi Kategori <span id="${idPrefix}-cat-total-badge" class="badge badge-neutral">Total 0%</span></h3>
-            <p class="text-muted" style="font-size:0.76rem;margin:2px 0 0;">Bagi porsi budget bulanan ke tiap pos kategori. Kategori baru bisa ditambah langsung di sini.</p>
+            <p class="text-muted" style="font-size:0.76rem;margin:2px 0 0;">Bagi porsi budget bulanan ke tiap pos kategori. Kategori yang dialokasikan juga mencatat pemakaian Pos Terkunci tanpa memotong jatah harian.</p>
           </div>
           <div style="display:flex;gap:6px;flex-wrap:wrap;">
             ${presets
@@ -265,12 +275,19 @@ export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = 
       const pct = Number(catList[idx].percentage || 0);
       const alloc = Math.round(((monthlyTot * pct) / 100) * 100) / 100;
       const dailyCat = Math.round((alloc / Math.max(1, activeDays)) * 100) / 100;
+      const opSpent = Number(catList[idx].operational_spent_amount ?? catList[idx].spent_amount ?? 0);
+      const lpSpent = Number(catList[idx].locked_pocket_spent_amount || 0);
       const pctEl = catSlidersEl.querySelector(`[data-bp-cat-pct="${idx}"]`);
       const amtEl = catSlidersEl.querySelector(`[data-bp-cat-amt="${idx}"]`);
       const subEl = catSlidersEl.querySelector(`[data-bp-cat-daily="${idx}"]`);
       if (pctEl) pctEl.textContent = `${pct}%`;
       if (amtEl) amtEl.textContent = formatRupiah(alloc);
-      if (subEl) subEl.textContent = `${formatRupiah(dailyCat)}/hari | Terpakai ${formatRupiah(catList[idx].spent_amount || 0)}`;
+      if (subEl) {
+        subEl.textContent =
+          alloc > 0 && lpSpent > 0
+            ? `${formatRupiah(dailyCat)}/hari | Terpakai ${formatRupiah(opSpent + lpSpent)} (Pos Terkunci ${formatRupiah(lpSpent)})`
+            : `${formatRupiah(dailyCat)}/hari | Terpakai ${formatRupiah(opSpent)}`;
+      }
     });
   }
 
@@ -278,15 +295,15 @@ export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = 
     catSlidersEl.innerHTML = catList
       .map(
         (c, idx) => `
-      <div class="list-row" style="padding:9px 11px;">
-        <div class="list-row-main" style="min-width:140px;">
+      <div class="list-row bp-slider-row">
+        <div class="list-row-main">
           <div class="list-row-title">${escapeHtml(c.category_name)}</div>
           <div class="list-row-sub num" data-bp-cat-daily="${idx}">-</div>
         </div>
-        <div style="display:flex;align-items:center;gap:10px;flex:1;min-width:190px;">
-          <input type="range" class="slider-input" min="0" max="100" step="1" value="${Number(c.percentage || 0)}" data-bp-cat-idx="${idx}" style="flex:1;" ${isClosed ? "disabled" : ""} />
-          <span class="num" style="min-width:42px;text-align:right;font-weight:700;" data-bp-cat-pct="${idx}">${Number(c.percentage || 0)}%</span>
-          <span class="num" style="min-width:110px;text-align:right;font-weight:700;" data-bp-cat-amt="${idx}">Rp0</span>
+        <div class="bp-slider-controls">
+          <input type="range" class="slider-input" min="0" max="100" step="1" value="${Number(c.percentage || 0)}" data-bp-cat-idx="${idx}" ${isClosed ? "disabled" : ""} />
+          <span class="num bp-slider-pct" data-bp-cat-pct="${idx}">${Number(c.percentage || 0)}%</span>
+          <span class="num bp-slider-amt" data-bp-cat-amt="${idx}">Rp0</span>
         </div>
       </div>
     `
@@ -311,7 +328,7 @@ export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = 
       fundingMode = btn.dataset.bpMode;
       container.querySelectorAll("[data-bp-mode]").forEach((b) => b.classList.toggle("is-active", b.dataset.bpMode === fundingMode));
       manualBox.hidden = fundingMode !== "manual";
-      autoBox.hidden = fundingMode !== "auto_accounts";
+      autoBox.hidden = fundingMode !== "accounts";
       updateSummaryAndCatRows();
     });
   });
@@ -342,7 +359,7 @@ export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = 
       const idx = Number(slider.dataset.bpSrcIdx);
       const pct = Number(slider.value || 0);
       srcList[idx].percentage = pct;
-      const amt = Math.round((Math.max(0, Number(srcList[idx].current_balance || 0)) * pct) / 100);
+      const amt = Math.round((freeBaseOfSource(srcList[idx]) * pct) / 100);
       const pctEl = container.querySelector(`[data-bp-src-pct="${idx}"]`);
       const amtEl = container.querySelector(`[data-bp-src-amt="${idx}"]`);
       if (pctEl) pctEl.textContent = `${pct}%`;
@@ -537,7 +554,7 @@ export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = 
         monthly_budget: fundingMode === "manual" ? monthlyVal : undefined,
         default_daily_budget: fundingMode === "manual" ? dailyVal : undefined,
         funding_sources:
-          fundingMode === "auto_accounts"
+          fundingMode === "accounts"
             ? srcList.map((s) => ({ account_id: s.account_id, percentage: Number(s.percentage || 0) }))
             : undefined,
         category_allocations: catList.map((c) => ({

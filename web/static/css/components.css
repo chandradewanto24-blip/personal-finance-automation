@@ -4393,5 +4393,125 @@ button.wallet-kpi-card.is-selected {
   }
 }
 
+/* ============================================================
+   PR Penutup: Daily Action Strip & Responsive Planner Sliders
+   ============================================================ */
 
+.daily-action-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 14px;
+}
 
+.daily-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 8px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 0.84rem;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--motion-fast) ease, border-color var(--motion-fast) ease;
+}
+
+.daily-action-btn:hover {
+  background: var(--bg-surface-hover);
+  border-color: var(--border-strong);
+}
+
+.daily-action-btn.is-primary {
+  background: var(--brand-accent);
+  border-color: transparent;
+  color: var(--text-on-accent);
+}
+
+.daily-action-btn.is-primary:hover {
+  background: var(--brand-accent-hover);
+}
+
+.bp-slider-row {
+  padding: 10px 12px;
+  gap: 12px;
+}
+
+.bp-slider-row .list-row-main {
+  min-width: 140px;
+}
+
+.bp-slider-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1;
+  min-width: 0;
+}
+
+.bp-slider-controls .slider-input {
+  flex: 1;
+  min-width: 80px;
+}
+
+.bp-slider-pct {
+  min-width: 40px;
+  text-align: right;
+  font-weight: 700;
+}
+
+.bp-slider-amt {
+  min-width: 96px;
+  text-align: right;
+  font-weight: 700;
+}
+
+@media (max-width: 768px) {
+  .daily-action-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .bp-slider-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+
+  .bp-slider-controls {
+    width: 100%;
+    flex-wrap: nowrap;
+  }
+
+  .bp-slider-controls .slider-input {
+    min-height: 44px;
+  }
+
+  .bp-slider-amt {
+    min-width: 84px;
+    font-size: 0.84rem;
+  }
+
+  .tx-header-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    width: 100%;
+  }
+
+  .tx-header-actions .btn,
+  .wallet-actions .btn,
+  .qa-tabs .tab-btn {
+    min-height: 44px;
+    max-width: 100%;
+  }
+
+  .qa-tabs {
+    display: flex;
+    flex-wrap: wrap;
+  }
+}

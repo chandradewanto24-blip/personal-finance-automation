@@ -8,6 +8,7 @@ import {
 } from "../components/categoryDrawer.js";
 import {
   buildKnownPeopleDatalistOptions,
+  openDebtFormDrawer,
   renderDebtLedgerSection,
   resolveAliasHint,
 } from "../components/debtLedger.js";
@@ -71,6 +72,7 @@ export async function renderTransactionsView(container, app) {
       <div class="tx-header-controls">
         <div class="tx-header-actions">
           <button type="button" class="btn btn-subtle btn-sm" id="btn-tx-open-manual">+ Catat Manual</button>
+          <button type="button" class="btn btn-subtle btn-sm" id="btn-tx-open-debt">+ Utang / Piutang</button>
           <button type="button" class="btn btn-subtle btn-sm" id="btn-tx-open-csv">Impor CSV</button>
           <button type="button" class="btn btn-primary btn-sm" id="btn-tx-open-split-bill">+ Split Bill</button>
         </div>
@@ -94,6 +96,15 @@ export async function renderTransactionsView(container, app) {
 
   container.querySelector("#btn-tx-open-manual")?.addEventListener("click", () => {
     openManualExpenseDrawer(app, reloadActiveTab);
+  });
+  container.querySelector("#btn-tx-open-debt")?.addEventListener("click", () => {
+    openDebtFormDrawer({
+      state,
+      accounts: state.meta?.accounts || [],
+      categories: state.meta?.categories || [],
+      knownPeople: state.meta?.known_people || [],
+      onSaved: reloadActiveTab,
+    });
   });
   container.querySelector("#btn-tx-open-csv")?.addEventListener("click", () => {
     openCsvImportDrawer(app, reloadActiveTab);
@@ -809,6 +820,18 @@ function openManualExpenseDrawer(app, onSaved = null) {
               <label for="man-split-personal">Porsi Pribadi (Rp, 0 = murni talangan)</label>
               <input id="man-split-personal" name="personal_share" type="text" class="input num" inputmode="decimal" data-nominal value="" placeholder="Contoh: 0 (murni talangan)" />
             </div>
+            <div class="field field-full" id="man-split-loan-acc-wrap" hidden>
+              <label for="man-split-loan-acc">Masuk ke Dompet (Opsional - Pinjaman)</label>
+              <select id="man-split-loan-acc" name="split_loan_account_id" class="select">
+                <option value="">Kosong (Ditalangin Belanja, saldo dompet tetap)</option>
+                ${(state.meta?.accounts || [])
+                  .map(
+                    (a) =>
+                      `<option value="${a.id}">${escapeHtml(a.name)} (${escapeHtml(a.current_balance_formatted || formatRupiah(a.current_balance || 0))})</option>`
+                  )
+                  .join("")}
+              </select>
+            </div>
           </div>
           <div class="split-preview-box" id="man-split-preview" style="margin-top:10px;">
             Budget harian hanya terpotong sebesar porsi pribadi.
@@ -826,6 +849,9 @@ function openManualExpenseDrawer(app, onSaved = null) {
       const form = panel.querySelector("#manual-expense-form");
       const splitChk = panel.querySelector("#man-split-chk");
       const splitPanel = panel.querySelector("#man-split-panel");
+      const splitDirSel = panel.querySelector("#man-split-dir");
+      const splitLoanWrap = panel.querySelector("#man-split-loan-acc-wrap");
+      const splitLoanSel = panel.querySelector("#man-split-loan-acc");
       const splitCpInp = panel.querySelector("#man-split-cp");
       const splitCpHint = panel.querySelector("#man-split-cp-hint");
       const splitN = panel.querySelector("#man-split-n");
@@ -845,17 +871,40 @@ function openManualExpenseDrawer(app, onSaved = null) {
       });
 
       const refreshSplitPreview = () => {
+        const dir = splitDirSel?.value || "receivable";
+        const isPayable = dir === "payable";
+        if (splitLoanWrap) splitLoanWrap.hidden = !isPayable;
+        const isPayableLoan = isPayable && Boolean(splitLoanSel && splitLoanSel.value);
+        if (isPayableLoan) {
+          personalInp.value = "0";
+          personalInp.readOnly = true;
+          splitN.value = "1";
+          splitN.disabled = true;
+        } else {
+          personalInp.readOnly = false;
+          splitN.disabled = false;
+        }
         const total = parseRpDigits(amtInp.value);
-        const personal = parseRpDigits(personalInp.value);
-        const reimb = Math.max(0, total - personal);
-        splitPrev.innerHTML = `Total <strong class="num">${formatRupiah(total)}</strong> | Porsi pribadi masuk budget: <strong class="num">${formatRupiah(personal)}</strong> | Dicatat sebagai talangan: <strong class="num text-pos">${formatRupiah(reimb)}</strong>.`;
+        const personal = isPayableLoan ? 0 : parseRpDigits(personalInp.value);
+        if (isPayableLoan) {
+          splitPrev.innerHTML = `<strong>Pinjaman Masuk Dompet:</strong> Saldo dompet bertambah <strong class="num text-pos">+${formatRupiah(total)}</strong> | Budget harian aman: <strong class="num">Rp0</strong> | Utang aktif: <strong class="num text-neg">${formatRupiah(total)}</strong>.`;
+        } else {
+          const reimb = isPayable ? (personal > 0 && personal <= total ? personal : total) : Math.max(0, total - personal);
+          splitPrev.innerHTML = `Total <strong class="num">${formatRupiah(total)}</strong> | Porsi pribadi masuk budget: <strong class="num">${formatRupiah(personal)}</strong> | Dicatat sebagai ${isPayable ? "utang" : "talangan"}: <strong class="num ${isPayable ? "text-neg" : "text-pos"}">${formatRupiah(reimb)}</strong>.`;
+        }
       };
 
       splitChk.addEventListener("change", () => {
         splitPanel.hidden = !splitChk.checked;
         refreshSplitPreview();
       });
+      splitDirSel?.addEventListener("change", () => {
+        if (splitDirSel.value !== "payable" && splitLoanSel) splitLoanSel.value = "";
+        refreshSplitPreview();
+      });
+      splitLoanSel?.addEventListener("change", refreshSplitPreview);
       splitN.addEventListener("input", () => {
+        if (splitDirSel?.value === "payable" && splitLoanSel?.value) return;
         const n = Math.max(1, Number(splitN.value || 1));
         const total = parseRpDigits(amtInp.value);
         if (n >= 2 && total > 0) personalInp.value = equalShareValue(total, n);
@@ -864,9 +913,11 @@ function openManualExpenseDrawer(app, onSaved = null) {
       });
       amtInp.addEventListener("input", () => {
         if (splitChk.checked) {
-          const n = Math.max(1, Number(splitN.value || 1));
-          const total = parseRpDigits(amtInp.value);
-          if (n >= 2 && total > 0) personalInp.value = equalShareValue(total, n);
+          if (!(splitDirSel?.value === "payable" && splitLoanSel?.value)) {
+            const n = Math.max(1, Number(splitN.value || 1));
+            const total = parseRpDigits(amtInp.value);
+            if (n >= 2 && total > 0) personalInp.value = equalShareValue(total, n);
+          }
           refreshSplitPreview();
         }
       });
@@ -880,8 +931,10 @@ function openManualExpenseDrawer(app, onSaved = null) {
         try {
           if (fd.get("is_split") === "on") {
             const dir = String(fd.get("split_direction") || "receivable");
+            const loanAccRaw = String(fd.get("split_loan_account_id") || "").trim();
+            const isPayableLoan = dir === "payable" && Boolean(loanAccRaw);
             const total = parseRpDigits(fd.get("amount"));
-            const personal = parseRpDigits(fd.get("personal_share"));
+            const personal = isPayableLoan ? 0 : parseRpDigits(fd.get("personal_share"));
             const res = await api.createReimbursement({
               direction: dir,
               transaction_date: String(fd.get("transaction_date") || ""),
@@ -890,9 +943,19 @@ function openManualExpenseDrawer(app, onSaved = null) {
               category_id: fd.get("category_id") ? Number(fd.get("category_id")) : null,
               total_amount: total,
               personal_share: personal,
-              reimbursable_amount: dir === "payable" && personal >= total ? total : Math.max(0, total - personal),
-              split_count: Math.max(1, Number(fd.get("split_count") || 1)),
-              account_id: dir === "receivable" && fd.get("account_id") ? Number(fd.get("account_id")) : null,
+              reimbursable_amount: isPayableLoan
+                ? total
+                : dir === "payable"
+                  ? personal > 0 && personal <= total
+                    ? personal
+                    : total
+                  : Math.max(0, total - personal),
+              split_count: isPayableLoan ? 1 : Math.max(1, Number(fd.get("split_count") || 1)),
+              account_id: isPayableLoan
+                ? Number(loanAccRaw)
+                : dir === "receivable" && fd.get("account_id")
+                  ? Number(fd.get("account_id"))
+                  : null,
             });
             showToast(res.message, { type: "success" });
           } else {

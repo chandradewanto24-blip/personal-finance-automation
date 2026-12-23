@@ -1404,6 +1404,7 @@ function openLiabilityEditorDrawer(item, defaultGroup, { state, categoriesByGrou
             <input id="lb-notes" name="notes" type="text" class="input" value="${escapeHtml(item?.notes || "")}" />
           </div>
         </div>
+        <p class="form-hint" style="margin-top:8px;">Catatan: Jika pinjaman langsung cair ke dompet/rekening harian, catat lewat Transaksi -> Utang &amp; Piutang agar saldo dompet dan mutasi otomatis tercatat.</p>
         <div class="form-actions">
           <button type="submit" class="btn btn-primary btn-block">${isEdit ? "Simpan Perubahan" : "Tambah Utang"}</button>
         </div>

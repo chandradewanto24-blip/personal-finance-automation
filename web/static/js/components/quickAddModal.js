@@ -3,6 +3,7 @@
 import { api } from "../api.js";
 import {
   buildKnownPeopleDatalistOptions,
+  openDebtFormDrawer,
   resolveAliasHint,
 } from "./debtLedger.js";
 import {
@@ -141,6 +142,7 @@ export function openQuickAddModal(
           <button type="button" class="tab-btn ${activeTab === "income" ? "is-active" : ""}" data-qa-tab="income" id="qa-tab-income">Pemasukan</button>
           <button type="button" class="tab-btn ${activeTab === "transfer" ? "is-active" : ""}" data-qa-tab="transfer" id="qa-tab-transfer">Transfer</button>
           <button type="button" class="tab-btn ${activeTab === "split_bill" ? "is-active" : ""}" data-qa-tab="split_bill" id="qa-tab-split_bill">Split Bill</button>
+          <button type="button" class="tab-btn" data-qa-debt="1" id="qa-tab-debt">Utang / Piutang</button>
         </div>
 
         <!-- Area Scan Struk / Screenshot Pintar (Transaksi Tunggal) -->
@@ -488,6 +490,18 @@ export function openQuickAddModal(
       switchTab(activeTab);
       bodyEl.querySelectorAll("[data-qa-tab]").forEach((btn) => {
         btn.addEventListener("click", () => switchTab(btn.dataset.qaTab));
+      });
+      bodyEl.querySelector("[data-qa-debt]")?.addEventListener("click", () => {
+        openDebtFormDrawer({
+          state: app.state,
+          accounts,
+          categories,
+          knownPeople: meta.known_people || [],
+          onSaved: async () => {
+            if (typeof onSaved === "function") await onSaved();
+            else await app.refreshAll();
+          },
+        });
       });
 
       function setScanLock(locked) {

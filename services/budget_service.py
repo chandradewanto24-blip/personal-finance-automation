@@ -2662,6 +2662,32 @@ class BudgetControlService:
                             "deletable": True,
                         }
                     )
+                elif (
+                    r.direction == "payable"
+                    and r.split_bill_id is None
+                    and r.account_id == account_id
+                    and to_money_decimal(r.reimbursable_amount) > Decimal("0.00")
+                ):
+                    in_amt = to_money_number(r.reimbursable_amount)
+                    raw_events.append(
+                        {
+                            "date": r.transaction_date,
+                            "sort_order": 50,
+                            "same_day_ts": self._same_day_ts_key(r.transaction_date, r.created_at),
+                            "entity_type": "reimbursement",
+                            "entity_id": r.id,
+                            "parent_id": None,
+                            "split_bill_id": None,
+                            "is_orphan": False,
+                            "kind": "debt",
+                            "badge": "Pencairan Utang",
+                            "title": f"Pencairan utang dari {r.counterparty}",
+                            "subtitle": r.description or "Pinjaman masuk ke dompet (utang aktif)",
+                            "delta_amount": in_amt,
+                            "editable": True,
+                            "deletable": True,
+                        }
+                    )
                 for pay in getattr(r, "payments", []) or []:
                     if pay.account_id != account_id:
                         continue
@@ -3466,21 +3492,28 @@ class BudgetControlService:
         alloc_by_cat = {a.category_id: a for a in saved_allocs}
         source_by_acc = {s.account_id: s for s in saved_sources}
 
-        # Realisasi pengeluaran operasional kategori bulan aktif (abaikan Reward, Pos Terkunci, & pra-cutoff)
+        # Realisasi pengeluaran kategori bulan aktif (abaikan Reward & pra-cutoff)
         curr_txs = self.list_month_transactions(year, month, include_deleted=False)
-        spent_by_cat: dict[int, Decimal] = {}
+        operational_spent_by_cat: dict[int, Decimal] = {}
+        locked_spent_by_cat: dict[int, Decimal] = {}
         for tx in curr_txs:
             if (
                 tx.deleted_at is None
+                and tx.transaction_type == "expense"
                 and not tx.is_reward
-                and getattr(tx, "locked_pocket_id", None) is None
                 and tx.category_id is not None
                 and tx.transaction_date >= cutoff_date
             ):
-                spent_by_cat[tx.category_id] = (
-                    spent_by_cat.get(tx.category_id, Decimal("0.00"))
-                    + to_money_decimal(tx.amount)
-                )
+                if getattr(tx, "locked_pocket_id", None) is None:
+                    operational_spent_by_cat[tx.category_id] = (
+                        operational_spent_by_cat.get(tx.category_id, Decimal("0.00"))
+                        + to_money_decimal(tx.amount)
+                    )
+                else:
+                    locked_spent_by_cat[tx.category_id] = (
+                        locked_spent_by_cat.get(tx.category_id, Decimal("0.00"))
+                        + to_money_decimal(tx.amount)
+                    )
 
         # Riwayat 3 bulan ke belakang (plus bulan aktif) untuk preset rekomendasi otomatis
         hist_start_y, hist_start_m = shift_year_month(year, month, -3)
@@ -3525,7 +3558,10 @@ class BudgetControlService:
                 daily_amt = to_money_number(int(alloc_amt_d) // divisor_days)
             else:
                 daily_amt = to_money_number(alloc_amt_d / Decimal(divisor_days))
-            spent_d = spent_by_cat.get(cat.id, Decimal("0.00"))
+            op_spent_d = operational_spent_by_cat.get(cat.id, Decimal("0.00"))
+            lp_spent_d = locked_spent_by_cat.get(cat.id, Decimal("0.00"))
+            is_allocated = alloc_amt_d > Decimal("0.00")
+            spent_d = (op_spent_d + lp_spent_d) if is_allocated else op_spent_d
             spent_amt = to_money_number(spent_d)
             category_rows.append(
                 {
@@ -3534,10 +3570,20 @@ class BudgetControlService:
                     "percentage": pct,
                     "allocated_amount": alloc_amt,
                     "daily_amount": daily_amt,
+                    "operational_spent_amount": to_money_number(op_spent_d),
+                    "locked_pocket_spent_amount": to_money_number(lp_spent_d),
                     "spent_amount": spent_amt,
                     "remaining_amount": to_money_number(to_money_decimal(alloc_amt) - spent_d),
                 }
             )
+
+        locked_by_acc: dict[int, Decimal] = {}
+        for p in locked_pockets:
+            if p.account_id is not None and p.is_active:
+                locked_by_acc[p.account_id] = (
+                    locked_by_acc.get(p.account_id, Decimal("0.00"))
+                    + max(Decimal("0.00"), to_money_decimal(p.remaining_amount))
+                )
 
         account_rows: list[dict[str, Any]] = []
         for acc in accounts:
@@ -3546,19 +3592,22 @@ class BudgetControlService:
             src = source_by_acc.get(acc.id)
             pct = int(src.percentage) if src is not None else 0
             bal_d = to_money_decimal(acc.current_balance)
-            pos_bal_d = max(Decimal("0.00"), bal_d)
-            if pos_bal_d == pos_bal_d.to_integral_value():
-                drawn_d = Decimal((int(pos_bal_d) * pct) // 100)
+            locked_acc_d = locked_by_acc.get(acc.id, Decimal("0.00"))
+            free_bal_d = max(Decimal("0.00"), bal_d - locked_acc_d)
+            if free_bal_d == free_bal_d.to_integral_value():
+                drawn_d = Decimal((int(free_bal_d) * pct) // 100)
             else:
-                drawn_d = (pos_bal_d * Decimal(pct)) / Decimal(100)
+                drawn_d = (free_bal_d * Decimal(pct)) / Decimal(100)
             drawn = to_money_number(drawn_d)
-            safe_rem = to_money_number(bal_d - to_money_decimal(drawn))
+            safe_rem = to_money_number(bal_d - locked_acc_d - to_money_decimal(drawn))
             account_rows.append(
                 {
                     "account_id": int(acc.id),
                     "account_name": acc.name,
                     "account_type": acc.account_type,
                     "current_balance": to_money_number(bal_d),
+                    "locked_amount": to_money_number(locked_acc_d),
+                    "available_free_balance": to_money_number(free_bal_d),
                     "percentage": pct,
                     "drawn_amount": drawn,
                     "remaining_safe_balance": safe_rem,
@@ -3625,7 +3674,14 @@ class BudgetControlService:
             resolved_eff_start = None
         active_days = resolve_active_days_count(year, month, resolved_eff_start)
 
-        # Hitung sumber dana dari saldo akun bila mode == 'accounts'
+        # Hitung sumber dana dari saldo bebas akun (dikurangi sisa Pos Terkunci aktif) bila mode == 'accounts'
+        locked_by_acc: dict[int, Decimal] = {}
+        for p in self.list_locked_pockets(active_only=True):
+            if p.account_id is not None and p.is_active:
+                locked_by_acc[p.account_id] = (
+                    locked_by_acc.get(p.account_id, Decimal("0.00"))
+                    + max(Decimal("0.00"), to_money_decimal(p.remaining_amount))
+                )
         clean_sources: list[BudgetFundingSource] = []
         computed_from_accounts_d = Decimal("0.00")
         if funding_sources is not None:
@@ -3641,11 +3697,12 @@ class BudgetControlService:
                 acc = self.account_repo.get_by_id(acc_id)
                 if acc is None:
                     raise ValidationError(f"Akun ID {acc_id} tidak ditemukan.")
-                pos_bal_d = max(Decimal("0.00"), to_money_decimal(acc.current_balance))
-                if pos_bal_d == pos_bal_d.to_integral_value():
-                    drawn = (int(pos_bal_d) * pct) // 100
+                locked_acc_d = locked_by_acc.get(acc_id, Decimal("0.00"))
+                free_bal_d = max(Decimal("0.00"), to_money_decimal(acc.current_balance) - locked_acc_d)
+                if free_bal_d == free_bal_d.to_integral_value():
+                    drawn = (int(free_bal_d) * pct) // 100
                 else:
-                    drawn = to_money_number((pos_bal_d * Decimal(pct)) / Decimal(100))
+                    drawn = to_money_number((free_bal_d * Decimal(pct)) / Decimal(100))
                 computed_from_accounts_d += to_money_decimal(drawn)
                 clean_sources.append(
                     BudgetFundingSource(
@@ -4110,12 +4167,17 @@ class BudgetControlService:
             if cat is None or not cat.is_active:
                 raise ValidationError("Kategori yang dipilih tidak ditemukan atau tidak aktif.")
 
-        if validated["direction"] == "receivable" and validated["account_id"] is not None:
+        if validated["account_id"] is not None:
             if self.account_repo is None:
                 raise ValidationError("Repository akun belum tersedia.")
             acc = self.account_repo.get_by_id(validated["account_id"])
             if acc is None or not acc.is_active:
-                raise ValidationError("Akun sumber dana tidak ditemukan atau tidak aktif.")
+                err_msg = (
+                    "Akun sumber dana tidak ditemukan atau tidak aktif."
+                    if validated["direction"] == "receivable"
+                    else "Akun tujuan pencairan tidak ditemukan atau tidak aktif."
+                )
+                raise ValidationError(err_msg)
 
         linked_tx_id: int | None = None
         if validated["personal_share"] > 0:
@@ -4226,6 +4288,18 @@ class BudgetControlService:
             raise ValidationError(
                 "Batalkan pelunasan atau cicilan terlebih dahulu sebelum mengubah tipe Utang/Piutang."
             )
+
+        if validated["account_id"] is not None and validated["account_id"] != existing.account_id:
+            if self.account_repo is None:
+                raise ValidationError("Repository akun belum tersedia.")
+            acc = self.account_repo.get_by_id(validated["account_id"])
+            if acc is None or not acc.is_active:
+                err_msg = (
+                    "Akun sumber dana tidak ditemukan atau tidak aktif."
+                    if validated["direction"] == "receivable"
+                    else "Akun tujuan pencairan tidak ditemukan atau tidak aktif."
+                )
+                raise ValidationError(err_msg)
 
         tx_date: date = validated["transaction_date"]
         linked_tx_id = existing.linked_transaction_id

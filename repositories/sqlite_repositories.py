@@ -1150,6 +1150,10 @@ class SQLiteAccountRepository(AccountRepository):
                     WHERE account_id = a.id AND direction = 'receivable' AND deleted_at IS NULL
                 ), 0)
                 + COALESCE((
+                    SELECT SUM(reimbursable_amount) FROM reimbursements
+                    WHERE account_id = a.id AND direction = 'payable' AND split_bill_id IS NULL AND deleted_at IS NULL
+                ), 0)
+                + COALESCE((
                     SELECT SUM(rp.amount)
                     FROM reimbursement_payments rp
                     JOIN reimbursements r ON r.id = rp.reimbursement_id
