@@ -8,9 +8,30 @@ export function openTransactionEditor(tx, { state, onSaved }) {
   const accounts = state.meta?.accounts || [];
   const pockets = state.meta?.locked_pockets || [];
 
+  const txCategoryId =
+    tx.category_id !== null && tx.category_id !== undefined && tx.category_id !== ""
+      ? Number(tx.category_id)
+      : null;
+  const txAccountId =
+    tx.account_id !== null && tx.account_id !== undefined && tx.account_id !== ""
+      ? Number(tx.account_id)
+      : null;
+  const txPocketId =
+    tx.locked_pocket_id !== null && tx.locked_pocket_id !== undefined && tx.locked_pocket_id !== ""
+      ? Number(tx.locked_pocket_id)
+      : null;
+
+  const hasTxAccountInList =
+    txAccountId !== null && accounts.some((a) => Number(a.id) === txAccountId);
+  const hasTxPocketInList =
+    txPocketId !== null && pockets.some((p) => Number(p.id) === txPocketId);
+  const shouldRenderPocketField = pockets.length > 0 || txPocketId !== null;
+  const fallbackPocketLabel = tx.locked_pocket_name || `Pos Terkunci #${txPocketId}`;
+  const fallbackAccountLabel = tx.account_name || `Akun #${txAccountId}`;
+
   openDrawer({
     title: "Edit Pengeluaran",
-    subtitle: `${tx.date_label} (${tx.amount_formatted})`,
+    subtitle: `${tx.date_label || tx.transaction_date || ""} (${tx.amount_formatted || ""})`,
     html: `
       ${
         tx.split_bill_id
@@ -33,7 +54,7 @@ export function openTransactionEditor(tx, { state, onSaved }) {
               ${categories
                 .map(
                   (c) =>
-                    `<option value="${c.id}" ${c.id === tx.category_id ? "selected" : ""}>${escapeHtml(c.name)}</option>`
+                    `<option value="${c.id}" ${txCategoryId !== null && Number(c.id) === txCategoryId ? "selected" : ""}>${escapeHtml(c.name)}</option>`
                 )
                 .join("")}
             </select>
@@ -41,29 +62,44 @@ export function openTransactionEditor(tx, { state, onSaved }) {
           <div class="field field-full">
             <label for="edit-tx-acc">Akun Sumber Dana</label>
             <select id="edit-tx-acc" name="account_id" class="select">
-              <option value="">(Tanpa Akun)</option>
+              <option value="" ${txAccountId === null ? "selected" : ""}>(Tanpa Akun)</option>
+              ${
+                txAccountId !== null && !hasTxAccountInList
+                  ? `<option value="${txAccountId}" selected>${escapeHtml(fallbackAccountLabel)} (Nonaktif)</option>`
+                  : ""
+              }
               ${accounts
                 .map(
                   (a) =>
-                    `<option value="${a.id}" ${a.id === tx.account_id ? "selected" : ""}>${escapeHtml(a.name)}</option>`
+                    `<option value="${a.id}" ${txAccountId !== null && Number(a.id) === txAccountId ? "selected" : ""}>${escapeHtml(a.name)}</option>`
                 )
                 .join("")}
             </select>
           </div>
           ${
-            pockets.length
+            shouldRenderPocketField
               ? `
             <div class="field field-full">
               <label for="edit-tx-pocket">Ambil dari Pos Terkunci (Opsional)</label>
               <select id="edit-tx-pocket" name="locked_pocket_id" class="select">
-                <option value="">Tidak (pakai budget harian)</option>
+                <option value="" ${txPocketId === null ? "selected" : ""}>Tidak (pakai budget harian)</option>
+                ${
+                  txPocketId !== null && !hasTxPocketInList
+                    ? `<option value="${txPocketId}" selected>${escapeHtml(fallbackPocketLabel)} (Tersimpan / Nonaktif)</option>`
+                    : ""
+                }
                 ${pockets
                   .map(
                     (p) =>
-                      `<option value="${p.id}" ${p.id === tx.locked_pocket_id ? "selected" : ""}>${escapeHtml(p.name)} (Sisa ${escapeHtml(p.remaining_amount_formatted)})</option>`
+                      `<option value="${p.id}" ${txPocketId !== null && Number(p.id) === txPocketId ? "selected" : ""}>${escapeHtml(p.name)} (Sisa ${escapeHtml(p.remaining_amount_formatted)})</option>`
                   )
                   .join("")}
               </select>
+              ${
+                txPocketId !== null
+                  ? '<div class="form-hint">Biarkan terpilih agar tetap di luar budget harian walau tanggal dipindah.</div>'
+                  : ""
+              }
             </div>
           `
               : ""
@@ -96,6 +132,12 @@ export function openTransactionEditor(tx, { state, onSaved }) {
           showToast("Isi nominal lebih dari Rp0 dulu ya.", { type: "error" });
           return;
         }
+        const pocketSelect = ev.currentTarget.querySelector('select[name="locked_pocket_id"]');
+        const resolvedPocketId = pocketSelect
+          ? fd.get("locked_pocket_id")
+            ? Number(fd.get("locked_pocket_id"))
+            : null
+          : txPocketId;
         btn.disabled = true;
         try {
           const res = await api.updateTransaction(tx.id, {
@@ -103,7 +145,7 @@ export function openTransactionEditor(tx, { state, onSaved }) {
             amount: parsedAmount,
             category_id: fd.get("category_id") ? Number(fd.get("category_id")) : null,
             account_id: fd.get("account_id") ? Number(fd.get("account_id")) : null,
-            locked_pocket_id: fd.get("locked_pocket_id") ? Number(fd.get("locked_pocket_id")) : null,
+            locked_pocket_id: resolvedPocketId,
             description: String(fd.get("description") || ""),
             is_reward: fd.get("is_reward") === "on",
             is_complete: true,
