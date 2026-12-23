@@ -39,16 +39,22 @@ def _serialize_planner_payload(
     funding_sources = []
     for src in state["funding_sources"]:
         curr_b = to_money_number(src["current_balance"])
+        locked_a = to_money_number(src.get("locked_amount", 0))
+        free_b = to_money_number(src.get("available_free_balance", curr_b))
         drawn_a = to_money_number(src["drawn_amount"])
         rem_b = to_money_number(src["remaining_safe_balance"])
         funding_sources.append(
             {
                 **src,
                 "current_balance": curr_b,
+                "locked_amount": locked_a,
+                "available_free_balance": free_b,
                 "drawn_amount": drawn_a,
                 "remaining_safe_balance": rem_b,
                 "account_type_label": ACCOUNT_TYPE_LABELS.get(src["account_type"], src["account_type"]),
                 "current_balance_formatted": format_rupiah(curr_b),
+                "locked_amount_formatted": format_rupiah(locked_a),
+                "available_free_balance_formatted": format_rupiah(free_b),
                 "drawn_amount_formatted": format_rupiah(drawn_a),
                 "remaining_safe_balance_formatted": format_rupiah(rem_b),
             }
@@ -59,6 +65,8 @@ def _serialize_planner_payload(
         alloc_amt = to_money_number(row["allocated_amount"])
         daily_amt = to_money_number(row["daily_amount"])
         spent_amt = to_money_number(row["spent_amount"])
+        op_spent_amt = to_money_number(row.get("operational_spent_amount", spent_amt))
+        lp_spent_amt = to_money_number(row.get("locked_pocket_spent_amount", 0))
         rem_amt = to_money_number(row["remaining_amount"])
         used_pct = round((float(spent_amt) / float(alloc_amt)) * 100.0, 1) if alloc_amt > 0 else 0.0
         category_allocations.append(
@@ -67,10 +75,14 @@ def _serialize_planner_payload(
                 "allocated_amount": alloc_amt,
                 "daily_amount": daily_amt,
                 "spent_amount": spent_amt,
+                "operational_spent_amount": op_spent_amt,
+                "locked_pocket_spent_amount": lp_spent_amt,
                 "remaining_amount": rem_amt,
                 "allocated_amount_formatted": format_rupiah(alloc_amt),
                 "daily_amount_formatted": format_rupiah(daily_amt),
                 "spent_amount_formatted": format_rupiah(spent_amt),
+                "operational_spent_amount_formatted": format_rupiah(op_spent_amt),
+                "locked_pocket_spent_amount_formatted": format_rupiah(lp_spent_amt),
                 "remaining_amount_formatted": format_signed_rupiah(rem_amt),
                 "used_pct": used_pct,
                 "is_over": alloc_amt > 0 and spent_amt > alloc_amt,

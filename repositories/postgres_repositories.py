@@ -1063,6 +1063,7 @@ class PostgresAccountRepository(AccountRepository):
                     + COALESCE((SELECT SUM(discrepancy_amount) FROM public.balance_reconciliations WHERE account_id = a.id), 0)
                     + COALESCE((SELECT SUM(net_amount) FROM public.account_automation_logs WHERE account_id = a.id AND status = 'applied' AND linked_transaction_id IS NULL), 0)
                     - COALESCE((SELECT SUM(reimbursable_amount) FROM public.reimbursements WHERE account_id = a.id AND direction = 'receivable' AND deleted_at IS NULL), 0)
+                    + COALESCE((SELECT SUM(reimbursable_amount) FROM public.reimbursements WHERE account_id = a.id AND direction = 'payable' AND split_bill_id IS NULL AND deleted_at IS NULL), 0)
                     + COALESCE((
                         SELECT SUM(rp.amount)
                         FROM public.reimbursement_payments rp

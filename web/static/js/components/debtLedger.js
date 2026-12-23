@@ -163,7 +163,7 @@ export function openDebtFormDrawer({
             <label for="debt-form-dir">Jenis Catatan</label>
             <select id="debt-form-dir" name="direction" class="select" ${hasPaidHistory ? "disabled" : ""}>
               <option value="receivable" ${initialDir === "receivable" ? "selected" : ""}>Saya Talangin (Piutang - orang lain ganti ke saya)</option>
-              <option value="payable" ${initialDir === "payable" ? "selected" : ""}>Ditalangin Teman (Utang - saya bayar ke orang lain)</option>
+              <option value="payable" ${initialDir === "payable" ? "selected" : ""}>Utang (Ditalangin Belanja / Pinjaman Masuk Dompet)</option>
             </select>
             ${
               hasPaidHistory
@@ -239,9 +239,9 @@ export function openDebtFormDrawer({
           </div>
 
           <div class="field" id="debt-form-acc-wrap">
-            <label for="debt-form-acc">Dompet Sumber Kas</label>
+            <label for="debt-form-acc" id="debt-form-acc-label">Dompet Sumber Kas</label>
             <select id="debt-form-acc" name="account_id" class="select">
-              <option value="">Tidak memotong saldo dompet</option>
+              <option value="" id="debt-form-acc-empty">Tidak memotong saldo dompet</option>
               ${accounts
                 .map(
                   (a) =>
@@ -298,6 +298,9 @@ export function openDebtFormDrawer({
       const splitNEl = bodyEl.querySelector("#debt-form-split-n");
       const personalEl = bodyEl.querySelector("#debt-form-personal");
       const accWrap = bodyEl.querySelector("#debt-form-acc-wrap");
+      const accLabel = bodyEl.querySelector("#debt-form-acc-label");
+      const accEl = bodyEl.querySelector("#debt-form-acc");
+      const accEmptyOpt = bodyEl.querySelector("#debt-form-acc-empty");
       const previewEl = bodyEl.querySelector("#debt-form-preview");
 
       const updateCpHint = () => {
@@ -313,10 +316,33 @@ export function openDebtFormDrawer({
 
       const updatePreview = () => {
         const dir = hasPaidHistory ? initialDir : dirEl.value;
+        const isPayable = dir === "payable";
+        accWrap.hidden = isPayable && isSplitItem;
+        if (accLabel) {
+          accLabel.textContent = isPayable
+            ? "Masuk ke Dompet (Opsional - Pinjaman)"
+            : "Dompet Sumber Kas";
+        }
+        if (accEmptyOpt) {
+          accEmptyOpt.textContent = isPayable
+            ? "Kosong (Ditalangin Belanja, saldo dompet tetap)"
+            : "Tidak memotong saldo dompet";
+        }
+
+        const isPayableLoan = isPayable && !isSplitItem && Boolean(accEl && accEl.value);
+        if (isPayableLoan) {
+          personalEl.value = "0";
+          personalEl.readOnly = true;
+          splitNEl.value = "1";
+          splitNEl.disabled = true;
+        } else {
+          personalEl.readOnly = isSplitItem;
+          splitNEl.disabled = false;
+        }
+
         const total = parseRpValue(totalEl.value);
-        const personal = parseRpValue(personalEl.value);
+        const personal = isPayableLoan ? 0 : parseRpValue(personalEl.value);
         const reimb = resolveEditableReimbAmount(dir, total, personal);
-        accWrap.hidden = dir === "payable";
 
         if (total <= 0) {
           previewEl.textContent = "Masukkan total tagihan untuk melihat dampak saldo dan budget harian secara otomatis.";
@@ -329,9 +355,17 @@ export function openDebtFormDrawer({
             Budget harian terpotong porsi pribadi <strong class="num">${formatRupiah(personal)}</strong><br/>
             Masuk saldo Piutang aktif: <strong class="num text-pos">${formatRupiah(reimb)}</strong>
           `;
+        } else if (isPayableLoan) {
+          const accText = accEl?.selectedOptions?.[0]?.textContent?.split(" (")[0] || "dompet";
+          previewEl.innerHTML = `
+            <strong>Pinjaman Masuk Dompet:</strong><br/>
+            Saldo ${escapeHtml(accText)} bertambah <strong class="num text-pos">+${formatRupiah(reimb)}</strong> (muncul di Mutasi Rekening)<br/>
+            Budget harian aman (<strong class="num">Rp0</strong>)<br/>
+            Masuk saldo Utang aktif: <strong class="num text-neg">${formatRupiah(reimb)}</strong> (Net Worth tetap netral)
+          `;
         } else {
           previewEl.innerHTML = `
-            <strong>Akuntansi Bersih (Ditalangin Teman):</strong><br/>
+            <strong>Akuntansi Bersih (Ditalangin Belanja):</strong><br/>
             Saldo dompet belum berubah sampai kamu cicil atau lunasi<br/>
             Budget harian terpotong porsi pribadi <strong class="num">${formatRupiah(personal)}</strong><br/>
             Masuk saldo Utang aktif: <strong class="num text-neg">${formatRupiah(reimb)}</strong>
@@ -341,6 +375,11 @@ export function openDebtFormDrawer({
 
       const recalcEqualSplit = () => {
         if (isSplitItem) {
+          updatePreview();
+          return;
+        }
+        const dir = hasPaidHistory ? initialDir : dirEl.value;
+        if (dir === "payable" && Boolean(accEl && accEl.value)) {
           updatePreview();
           return;
         }
@@ -363,7 +402,17 @@ export function openDebtFormDrawer({
       });
 
       cpEl.addEventListener("input", updateCpHint);
-      dirEl?.addEventListener("change", updatePreview);
+      dirEl?.addEventListener("change", () => {
+        if (!isEdit && accEl) {
+          if (dirEl.value === "payable") {
+            accEl.value = "";
+          } else if (!accEl.value && accounts[0]?.id) {
+            accEl.value = String(accounts[0].id);
+          }
+        }
+        updatePreview();
+      });
+      accEl?.addEventListener("change", updatePreview);
       totalEl.addEventListener("input", () => {
         if (!isSplitItem && Number(splitNEl.value || 1) >= 2) recalcEqualSplit();
         else updatePreview();
@@ -395,8 +444,10 @@ export function openDebtFormDrawer({
           return;
         }
 
-        const reimbAmt = resolveEditableReimbAmount(dir, total, personal);
         const accRaw = String(fd.get("account_id") || "").trim();
+        const isPayableLoan = dir === "payable" && !isSplitItem && Boolean(accRaw);
+        const effectivePersonal = isSplitItem || isPayableLoan ? 0 : personal;
+        const reimbAmt = resolveEditableReimbAmount(dir, total, effectivePersonal);
         const payload = {
           direction: dir,
           transaction_date: String(fd.get("transaction_date") || todayIso),
@@ -406,10 +457,10 @@ export function openDebtFormDrawer({
           debt_category: String(fd.get("debt_category") || "").trim(),
           category_id: fd.get("category_id") ? Number(fd.get("category_id")) : null,
           total_amount: total,
-          personal_share: personal,
+          personal_share: effectivePersonal,
           reimbursable_amount: reimbAmt,
-          split_count: Math.max(1, Number(fd.get("split_count") || 1)),
-          account_id: dir === "receivable" && accRaw ? Number(accRaw) : null,
+          split_count: isPayableLoan ? 1 : Math.max(1, Number(fd.get("split_count") || 1)),
+          account_id: (dir === "receivable" || isPayableLoan) && accRaw ? Number(accRaw) : null,
           split_bill_id: isEdit ? editItem.split_bill_id ?? null : null,
         };
 
@@ -912,6 +963,7 @@ function renderChronologicalItemHtml(item, accounts = []) {
           <div class="list-row-title">
             <span class="badge ${isRec ? "badge-teal" : "badge-amber"}">${isRec ? "Piutang" : "Utang"}</span>
             <span class="badge ${isDone ? "badge-green" : isPartial ? "badge-neutral" : "badge-yellow"}">${escapeHtml(item.status_label)}</span>
+            ${!isRec && item.account_id && !item.split_bill_id ? '<span class="badge badge-teal">Pinjaman Masuk Dompet</span>' : ""}
             ${item.split_bill_id ? '<span class="badge badge-neutral">Split Bill</span>' : ""}
             <span>${escapeHtml(item.description || item.category_name || "Catatan")}</span>
           </div>
@@ -923,7 +975,7 @@ function renderChronologicalItemHtml(item, accounts = []) {
           <div class="list-row-sub">
             Awal: <strong class="num">${escapeHtml(item.reimbursable_amount_formatted)}</strong> |
             Terbayar: <strong class="num">${escapeHtml(item.paid_amount_formatted || "Rp0")}</strong>
-            ${item.account_name && item.account_name !== "Tanpa Akun" ? ` | Sumber: ${escapeHtml(item.account_name)}` : ""}
+            ${item.account_name && item.account_name !== "Tanpa Akun" ? ` | ${isRec ? "Sumber" : "Masuk Dompet"}: ${escapeHtml(item.account_name)}` : ""}
           </div>
           ${
             payments.length
@@ -996,6 +1048,7 @@ function renderFlatItemCardHtml(item, accounts = []) {
             <span>${escapeHtml(item.counterparty)}</span>
             <span class="badge ${isRec ? "badge-teal" : "badge-amber"}">${isRec ? "Piutang" : "Utang"}</span>
             <span class="badge ${isDone ? "badge-green" : isPartial ? "badge-neutral" : "badge-yellow"}">${escapeHtml(item.status_label)}</span>
+            ${!isRec && item.account_id && !item.split_bill_id ? '<span class="badge badge-teal">Pinjaman Masuk Dompet</span>' : ""}
             ${item.split_bill_id ? '<span class="badge badge-neutral">Split Bill</span>' : ""}
           </div>
           <div class="list-row-sub" style="margin-top:4px;">
@@ -1006,7 +1059,7 @@ function renderFlatItemCardHtml(item, accounts = []) {
           <div class="list-row-sub">
             Total <strong class="num">${escapeHtml(item.total_amount_formatted)}</strong> |
             Terbayar: <strong class="num">${escapeHtml(item.paid_amount_formatted || "Rp0")}</strong>
-            ${item.account_name && item.account_name !== "Tanpa Akun" ? ` | Sumber: ${escapeHtml(item.account_name)}` : ""}
+            ${item.account_name && item.account_name !== "Tanpa Akun" ? ` | ${isRec ? "Sumber" : "Masuk Dompet"}: ${escapeHtml(item.account_name)}` : ""}
           </div>
           ${
             payments.length

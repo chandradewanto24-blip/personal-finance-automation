@@ -558,6 +558,14 @@ def validate_reimbursement_input(
     clean_debt_cat = str(debt_category or "").strip()[:60]
     clean_split_id = int(split_bill_id) if isinstance(split_bill_id, int) and split_bill_id > 0 else None
 
+    if clean_dir == "payable" and clean_acc_id is not None:
+        if clean_split_id is not None:
+            raise ValidationError("Utang dari Split Bill tidak dapat dicairkan langsung ke dompet.")
+        if to_money_decimal(clean_personal) > Decimal("0.00"):
+            raise ValidationError(
+                "Pinjaman masuk dompet wajib memiliki porsi pribadi Rp0 agar tidak memotong budget harian."
+            )
+
     return {
         "direction": clean_dir,
         "transaction_date": clean_date,
@@ -568,7 +576,7 @@ def validate_reimbursement_input(
         "personal_share": clean_personal,
         "reimbursable_amount": clean_reimb,
         "split_count": split_count,
-        "account_id": clean_acc_id if clean_dir == "receivable" else None,
+        "account_id": clean_acc_id,
         "due_date": clean_due,
         "debt_category": clean_debt_cat,
         "split_bill_id": clean_split_id,

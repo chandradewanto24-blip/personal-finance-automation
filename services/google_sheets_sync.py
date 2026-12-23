@@ -1439,7 +1439,11 @@ def _build_sheet_payloads(
             reimb_rows.append(
                 [
                     r.transaction_date.isoformat(),
-                    "Saya Talangin" if r.direction == "receivable" else "Ditalangin Teman",
+                    (
+                        "Saya Talangin"
+                        if r.direction == "receivable"
+                        else ("Pinjaman Masuk Dompet" if r.account_id is not None else "Ditalangin Teman")
+                    ),
                     _clean_text(r.counterparty),
                     _clean_text(r.description),
                     _clean_text(r.category_name or "Lainnya"),
@@ -2019,7 +2023,11 @@ def _parse_reimbursements_sheet(rows: list[list[str]]) -> list[dict[str, Any]]:
         if dt is None:
             continue
         dir_raw = (row[1] if len(row) > 1 else "").lower()
-        direction = "payable" if ("ditalangin" in dir_raw or "utang" in dir_raw or dir_raw == "payable") else "receivable"
+        direction = (
+            "payable"
+            if ("ditalangin" in dir_raw or "utang" in dir_raw or "pinjaman" in dir_raw or dir_raw == "payable")
+            else "receivable"
+        )
         counterparty = _clean_text(row[2] if len(row) > 2 else "") or "Teman"
         description = _clean_text(row[3] if len(row) > 3 else "")
         category = _clean_text(row[4] if len(row) > 4 else "") or "Lainnya"

@@ -307,10 +307,11 @@ export function renderQuickInputWidget(container, { state, onSaved, inputId = "q
           return;
         }
         if (lastParsed.kind === "expense" && fd.get("is_split") === "on") {
+          const splitDir = String(fd.get("split_direction") || "receivable");
           const counterparty = String(fd.get("split_counterparty") || "").trim() || "Teman";
           const personalVal = parseNominal(fd.get("personal_share")) ?? 0;
           const res = await api.createReimbursement({
-            direction: String(fd.get("split_direction") || "receivable"),
+            direction: splitDir,
             transaction_date: String(fd.get("entry_date") || ""),
             counterparty,
             description: String(fd.get("description") || ""),
@@ -318,7 +319,7 @@ export function renderQuickInputWidget(container, { state, onSaved, inputId = "q
             total_amount: parsedAmount,
             personal_share: personalVal,
             split_count: Math.max(1, Number(fd.get("split_count") || 1)),
-            account_id: fd.get("account_id") ? Number(fd.get("account_id")) : null,
+            account_id: splitDir === "receivable" && fd.get("account_id") ? Number(fd.get("account_id")) : null,
           });
           showToast(res.message || "Talangan tersimpan.", { type: "success" });
         } else {

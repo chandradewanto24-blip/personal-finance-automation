@@ -189,9 +189,9 @@ function renderAccountsSubTab(slot, data, walletFilter, rootContainer, app) {
                     <h3 style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(acc.name)}</h3>
                     <span class="text-muted" style="font-size:0.75rem;">${escapeHtml(acc.account_type_label)}</span>
                   </div>
-                  <div style="display:flex;align-items:center;gap:6px;">
+                  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:flex-end;">
                     <span class="badge badge-teal wallet-mutasi-pill">Lihat Mutasi</span>
-                    <span class="badge ${acc.is_active ? "badge-green" : "badge-neutral"}">${acc.is_active ? "Aktif" : "Nonaktif"}</span>
+                    ${acc.is_active ? "" : '<span class="badge badge-neutral">Nonaktif</span>'}
                   </div>
                 </div>
                 <div>
@@ -252,11 +252,6 @@ function renderAccountsSubTab(slot, data, walletFilter, rootContainer, app) {
           <h3 style="margin-bottom:2px;">Pemasukan ${escapeHtml(data.month_label || "Bulan Ini")} (${incomes.length})</h3>
           <p class="text-muted" style="font-size:0.78rem;">Total masuk bulan ini: <strong class="num text-pos">${escapeHtml(data.incomes_total_formatted || "Rp0")}</strong>. Edit atau hapus langsung dari sini.</p>
         </div>
-        ${
-          data.period_closed
-            ? ""
-            : `<button type="button" class="btn btn-subtle btn-xs" id="btn-w-sub-add-income">+ Catat Pemasukan</button>`
-        }
       </div>
       ${
         data.period_closed && incomes.length > 0

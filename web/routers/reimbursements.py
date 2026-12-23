@@ -338,6 +338,11 @@ def create_reimbursement(
                 else "Budget harian aman (Rp0)."
             )
         )
+    elif created.account_id is not None:
+        msg = (
+            f"Pinjaman dari {created.counterparty} ({format_rupiah(created.reimbursable_amount)}) "
+            f"masuk ke {created.account_name or 'dompet'} dan tercatat sebagai utang aktif (budget harian aman Rp0)."
+        )
     else:
         msg = (
             f"Catatan utang ke {created.counterparty} ({format_rupiah(created.reimbursable_amount)}) tersimpan."
