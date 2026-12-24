@@ -2960,6 +2960,16 @@ def pull_from_sheets(
                     # 1. Sinkronisasi Kategori
                     existing_cats = {c.name.lower(): c for c in svc.list_categories(active_only=False)}
                     if parsed_categories:
+                        parsed_cat_names_lower = {
+                            cat_info["name"].strip().lower()
+                            for cat_info in parsed_categories
+                            if str(cat_info.get("name") or "").strip()
+                        }
+                        for lower_name, local_cat in list(existing_cats.items()):
+                            if lower_name not in parsed_cat_names_lower and local_cat.id is not None:
+                                svc.category_repo.delete(int(local_cat.id))
+                                existing_cats.pop(lower_name, None)
+
                         for cat_info in parsed_categories:
                             lower = cat_info["name"].lower()
                             scope_val = "special" if cat_info.get("budget_scope") == "special" else "daily"
@@ -2979,6 +2989,11 @@ def pull_from_sheets(
                                         is_active=False,
                                         budget_scope=scope_val,
                                     )
+                        svc.settings_repo.upsert(
+                            "categories_seeded",
+                            "1",
+                            description="Penanda bahwa kategori bawaan sudah pernah diinisialisasi.",
+                        )
                     elif not existing_cats:
                         for default_name, _ in DEFAULT_CATEGORIES:
                             svc.create_category(default_name)
@@ -2997,6 +3012,8 @@ def pull_from_sheets(
                                 continue
                             cid = kw_cat_map.get(target_cname.lower())
                             if cid is None:
+                                if parsed_categories:
+                                    continue
                                 created_kw_cat = svc.create_category(target_cname)
                                 assert created_kw_cat.id is not None
                                 cid = int(created_kw_cat.id)

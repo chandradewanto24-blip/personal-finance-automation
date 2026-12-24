@@ -168,7 +168,7 @@ function renderDashboardSummaryTab(body, data, rootContainer, app) {
       <button type="button" class="dash-summary-card" id="btn-dash-card-special">
         <span class="dash-summary-label">Budget Khusus</span>
         <span class="dash-summary-value nowrap-val">${escapeHtml(specialSum.spent_total_formatted)}</span>
-        <span class="dash-summary-sub">dari ${escapeHtml(specialSum.allocated_total_formatted)} (${specialSum.category_count} kategori)</span>
+        <span class="dash-summary-sub">${specialSum.allocated_total > 0 ? `dari ${escapeHtml(specialSum.allocated_total_formatted)}` : "Fleksibel"} (${specialSum.category_count} kategori)</span>
       </button>
       <button type="button" class="dash-summary-card" id="btn-dash-card-wallets">
         <span class="dash-summary-label">Total Dompet</span>
@@ -277,13 +277,20 @@ function renderDashboardSummaryTab(body, data, rootContainer, app) {
               ${visibleCategories
                 .map((c) => {
                   const isSpecial = c.budget_scope === "special";
+                  const isFlexibleSpecial = isSpecial && Number(c.allocated_amount || 0) <= 0;
                   const pctBar = c.allocated_amount > 0 ? Math.min(100, c.used_pct) : (c.spent_amount > 0 ? 100 : 0);
                   const fillCls = c.is_over ? "is-over" : c.used_pct >= 85 ? "is-tight" : "";
                   const remCls = c.remaining_amount < 0 ? "text-neg" : "text-pos";
                   const clickableAttr = c.category_id ? `data-dash-cat-id="${c.category_id}"` : "";
-                  const metaLeft = isSpecial
-                    ? `Budget Khusus (${Number(c.used_pct || 0).toLocaleString("id-ID", { maximumFractionDigits: 1 })}% target)`
-                    : `Porsi ${Number(c.pct_of_spending || 0).toLocaleString("id-ID", { maximumFractionDigits: 1 })}% belanja (${Number(c.used_pct || 0).toLocaleString("id-ID", { maximumFractionDigits: 1 })}% target) | Jatah <span class="nowrap-val">${escapeHtml(c.daily_formatted)}/hari</span>`;
+                  const metaLeft = isFlexibleSpecial
+                    ? "Budget Khusus (fleksibel)"
+                    : isSpecial
+                      ? `Budget Khusus (${Number(c.used_pct || 0).toLocaleString("id-ID", { maximumFractionDigits: 1 })}% target)`
+                      : `Porsi ${Number(c.pct_of_spending || 0).toLocaleString("id-ID", { maximumFractionDigits: 1 })}% belanja (${Number(c.used_pct || 0).toLocaleString("id-ID", { maximumFractionDigits: 1 })}% target) | Jatah <span class="nowrap-val">${escapeHtml(c.daily_formatted)}/hari</span>`;
+                  const allocRightText = isFlexibleSpecial ? "/ Fleksibel" : `/ ${escapeHtml(c.allocated_formatted)}`;
+                  const metaRight = isFlexibleSpecial
+                    ? `<span class="text-muted nowrap-val">Di luar jatah harian</span>`
+                    : `<span class="${remCls} nowrap-val" style="font-weight:700;">Sisa ${escapeHtml(c.remaining_formatted)}</span>`;
                   return `
                     <button type="button" class="cat-unified-row ${c.category_id ? "is-clickable" : ""}" ${clickableAttr} ${c.category_id ? "" : "disabled"}>
                       <div class="cat-unified-top">
@@ -294,7 +301,7 @@ function renderDashboardSummaryTab(body, data, rootContainer, app) {
                         </div>
                         <div class="cat-unified-amounts num nowrap-val">
                           <span>${escapeHtml(c.spent_formatted)}</span>
-                          <span class="text-muted"> / ${escapeHtml(c.allocated_formatted)}</span>
+                          <span class="text-muted"> ${allocRightText}</span>
                         </div>
                       </div>
                       <div class="cat-thin-track" role="progressbar" aria-valuenow="${Math.round(pctBar)}" aria-valuemin="0" aria-valuemax="100">
@@ -302,7 +309,7 @@ function renderDashboardSummaryTab(body, data, rootContainer, app) {
                       </div>
                       <div class="cat-unified-meta">
                         <span>${metaLeft}</span>
-                        <span class="${remCls} nowrap-val" style="font-weight:700;">Sisa ${escapeHtml(c.remaining_formatted)}</span>
+                        ${metaRight}
                       </div>
                     </button>
                   `;

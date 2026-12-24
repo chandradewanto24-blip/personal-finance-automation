@@ -248,7 +248,7 @@ async function renderHistoryTab(subBody, app) {
         return `<span class="badge badge-neutral">${escapeHtml(item.locked_pocket_name || "Pos Lama")}</span>`;
       }
       if (item.entry_kind === "reward" || item.is_reward) {
-        return '<span class="badge badge-neutral">Di luar jatah harian</span>';
+        return '<span class="badge badge-amber">Budget Khusus</span>';
       }
       return '<span class="badge badge-teal">Harian</span>';
     };
@@ -759,7 +759,7 @@ function openManualExpenseDrawer(app, onSaved = null) {
           <div class="field field-full">
             <label class="checkbox-row">
               <input type="checkbox" name="is_reward" id="man-reward-chk" />
-              <span>Di luar jatah harian</span>
+              <span>Budget Khusus (di luar jatah harian)</span>
             </label>
           </div>
           <div class="field field-full">
@@ -1068,7 +1068,7 @@ function openCsvImportDrawer(app, onSaved = null) {
                     </td>
                     <td>${statusBadge(r.status)}</td>
                     <td class="num">${escapeHtml(r.entry_date || "-")}</td>
-                    <td>${r.kind === "income" ? "Pemasukan" : r.is_reward ? "Di luar jatah" : "Pengeluaran"}</td>
+                    <td>${r.kind === "income" ? "Pemasukan" : r.is_reward ? "Budget Khusus" : "Pengeluaran"}</td>
                     <td>${escapeHtml(r.description)}</td>
                     <td>${escapeHtml(r.kind === "income" ? r.income_source : r.category_name || "-")}</td>
                     <td class="text-right num">${escapeHtml(r.amount_formatted)}</td>

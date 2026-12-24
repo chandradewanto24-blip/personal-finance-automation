@@ -203,7 +203,18 @@ def save_budget_planner(
         else None
     )
     allocs_payload = (
-        [{"category_id": a.category_id, "percentage": a.percentage} for a in body.category_allocations]
+        [
+            {
+                "category_id": a.category_id,
+                "percentage": a.percentage,
+                "allocated_amount": (
+                    parse_rupiah_input(a.allocated_amount, "Nominal alokasi kategori", allow_zero=True)
+                    if a.allocated_amount is not None and str(a.allocated_amount).strip() != ""
+                    else None
+                ),
+            }
+            for a in body.category_allocations
+        ]
         if body.category_allocations is not None
         else None
     )

@@ -78,7 +78,7 @@ export function openTransactionEditor(tx, { state, onSaved }) {
           <div class="field field-full">
             <label class="checkbox-row">
               <input type="checkbox" name="is_reward" ${tx.is_reward ? "checked" : ""} />
-              <span>Di luar jatah harian</span>
+              <span>Budget Khusus (di luar jatah harian)</span>
             </label>
           </div>
         </div>

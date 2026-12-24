@@ -3515,24 +3515,24 @@ class BudgetControlService:
         alloc_by_cat = {a.category_id: a for a in saved_allocs}
         source_by_acc = {s.account_id: s for s in saved_sources}
 
-        # Realisasi pengeluaran kategori bulan aktif (abaikan Reward & pra-cutoff)
+        # Realisasi pengeluaran kategori bulan aktif (abaikan pra-cutoff; is_reward tetap masuk kategori)
         curr_txs = self.list_month_transactions(year, month, include_deleted=False)
         operational_spent_by_cat: dict[int, Decimal] = {}
         locked_spent_by_cat: dict[int, Decimal] = {}
-        all_non_reward_spent_by_cat: dict[int, Decimal] = {}
+        reward_spent_by_cat: dict[int, Decimal] = {}
         for tx in curr_txs:
             if (
                 tx.deleted_at is None
                 and tx.transaction_type == "expense"
-                and not tx.is_reward
                 and tx.category_id is not None
                 and tx.transaction_date >= cutoff_date
             ):
                 amt_d = to_money_decimal(tx.amount)
-                all_non_reward_spent_by_cat[tx.category_id] = (
-                    all_non_reward_spent_by_cat.get(tx.category_id, Decimal("0.00")) + amt_d
-                )
-                if (
+                if tx.is_reward:
+                    reward_spent_by_cat[tx.category_id] = (
+                        reward_spent_by_cat.get(tx.category_id, Decimal("0.00")) + amt_d
+                    )
+                elif (
                     getattr(tx, "locked_pocket_id", None) is None
                     and getattr(tx, "category_budget_scope", "daily") != "special"
                 ):
@@ -3566,7 +3566,10 @@ class BudgetControlService:
         for cid, dec_tot in hist_totals_dec.items():
             hist_totals[cid] = to_money_number(dec_tot)
 
-        presets = build_allocation_presets(categories, hist_totals)
+        daily_categories = [
+            c for c in categories if getattr(c, "budget_scope", "daily") != "special"
+        ]
+        presets = build_allocation_presets(daily_categories, hist_totals)
 
         monthly_target_d = to_money_decimal(period.monthly_budget)
         is_whole_target = monthly_target_d == monthly_target_d.to_integral_value()
@@ -3579,30 +3582,44 @@ class BudgetControlService:
                 continue
             cat_scope = "special" if getattr(cat, "budget_scope", "daily") == "special" else "daily"
             al = alloc_by_cat.get(cat.id)
-            pct = int(al.percentage) if al is not None else 0
-            if al is not None and to_money_decimal(al.allocated_amount) > Decimal("0.00"):
-                alloc_amt_d = to_money_decimal(al.allocated_amount)
-            elif is_whole_target:
-                alloc_amt_d = Decimal((int(monthly_target_d) * pct) // 100)
-            else:
-                alloc_amt_d = (monthly_target_d * Decimal(pct)) / Decimal(100)
-            alloc_amt = to_money_number(alloc_amt_d)
             if cat_scope == "special":
+                pct = 0
+                alloc_amt_d = (
+                    to_money_decimal(al.allocated_amount)
+                    if al is not None
+                    else Decimal("0.00")
+                )
+                alloc_amt = to_money_number(alloc_amt_d)
                 daily_amt: MoneyAmount = 0
                 op_spent_d = Decimal("0.00")
                 lp_spent_d = locked_spent_by_cat.get(cat.id, Decimal("0.00"))
-                spent_d = all_non_reward_spent_by_cat.get(cat.id, Decimal("0.00"))
+                rw_spent_d = reward_spent_by_cat.get(cat.id, Decimal("0.00"))
+                spent_d = (
+                    operational_spent_by_cat.get(cat.id, Decimal("0.00"))
+                    + lp_spent_d
+                    + rw_spent_d
+                )
                 special_alloc_total_d += alloc_amt_d
                 special_spent_total_d += spent_d
             else:
+                pct = int(al.percentage) if al is not None else 0
+                if al is not None and to_money_decimal(al.allocated_amount) > Decimal("0.00"):
+                    alloc_amt_d = to_money_decimal(al.allocated_amount)
+                elif is_whole_target:
+                    alloc_amt_d = Decimal((int(monthly_target_d) * pct) // 100)
+                else:
+                    alloc_amt_d = (monthly_target_d * Decimal(pct)) / Decimal(100)
+                alloc_amt = to_money_number(alloc_amt_d)
                 if is_whole_target and alloc_amt_d == alloc_amt_d.to_integral_value():
                     daily_amt = to_money_number(int(alloc_amt_d) // divisor_days)
                 else:
                     daily_amt = to_money_number(alloc_amt_d / Decimal(divisor_days))
                 op_spent_d = operational_spent_by_cat.get(cat.id, Decimal("0.00"))
                 lp_spent_d = locked_spent_by_cat.get(cat.id, Decimal("0.00"))
+                rw_spent_d = reward_spent_by_cat.get(cat.id, Decimal("0.00"))
                 is_allocated = alloc_amt_d > Decimal("0.00")
-                spent_d = (op_spent_d + lp_spent_d) if is_allocated else op_spent_d
+                spent_d = (op_spent_d + lp_spent_d + rw_spent_d) if is_allocated else (op_spent_d + rw_spent_d)
+                special_spent_total_d += rw_spent_d
             spent_amt = to_money_number(spent_d)
             category_rows.append(
                 {
@@ -3659,7 +3676,7 @@ class BudgetControlService:
 
         locked_total_d = to_money_decimal(ledger.locked_pocket_total)
         free_after_all_d = to_money_decimal(ledger.liquid_balance) - monthly_target_d - locked_total_d
-        daily_pool_d = max(Decimal("0.00"), monthly_target_d - special_alloc_total_d)
+        daily_pool_d = monthly_target_d
 
         return {
             "year": year,
@@ -3679,7 +3696,9 @@ class BudgetControlService:
             "special_spent_total": to_money_number(special_spent_total_d),
             "daily_pool_amount": to_money_number(daily_pool_d),
             "presets": presets,
-            "total_allocated_pct": sum(r["percentage"] for r in category_rows),
+            "total_allocated_pct": sum(
+                r["percentage"] for r in category_rows if r["budget_scope"] != "special"
+            ),
             "reference_date": ref_date,
         }
 
@@ -3692,7 +3711,7 @@ class BudgetControlService:
         monthly_budget: MoneyAmount | None = None,
         default_daily_budget: MoneyAmount | None = None,
         funding_sources: list[dict[str, int]] | None = None,
-        category_allocations: list[dict[str, int]] | None = None,
+        category_allocations: list[dict[str, Any]] | None = None,
         savings_percentage: int | None = None,
         reward_percentage: int | None = None,
         next_month_buffer_percentage: int | None = None,
@@ -3787,12 +3806,11 @@ class BudgetControlService:
             else max_daily_rollover_cap
         )
 
-        # Validasi alokasi kategori sebelum menghitung default_daily_budget dari kolam harian
+        # Validasi alokasi kategori: daily memakai slider %, special memakai nominal Rupiah bebas
         clean_allocs: list[BudgetAllocation] | None = None
-        special_alloc_total_d = Decimal("0.00")
         if category_allocations is not None:
             clean_allocs = []
-            alloc_cat_scope: dict[int, str] = {}
+            daily_allocs: list[BudgetAllocation] = []
             total_pct = 0
             seen_cats: set[int] = set()
             for item in category_allocations:
@@ -3800,66 +3818,85 @@ class BudgetControlService:
                 if cat_id in seen_cats:
                     continue
                 seen_cats.add(cat_id)
-                pct = int(item.get("percentage", 0))
-                if pct < 0 or pct > 100:
-                    raise ValidationError("Persentase alokasi kategori harus antara 0% sampai 100%.")
-                if pct == 0:
-                    continue
+                pct = int(item.get("percentage", 0) or 0)
+                raw_alloc_amt = item.get("allocated_amount")
+                has_explicit_amt = (
+                    raw_alloc_amt is not None and str(raw_alloc_amt).strip() != ""
+                )
                 cat = self.category_repo.get_by_id(cat_id)
                 if cat is None:
-                    raise ValidationError(f"Kategori ID {cat_id} tidak ditemukan.")
-                alloc_cat_scope[cat_id] = "special" if getattr(cat, "budget_scope", "daily") == "special" else "daily"
+                    amt_nonzero = has_explicit_amt and to_money_decimal(raw_alloc_amt) > Decimal("0.00")
+                    if pct > 0 or amt_nonzero:
+                        raise ValidationError(f"Kategori ID {cat_id} tidak ditemukan.")
+                    continue
+                cat_scope = "special" if getattr(cat, "budget_scope", "daily") == "special" else "daily"
+                if cat_scope == "special":
+                    alloc_amt_d = (
+                        to_money_decimal(raw_alloc_amt)
+                        if has_explicit_amt
+                        else Decimal("0.00")
+                    )
+                    if alloc_amt_d < Decimal("0.00"):
+                        raise ValidationError("Nominal alokasi Budget Khusus tidak boleh negatif.")
+                    if alloc_amt_d > Decimal("0.00"):
+                        clean_allocs.append(
+                            BudgetAllocation(
+                                id=None,
+                                year=year,
+                                month=month,
+                                category_id=cat_id,
+                                percentage=0,
+                                allocated_amount=to_money_number(alloc_amt_d),
+                            )
+                        )
+                    continue
+
+                if pct < 0 or pct > 100:
+                    raise ValidationError("Persentase alokasi kategori harian harus antara 0% sampai 100%.")
+                if pct == 0:
+                    continue
                 total_pct += pct
                 if is_whole_monthly:
                     alloc_amt = (int(resolved_monthly_d) * pct) // 100
                 else:
                     alloc_amt = to_money_number((resolved_monthly_d * Decimal(pct)) / Decimal(100))
-                clean_allocs.append(
-                    BudgetAllocation(
-                        id=None,
-                        year=year,
-                        month=month,
-                        category_id=cat_id,
-                        percentage=pct,
-                        allocated_amount=alloc_amt,
-                    )
+                alloc_obj = BudgetAllocation(
+                    id=None,
+                    year=year,
+                    month=month,
+                    category_id=cat_id,
+                    percentage=pct,
+                    allocated_amount=alloc_amt,
                 )
+                daily_allocs.append(alloc_obj)
+                clean_allocs.append(alloc_obj)
+
             if total_pct > 100:
                 raise ValidationError(
-                    f"Total alokasi kategori tidak boleh melebihi 100% (saat ini {total_pct}%)."
+                    f"Total alokasi kategori harian tidak boleh melebihi 100% (saat ini {total_pct}%)."
                 )
-            # Distribusikan sisa pembulatan ke kategori terbesar bila total tepat 100%
-            if total_pct == 100 and clean_allocs:
+            # Distribusikan sisa pembulatan ke kategori harian terbesar bila total tepat 100%
+            if total_pct == 100 and daily_allocs:
                 alloc_sum_d = sum(
-                    (to_money_decimal(a.allocated_amount) for a in clean_allocs),
+                    (to_money_decimal(a.allocated_amount) for a in daily_allocs),
                     Decimal("0.00"),
                 )
                 diff_d = resolved_monthly_d - alloc_sum_d
                 if diff_d > Decimal("0.00"):
-                    largest = max(clean_allocs, key=lambda a: a.percentage)
+                    largest = max(daily_allocs, key=lambda a: a.percentage)
                     largest.allocated_amount = to_money_number(
                         to_money_decimal(largest.allocated_amount) + diff_d
                     )
-            for alloc_item in clean_allocs:
-                if alloc_cat_scope.get(alloc_item.category_id) == "special":
-                    special_alloc_total_d += to_money_decimal(alloc_item.allocated_amount)
-        else:
-            existing_allocs = self.list_budget_allocations(year, month)
-            for alloc_item in existing_allocs:
-                cat = self.category_repo.get_by_id(alloc_item.category_id)
-                if cat is not None and getattr(cat, "budget_scope", "daily") == "special":
-                    special_alloc_total_d += to_money_decimal(alloc_item.allocated_amount)
 
         if default_daily_budget is not None and to_money_decimal(default_daily_budget) > Decimal("0.00"):
             resolved_daily_d = to_money_decimal(default_daily_budget)
         else:
-            daily_pool_d = max(Decimal("0.00"), resolved_monthly_d - special_alloc_total_d)
-            if daily_pool_d == daily_pool_d.to_integral_value():
-                resolved_daily_d = Decimal(max(1, int(daily_pool_d) // max(1, active_days)))
+            if resolved_monthly_d == resolved_monthly_d.to_integral_value():
+                resolved_daily_d = Decimal(max(1, int(resolved_monthly_d) // max(1, active_days)))
             else:
                 resolved_daily_d = max(
                     Decimal("0.01"),
-                    to_money_decimal(daily_pool_d / Decimal(max(1, active_days))),
+                    to_money_decimal(resolved_monthly_d / Decimal(max(1, active_days))),
                 )
         if resolved_daily_d > resolved_monthly_d:
             resolved_daily_d = resolved_monthly_d
@@ -7411,15 +7448,28 @@ class BudgetControlService:
         monthly_budget_d = max(Decimal("0.00"), to_money_decimal(period.monthly_budget))
 
         allocated_pct = 0.0
+        matched_alloc = None
         for alloc in allocations:
             if alloc.category_id is not None and int(alloc.category_id) == int(category_id):
-                allocated_pct = float(alloc.percentage)
+                matched_alloc = alloc
                 break
-        allocated_amount_d = (
-            (monthly_budget_d * Decimal(str(allocated_pct)) / Decimal("100")).quantize(Decimal("1"))
-            if allocated_pct > 0 and monthly_budget_d > Decimal("0.00")
-            else Decimal("0.00")
-        )
+        if getattr(cat, "budget_scope", "daily") == "special":
+            allocated_pct = 0.0
+            allocated_amount_d = (
+                to_money_decimal(matched_alloc.allocated_amount)
+                if matched_alloc is not None
+                else Decimal("0.00")
+            )
+        else:
+            allocated_pct = float(matched_alloc.percentage) if matched_alloc is not None else 0.0
+            if matched_alloc is not None and to_money_decimal(matched_alloc.allocated_amount) > Decimal("0.00"):
+                allocated_amount_d = to_money_decimal(matched_alloc.allocated_amount)
+            elif allocated_pct > 0 and monthly_budget_d > Decimal("0.00"):
+                allocated_amount_d = (
+                    monthly_budget_d * Decimal(str(allocated_pct)) / Decimal("100")
+                ).quantize(Decimal("1"))
+            else:
+                allocated_amount_d = Decimal("0.00")
 
         cat_txs = [
             tx
@@ -7431,25 +7481,33 @@ class BudgetControlService:
         ]
         cat_txs.sort(key=lambda t: (t.transaction_date.toordinal(), t.id or 0), reverse=True)
 
-        if getattr(cat, "budget_scope", "daily") == "special":
-            cutoff_date = resolve_effective_start_date(year, month, period.effective_start_date)
-            _, period_status = resolve_elapsed_days(
-                year, month, ref_date, effective_start_date=cutoff_date
-            )
-            if period_status == "future":
-                op_txs = []
-            else:
-                op_txs = [
-                    tx
-                    for tx in cat_txs
-                    if not tx.is_reward
-                    and tx.transaction_date >= cutoff_date
-                    and (period_status == "past" or tx.transaction_date <= ref_date)
-                ]
+        cutoff_date = resolve_effective_start_date(year, month, period.effective_start_date)
+        _, period_status = resolve_elapsed_days(
+            year, month, ref_date, effective_start_date=cutoff_date
+        )
+        if period_status == "future":
+            op_txs = []
+        elif getattr(cat, "budget_scope", "daily") == "special":
+            op_txs = [
+                tx
+                for tx in cat_txs
+                if tx.transaction_date >= cutoff_date
+                and (period_status == "past" or tx.transaction_date <= ref_date)
+            ]
         else:
-            op_txs = self._filter_operational_month_expenses(
+            base_op = self._filter_operational_month_expenses(
                 cat_txs, year, month, ref_date, effective_start_date=period.effective_start_date
             )
+            base_ids = {tx.id for tx in base_op if tx.id is not None}
+            reward_in_window = [
+                tx
+                for tx in cat_txs
+                if tx.is_reward
+                and (tx.id is None or tx.id not in base_ids)
+                and tx.transaction_date >= cutoff_date
+                and (period_status == "past" or tx.transaction_date <= ref_date)
+            ]
+            op_txs = base_op + reward_in_window
         operational_spent_d = sum((to_money_decimal(tx.amount) for tx in op_txs), Decimal("0.00"))
         all_spent_d = sum((to_money_decimal(tx.amount) for tx in cat_txs), Decimal("0.00"))
         base_for_avg = op_txs if op_txs else cat_txs

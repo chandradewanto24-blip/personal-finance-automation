@@ -456,9 +456,11 @@ def get_dashboard(
             if (
                 tx.deleted_at is not None
                 or tx.transaction_type != "expense"
-                or tx.is_reward
                 or tx.category_id is None
-                or getattr(tx, "category_budget_scope", "daily") != "special"
+                or not (
+                    tx.is_reward
+                    or getattr(tx, "category_budget_scope", "daily") == "special"
+                )
             ):
                 continue
             if tx.transaction_date < cutoff_dash:
@@ -481,22 +483,18 @@ def get_dashboard(
     seen_alloc_cat_ids: set[int] = set()
     special_alloc_total_d = Decimal("0.00")
     special_spent_total_d = sum(special_spent_by_cat.values(), Decimal("0.00"))
-    special_cat_ids_seen: set[int] = set()
+    special_cat_ids_seen: set[int] = set(special_spent_by_cat.keys())
     for al in saved_allocs:
-        if al.percentage <= 0 and al.allocated_amount <= 0:
+        if al.percentage <= 0 and to_money_decimal(al.allocated_amount) <= Decimal("0.00"):
             continue
         cid_int = int(al.category_id)
         seen_alloc_cat_ids.add(cid_int)
         cat_obj = all_categories_map.get(cid_int)
         cat_scope = "special" if (cat_obj is not None and getattr(cat_obj, "budget_scope", "daily") == "special") else "daily"
-        if to_money_decimal(al.allocated_amount) > Decimal("0.00"):
-            alloc_d = to_money_decimal(al.allocated_amount)
-        elif is_whole_bp:
-            alloc_d = Decimal((int(bp_monthly_d) * int(al.percentage)) // 100)
-        else:
-            alloc_d = (bp_monthly_d * Decimal(int(al.percentage))) / Decimal(100)
-        alloc_amt = to_money_number(alloc_d)
         if cat_scope == "special":
+            alloc_d = to_money_decimal(al.allocated_amount)
+            alloc_amt = to_money_number(alloc_d)
+            pct_display = 0
             special_alloc_total_d += alloc_d
             special_cat_ids_seen.add(cid_int)
             spent_d = special_spent_by_cat.get(cid_int, Decimal("0.00"))
@@ -505,11 +503,21 @@ def get_dashboard(
             pct_of_spend = 0.0
             daily_amt = 0
         else:
+            if to_money_decimal(al.allocated_amount) > Decimal("0.00"):
+                alloc_d = to_money_decimal(al.allocated_amount)
+            elif is_whole_bp:
+                alloc_d = Decimal((int(bp_monthly_d) * int(al.percentage)) // 100)
+            else:
+                alloc_d = (bp_monthly_d * Decimal(int(al.percentage))) / Decimal(100)
+            alloc_amt = to_money_number(alloc_d)
+            pct_display = int(al.percentage)
             b_item = breakdown_by_cat.get(al.category_id)
-            spent_amt = to_money_number(b_item.total_amount) if b_item else 0
-            tx_cnt = int(b_item.transaction_count) if b_item else 0
+            base_spent_d = to_money_decimal(b_item.total_amount) if b_item else Decimal("0.00")
+            extra_special_d = special_spent_by_cat.get(cid_int, Decimal("0.00"))
+            spent_d = base_spent_d + extra_special_d
+            spent_amt = to_money_number(spent_d)
+            tx_cnt = (int(b_item.transaction_count) if b_item else 0) + special_count_by_cat.get(cid_int, 0)
             pct_of_spend = round(float(b_item.percentage_of_expenses), 1) if b_item else 0.0
-            spent_d = to_money_decimal(spent_amt)
             daily_amt = (
                 to_money_number(int(alloc_d) // divisor_days)
                 if (is_whole_bp and alloc_d == alloc_d.to_integral_value())
@@ -523,7 +531,7 @@ def get_dashboard(
                 "category_name": sanitize_copy(al.category_name or f"Kategori #{al.category_id}"),
                 "budget_scope": cat_scope,
                 "budget_scope_label": "Khusus" if cat_scope == "special" else "Harian",
-                "percentage": int(al.percentage),
+                "percentage": pct_display,
                 "allocated_amount": alloc_amt,
                 "allocated_formatted": format_rupiah(alloc_amt),
                 "daily_amount": daily_amt,
@@ -535,16 +543,27 @@ def get_dashboard(
                 "remaining_amount": rem_amt,
                 "remaining_formatted": format_signed_rupiah(rem_amt),
                 "used_pct": used_pct,
-                "is_over": spent_d > alloc_d,
+                "is_over": alloc_d > Decimal("0.00") and spent_d > alloc_d,
             }
         )
 
     unified_categories = list(category_allocations_payload)
+    seen_unified_cat_ids = set(seen_alloc_cat_ids)
     for item in snapshot.category_breakdown:
         cid = item.category_id
         if cid is not None and cid in seen_alloc_cat_ids:
             continue
-        spent_amt = to_money_number(item.total_amount)
+        cid_int_opt = int(cid) if cid is not None else None
+        if cid_int_opt is not None:
+            seen_unified_cat_ids.add(cid_int_opt)
+        extra_d = (
+            special_spent_by_cat.get(cid_int_opt, Decimal("0.00"))
+            if cid_int_opt is not None
+            else Decimal("0.00")
+        )
+        extra_cnt = special_count_by_cat.get(cid_int_opt, 0) if cid_int_opt is not None else 0
+        total_d = to_money_decimal(item.total_amount) + extra_d
+        spent_amt = to_money_number(total_d)
         unified_categories.append(
             {
                 "category_id": cid,
@@ -558,27 +577,29 @@ def get_dashboard(
                 "daily_formatted": "Rp0",
                 "spent_amount": spent_amt,
                 "spent_formatted": format_rupiah(spent_amt),
-                "transaction_count": int(item.transaction_count),
+                "transaction_count": int(item.transaction_count) + extra_cnt,
                 "pct_of_spending": round(float(item.percentage_of_expenses), 1),
-                "remaining_amount": to_money_number(-to_money_decimal(spent_amt)),
-                "remaining_formatted": format_signed_rupiah(-to_money_decimal(spent_amt)),
+                "remaining_amount": to_money_number(-total_d),
+                "remaining_formatted": format_signed_rupiah(-total_d),
                 "used_pct": 0.0,
                 "is_over": False,
             }
         )
 
     for cid_int, sp_dec in sorted(special_spent_by_cat.items(), key=lambda kv: -kv[1]):
-        if cid_int in seen_alloc_cat_ids:
+        if cid_int in seen_unified_cat_ids:
             continue
+        seen_unified_cat_ids.add(cid_int)
         special_cat_ids_seen.add(cid_int)
         cat_obj = all_categories_map.get(cid_int)
+        cat_scope = "special" if (cat_obj is not None and getattr(cat_obj, "budget_scope", "daily") == "special") else "daily"
         spent_amt = to_money_number(sp_dec)
         unified_categories.append(
             {
                 "category_id": cid_int,
                 "category_name": sanitize_copy(cat_obj.name if cat_obj else f"Kategori #{cid_int}"),
-                "budget_scope": "special",
-                "budget_scope_label": "Khusus",
+                "budget_scope": cat_scope,
+                "budget_scope_label": "Khusus" if cat_scope == "special" else "Harian",
                 "percentage": 0,
                 "allocated_amount": 0,
                 "allocated_formatted": "Rp0",
@@ -814,7 +835,20 @@ def get_category_detail_endpoint(
             "max_amount_formatted": detail["max_amount_formatted"],
             "pct_of_target": detail["pct_of_target"],
             "pct_of_monthly_budget": detail["pct_of_monthly_budget"],
-            "transactions": [serialize_transaction(tx) for tx in detail["transactions"]],
+            "transactions": [
+                {
+                    **serialize_transaction(tx),
+                    "is_special_budget": bool(
+                        tx.is_reward or getattr(tx, "category_budget_scope", "daily") == "special"
+                    ),
+                    "special_budget_label": (
+                        "Budget Khusus"
+                        if (tx.is_reward or getattr(tx, "category_budget_scope", "daily") == "special")
+                        else ""
+                    ),
+                }
+                for tx in detail["transactions"]
+            ],
         }
     )
 
