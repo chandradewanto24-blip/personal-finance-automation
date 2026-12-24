@@ -495,8 +495,7 @@ async function openCalendarDayDrawer(dateStr, calContainer, app, embeddedInBudge
             <div class="list-row-main">
               <div class="list-row-title">
                 <span>${escapeHtml(tx.description || tx.category_name)}</span>
-                ${tx.category_budget_scope === "special" ? '<span class="badge badge-amber">Budget Khusus</span>' : ""}
-                ${tx.is_reward ? '<span class="badge badge-neutral">Di luar jatah harian</span>' : ""}
+                ${tx.is_reward || tx.category_budget_scope === "special" || tx.is_special_budget ? '<span class="badge badge-amber">Budget Khusus</span>' : ""}
                 ${tx.split_bill_id ? '<span class="badge badge-teal">Split Bill</span>' : ""}
               </div>
               <div class="list-row-sub">${escapeHtml(tx.category_name)} | ${escapeHtml(tx.account_name)}</div>
@@ -586,7 +585,7 @@ async function openCalendarDayDrawer(dateStr, calContainer, app, embeddedInBudge
               <div class="metric-card" style="padding:10px 12px;">
                 <div class="metric-label">Sisa ke Besok</div>
                 <div class="num ${ds.closing_rollover < 0 ? "text-neg" : ds.closing_rollover > 0 ? "text-pos" : ""}" style="font-weight:800;font-size:0.96rem;">${escapeHtml(ds.closing_rollover_formatted)}</div>
-                <div class="metric-sub">Reward: ${escapeHtml(ds.reward_formatted)}</div>
+                <div class="metric-sub">Budget Khusus: ${escapeHtml(ds.special_budget_spending_formatted || ds.reward_formatted)}</div>
               </div>
             </div>`
           : `<div class="grid-2-fixed" style="margin-bottom:14px;">
@@ -658,7 +657,7 @@ async function openCalendarDayDrawer(dateStr, calContainer, app, embeddedInBudge
               <div class="field field-full">
                 <label class="checkbox-row">
                   <input type="checkbox" name="is_reward" />
-                  <span>Di luar jatah harian</span>
+                  <span>Budget Khusus (di luar jatah harian)</span>
                 </label>
               </div>
             </div>

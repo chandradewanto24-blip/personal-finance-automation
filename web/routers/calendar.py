@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
+
 from fastapi import APIRouter, Depends, Query
 
 from models.validators import ValidationError
@@ -23,6 +25,7 @@ from utils.formatting import (
     format_month_year,
     format_rupiah,
     format_signed_rupiah,
+    to_money_decimal,
     to_money_number,
 )
 from web.deps import (
@@ -226,11 +229,20 @@ def get_calendar_day(
     if not period_exists:
         status_label, status_code = "Belum Diatur", "future"
 
-    day_expenses = [
-        serialize_transaction(tx)
-        for tx in snapshot.transactions
-        if tx.transaction_date == picked
-    ]
+    day_expenses = []
+    special_day_total_d = Decimal("0.00")
+    for tx in snapshot.transactions:
+        if tx.transaction_date != picked:
+            continue
+        is_special_tx = bool(
+            tx.is_reward or getattr(tx, "category_budget_scope", "daily") == "special"
+        )
+        if is_special_tx and tx.transaction_type == "expense":
+            special_day_total_d += to_money_decimal(tx.amount)
+        item = serialize_transaction(tx)
+        item["is_special_budget"] = is_special_tx
+        item["special_budget_label"] = "Budget Khusus" if is_special_tx else ""
+        day_expenses.append(item)
     day_incomes = [
         serialize_income(inc)
         for inc in snapshot.incomes
@@ -271,6 +283,8 @@ def get_calendar_day(
                 "actual_formatted": format_rupiah(act_v),
                 "reward_spending_today": rew_v,
                 "reward_formatted": format_rupiah(rew_v),
+                "special_budget_spending_today": to_money_number(special_day_total_d),
+                "special_budget_spending_formatted": format_rupiah(special_day_total_d),
                 "locked_pocket_spending_today": locked_v,
                 "locked_pocket_formatted": format_rupiah(locked_v),
                 "closing_rollover": close_roll_v,

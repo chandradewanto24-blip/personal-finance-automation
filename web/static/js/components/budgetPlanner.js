@@ -60,11 +60,10 @@ export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = 
     return manualMonthly;
   }
 
-  function calcSpecialAllocated(monthlyTot) {
+  function calcSpecialAllocated() {
     return catList.reduce((acc, c) => {
       if (c.budget_scope !== "special") return acc;
-      const pct = Number(c.percentage || 0);
-      return acc + Math.round(((monthlyTot * pct) / 100) * 100) / 100;
+      return acc + Math.max(0, Number(c.allocated_amount || 0));
     }, 0);
   }
 
@@ -92,7 +91,7 @@ export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = 
         <div>
           <h2>Atur Budget (${escapeHtml(data.month_label)})</h2>
           <p class="text-muted" style="font-size:0.8rem;margin:2px 0 0;">
-            Atur target bulanan, porsi kategori Harian vs Budget Khusus, dan jatah harian otomatis dari sisa kolam Harian.
+            Atur target Budget Harian bulanan dan nominal opsional Budget Khusus yang tidak memotong jatah harian.
           </p>
         </div>
         <span class="badge ${isClosed ? "badge-neutral" : data.period_exists ? "badge-green" : "badge-yellow"}">
@@ -121,12 +120,12 @@ export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = 
 
       <div id="${idPrefix}-manual-box" ${fundingMode === "manual" ? "" : "hidden"} class="form-grid" style="margin-bottom:14px;">
         <div class="field">
-          <label for="${idPrefix}-monthly">Total Budget Bulanan (Rp)</label>
+          <label for="${idPrefix}-monthly">Total Budget Harian Bulanan (Rp)</label>
           <input id="${idPrefix}-monthly" type="text" class="input num" inputmode="decimal" data-nominal value="${manualMonthly ? formatNominalInputValue(manualMonthly, { keepZero: false }) : ""}" placeholder="Contoh: 3.000.000" ${isClosed ? "disabled" : ""} />
         </div>
         <div class="field">
-          <label for="${idPrefix}-daily">Jatah Harian (Rp, kosong = otomatis dari porsi Harian)</label>
-          <input id="${idPrefix}-daily" type="text" class="input num" inputmode="decimal" data-nominal value="${manualDaily ? formatNominalInputValue(manualDaily, { keepZero: false }) : ""}" placeholder="Otomatis dari kolam Harian" ${isClosed ? "disabled" : ""} />
+          <label for="${idPrefix}-daily">Jatah Harian (Rp, kosong = otomatis dari Budget Harian)</label>
+          <input id="${idPrefix}-daily" type="text" class="input num" inputmode="decimal" data-nominal value="${manualDaily ? formatNominalInputValue(manualDaily, { keepZero: false }) : ""}" placeholder="Otomatis dari Budget Harian" ${isClosed ? "disabled" : ""} />
         </div>
       </div>
 
@@ -163,9 +162,9 @@ export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = 
       <div style="padding-top:14px;border-top:1px solid var(--border-subtle);">
         <div class="card-title-row" style="margin-bottom:8px;">
           <div>
-            <h3>Alokasi Kategori <span id="${idPrefix}-cat-total-badge" class="badge badge-neutral">Total 0%</span></h3>
+            <h3>Alokasi Budget Harian <span id="${idPrefix}-cat-total-badge" class="badge badge-neutral">Total 0%</span></h3>
             <p class="text-muted" style="font-size:0.76rem;margin:2px 0 0;">
-              Pilih <b>Harian</b> untuk kategori yang memotong jatah harian, atau <b>Khusus</b> untuk pengeluaran terpisah yang tetap memotong saldo dompet dan alokasi kategorinya.
+              Geser persentase (0-100%) khusus untuk kategori <b>Harian</b> yang memotong jatah harian Kalender.
             </p>
           </div>
           <div style="display:flex;gap:6px;flex-wrap:wrap;">
@@ -192,6 +191,18 @@ export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = 
         <div class="list-stack" id="${idPrefix}-cat-sliders"></div>
       </div>
 
+      <div style="margin-top:18px;padding-top:14px;border-top:1px solid var(--border-subtle);">
+        <div class="card-title-row" style="margin-bottom:8px;">
+          <div>
+            <h3>Budget Khusus (Nominal Bebas, Opsional) <span id="${idPrefix}-special-total-badge" class="badge badge-amber">Fleksibel</span></h3>
+            <p class="text-muted" style="font-size:0.76rem;margin:2px 0 0;">
+              Isi nominal Rupiah langsung (boleh 0 untuk fleksibel tanpa pagu kaku). Tidak memotong jatah harian Kalender dan tidak masuk hitungan 100% slider harian.
+            </p>
+          </div>
+        </div>
+        <div class="list-stack" id="${idPrefix}-special-cats"></div>
+      </div>
+
       <div class="form-actions" style="margin-top:16px;">
         <button type="button" class="btn btn-primary" id="${idPrefix}-save-btn" ${isClosed ? "disabled" : ""}>Simpan Rencana Budget</button>
       </div>
@@ -206,15 +217,15 @@ export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = 
   const dailyInput = container.querySelector(`#${idPrefix}-daily`);
   const summaryStrip = container.querySelector(`#${idPrefix}-summary-strip`);
   const catBadge = container.querySelector(`#${idPrefix}-cat-total-badge`);
+  const specialBadge = container.querySelector(`#${idPrefix}-special-total-badge`);
   const catSlidersEl = container.querySelector(`#${idPrefix}-cat-sliders`);
+  const specialCatsEl = container.querySelector(`#${idPrefix}-special-cats`);
 
   function syncAutoDailyInput() {
     if (!dailyInput || dailyInput.dataset.touched) return;
     const activeDays = calcActiveDays();
     const monthlyTot = Math.round(currentMonthlyTotal() * 100) / 100;
-    const specialTot = calcSpecialAllocated(monthlyTot);
-    const dailyPool = Math.max(0, monthlyTot - specialTot);
-    const autoDaily = Math.round((dailyPool / Math.max(1, activeDays)) * 100) / 100;
+    const autoDaily = Math.round((monthlyTot / Math.max(1, activeDays)) * 100) / 100;
     dailyInput.value = autoDaily > 0 ? formatNominalInputValue(autoDaily, { keepZero: false }) : "";
     manualDaily = autoDaily;
   }
@@ -225,9 +236,9 @@ export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = 
       activeDaysNote.textContent = `${activeDays} hari aktif dari ${data.days_in_month} hari (kosong = tanggal 1).`;
     }
     const monthlyTot = Math.round(currentMonthlyTotal() * 100) / 100;
-    const specialTot = calcSpecialAllocated(monthlyTot);
+    const specialTot = Math.round(calcSpecialAllocated() * 100) / 100;
     const specialCount = catList.filter((c) => c.budget_scope === "special").length;
-    const dailyPool = Math.max(0, Math.round((monthlyTot - specialTot) * 100) / 100);
+    const dailyPool = Math.max(0, monthlyTot);
     const dailyBase = currentDailyBase(dailyPool, activeDays);
     const totalWallet = Number(
       app.state.meta?.accounts?.reduce((a, x) => a + Number(x.current_balance || 0), 0) || 0
@@ -248,83 +259,66 @@ export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = 
           <div class="compact-stat-sub">Jatah ${escapeHtml(formatRupiah(dailyBase))}/hari</div>
         </div>
         <div class="compact-stat-box">
-          <div class="compact-stat-label">Porsi Budget Khusus</div>
-          <div class="compact-stat-value num nowrap-val">${escapeHtml(formatRupiah(specialTot))}</div>
-          <div class="compact-stat-sub">${specialCount} kategori khusus</div>
+          <div class="compact-stat-label">Pagu Budget Khusus</div>
+          <div class="compact-stat-value num nowrap-val">${escapeHtml(specialTot > 0 ? formatRupiah(specialTot) : "Fleksibel")}</div>
+          <div class="compact-stat-sub">${specialCount} kategori khusus (opsional)</div>
         </div>
         <div class="compact-stat-box">
           <div class="compact-stat-label">Sisa Uang Bebas</div>
           <div class="compact-stat-value num nowrap-val ${freeMoney < 0 ? "text-neg" : "text-pos"}">${escapeHtml(formatRupiah(freeMoney))}</div>
-          <div class="compact-stat-sub">Total Dompet - Sisa Budget Bulan Ini</div>
+          <div class="compact-stat-sub">Total Dompet - Sisa Budget Harian</div>
         </div>
       `;
     }
 
-    const totalPct = catList.reduce((acc, c) => acc + Number(c.percentage || 0), 0);
+    const totalPct = catList.reduce(
+      (acc, c) => acc + (c.budget_scope === "special" ? 0 : Number(c.percentage || 0)),
+      0
+    );
     if (catBadge) {
       catBadge.textContent = `Total ${totalPct}%`;
       catBadge.className = `badge ${totalPct === 100 ? "badge-green" : totalPct > 100 ? "badge-red" : "badge-yellow"}`;
+    }
+    if (specialBadge) {
+      specialBadge.textContent = specialTot > 0 ? formatRupiah(specialTot) : "Fleksibel";
     }
 
     catSlidersEl.querySelectorAll("[data-bp-cat-idx]").forEach((slider) => {
       const idx = Number(slider.dataset.bpCatIdx);
       const item = catList[idx];
+      if (!item) return;
       const pct = Number(item.percentage || 0);
       const alloc = Math.round(((monthlyTot * pct) / 100) * 100) / 100;
-      const isSpecial = item.budget_scope === "special";
-      const dailyCat = isSpecial ? 0 : Math.round((alloc / Math.max(1, activeDays)) * 100) / 100;
-      const spentVal = isSpecial
-        ? Number(item.spent_amount || 0)
-        : Number(item.operational_spent_amount ?? item.spent_amount ?? 0);
+      const dailyCat = Math.round((alloc / Math.max(1, activeDays)) * 100) / 100;
+      const spentVal = Number(item.spent_amount ?? item.operational_spent_amount ?? 0);
       const pctEl = catSlidersEl.querySelector(`[data-bp-cat-pct="${idx}"]`);
       const amtEl = catSlidersEl.querySelector(`[data-bp-cat-amt="${idx}"]`);
       const subEl = catSlidersEl.querySelector(`[data-bp-cat-daily="${idx}"]`);
       if (pctEl) pctEl.textContent = `${pct}%`;
       if (amtEl) amtEl.textContent = formatRupiah(alloc);
       if (subEl) {
-        subEl.textContent = isSpecial
-          ? `Budget Khusus | Terpakai ${formatRupiah(spentVal)} dari ${formatRupiah(alloc)}`
-          : `${formatRupiah(dailyCat)}/hari | Terpakai ${formatRupiah(spentVal)}`;
+        subEl.textContent = `${formatRupiah(dailyCat)}/hari | Terpakai ${formatRupiah(spentVal)}`;
       }
     });
+
+    if (specialCatsEl) {
+      specialCatsEl.querySelectorAll("[data-bp-special-sub]").forEach((subEl) => {
+        const idx = Number(subEl.dataset.bpSpecialSub);
+        const item = catList[idx];
+        if (!item) return;
+        const alloc = Math.max(0, Number(item.allocated_amount || 0));
+        const spentVal = Number(item.spent_amount || 0);
+        subEl.textContent =
+          alloc > 0
+            ? `Terpakai ${formatRupiah(spentVal)} dari ${formatRupiah(alloc)}`
+            : `Terpakai ${formatRupiah(spentVal)} (fleksibel tanpa pagu kaku)`;
+      });
+    }
   }
 
-  function renderCategoryRows() {
-    catSlidersEl.innerHTML = catList
-      .map((c, idx) => {
-        const isSpecial = c.budget_scope === "special";
-        return `
-      <div class="list-row bp-slider-row">
-        <div class="list-row-main">
-          <div class="list-row-title" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-            <span>${escapeHtml(c.category_name)}</span>
-            <div class="scope-toggle-group" role="group" aria-label="Tipe budget ${escapeHtml(c.category_name)}">
-              <button type="button" class="scope-toggle-btn ${!isSpecial ? "is-active" : ""}" data-bp-scope-idx="${idx}" data-bp-scope-val="daily" ${isClosed ? "disabled" : ""}>Harian</button>
-              <button type="button" class="scope-toggle-btn is-special ${isSpecial ? "is-active" : ""}" data-bp-scope-idx="${idx}" data-bp-scope-val="special" ${isClosed ? "disabled" : ""}>Khusus</button>
-            </div>
-          </div>
-          <div class="list-row-sub num" data-bp-cat-daily="${idx}">-</div>
-        </div>
-        <div class="bp-slider-controls">
-          <input type="range" class="slider-input" min="0" max="100" step="1" value="${Number(c.percentage || 0)}" data-bp-cat-idx="${idx}" ${isClosed ? "disabled" : ""} />
-          <span class="num bp-slider-pct" data-bp-cat-pct="${idx}">${Number(c.percentage || 0)}%</span>
-          <span class="num bp-slider-amt" data-bp-cat-amt="${idx}">Rp0</span>
-        </div>
-      </div>
-    `;
-      })
-      .join("");
-
-    catSlidersEl.querySelectorAll("[data-bp-cat-idx]").forEach((slider) => {
-      slider.addEventListener("input", () => {
-        const idx = Number(slider.dataset.bpCatIdx);
-        catList[idx].percentage = Number(slider.value || 0);
-        syncAutoDailyInput();
-        updateSummaryAndCatRows();
-      });
-    });
-
-    catSlidersEl.querySelectorAll("[data-bp-scope-idx]").forEach((btn) => {
+  function bindScopeToggleButtons(rootEl) {
+    if (!rootEl) return;
+    rootEl.querySelectorAll("[data-bp-scope-idx]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         const idx = Number(btn.dataset.bpScopeIdx);
         const nextScope = btn.dataset.bpScopeVal === "special" ? "special" : "daily";
@@ -339,6 +333,11 @@ export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = 
           });
           item.budget_scope = nextScope;
           item.budget_scope_label = nextScope === "special" ? "Budget Khusus" : "Harian";
+          if (nextScope === "special") {
+            item.percentage = 0;
+          } else {
+            item.allocated_amount = 0;
+          }
           if (dailyInput) delete dailyInput.dataset.touched;
           syncAutoDailyInput();
           renderCategoryRows();
@@ -353,7 +352,92 @@ export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = 
         }
       });
     });
+  }
 
+  function renderCategoryRows() {
+    const dailyItems = [];
+    const specialItems = [];
+    catList.forEach((c, idx) => {
+      if (c.budget_scope === "special") specialItems.push({ c, idx });
+      else dailyItems.push({ c, idx });
+    });
+
+    catSlidersEl.innerHTML = dailyItems.length
+      ? dailyItems
+          .map(
+            ({ c, idx }) => `
+      <div class="list-row bp-slider-row">
+        <div class="list-row-main">
+          <div class="list-row-title" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span>${escapeHtml(c.category_name)}</span>
+            <div class="scope-toggle-group" role="group" aria-label="Tipe budget ${escapeHtml(c.category_name)}">
+              <button type="button" class="scope-toggle-btn is-active" data-bp-scope-idx="${idx}" data-bp-scope-val="daily" ${isClosed ? "disabled" : ""}>Harian</button>
+              <button type="button" class="scope-toggle-btn is-special" data-bp-scope-idx="${idx}" data-bp-scope-val="special" ${isClosed ? "disabled" : ""}>Khusus</button>
+            </div>
+          </div>
+          <div class="list-row-sub num" data-bp-cat-daily="${idx}">-</div>
+        </div>
+        <div class="bp-slider-controls">
+          <input type="range" class="slider-input" min="0" max="100" step="1" value="${Number(c.percentage || 0)}" data-bp-cat-idx="${idx}" aria-label="Persentase alokasi ${escapeHtml(c.category_name)}" ${isClosed ? "disabled" : ""} />
+          <span class="num bp-slider-pct" data-bp-cat-pct="${idx}">${Number(c.percentage || 0)}%</span>
+          <span class="num bp-slider-amt" data-bp-cat-amt="${idx}">Rp0</span>
+        </div>
+      </div>
+    `
+          )
+          .join("")
+      : `<div class="callout">Belum ada kategori Harian aktif. Tambahkan kategori atau ubah salah satu kategori Budget Khusus ke Harian.</div>`;
+
+    if (specialCatsEl) {
+      specialCatsEl.innerHTML = specialItems.length
+        ? specialItems
+            .map(({ c, idx }) => {
+              const allocVal = Math.max(0, Number(c.allocated_amount || 0));
+              const inputId = `${idPrefix}-special-amt-${c.category_id}`;
+              return `
+      <div class="list-row bp-slider-row">
+        <div class="list-row-main">
+          <div class="list-row-title" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span>${escapeHtml(c.category_name)}</span>
+            <div class="scope-toggle-group" role="group" aria-label="Tipe budget ${escapeHtml(c.category_name)}">
+              <button type="button" class="scope-toggle-btn" data-bp-scope-idx="${idx}" data-bp-scope-val="daily" ${isClosed ? "disabled" : ""}>Harian</button>
+              <button type="button" class="scope-toggle-btn is-special is-active" data-bp-scope-idx="${idx}" data-bp-scope-val="special" ${isClosed ? "disabled" : ""}>Khusus</button>
+            </div>
+          </div>
+          <div class="list-row-sub num" data-bp-special-sub="${idx}">-</div>
+        </div>
+        <div class="bp-slider-controls" style="justify-content:flex-end;">
+          <label class="visually-hidden" for="${inputId}">Nominal Budget Khusus ${escapeHtml(c.category_name)}</label>
+          <input id="${inputId}" type="text" class="input num" style="max-width:190px;text-align:right;" inputmode="decimal" data-nominal data-bp-special-idx="${idx}" value="${allocVal > 0 ? escapeHtml(formatNominalInputValue(allocVal, { keepZero: false })) : ""}" placeholder="Fleksibel / Rp0" ${isClosed ? "disabled" : ""} />
+        </div>
+      </div>
+    `;
+            })
+            .join("")
+        : `<div class="callout">Belum ada kategori Budget Khusus. Klik <b>Khusus</b> pada kategori di atas atau tambah kategori baru bertipe Budget Khusus.</div>`;
+    }
+
+    catSlidersEl.querySelectorAll("[data-bp-cat-idx]").forEach((slider) => {
+      slider.addEventListener("input", () => {
+        const idx = Number(slider.dataset.bpCatIdx);
+        catList[idx].percentage = Number(slider.value || 0);
+        syncAutoDailyInput();
+        updateSummaryAndCatRows();
+      });
+    });
+
+    specialCatsEl?.querySelectorAll("[data-bp-special-idx]").forEach((inp) => {
+      inp.addEventListener("input", () => {
+        const idx = Number(inp.dataset.bpSpecialIdx);
+        const parsed = parseNominal(inp.value);
+        catList[idx].allocated_amount = parsed !== null && parsed > 0 ? parsed : 0;
+        catList[idx].percentage = 0;
+        updateSummaryAndCatRows();
+      });
+    });
+
+    bindScopeToggleButtons(catSlidersEl);
+    bindScopeToggleButtons(specialCatsEl);
     updateSummaryAndCatRows();
   }
 
@@ -411,6 +495,7 @@ export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = 
       if (!preset) return;
       const pctMap = preset.percentages || preset.weights || {};
       catList.forEach((c) => {
+        if (c.budget_scope === "special") return;
         const byId = String(c.category_id);
         const lower = String(c.category_name || "").toLowerCase();
         if (Object.prototype.hasOwnProperty.call(pctMap, byId)) {
@@ -421,7 +506,7 @@ export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = 
       });
       syncAutoDailyInput();
       renderCategoryRows();
-      showToast(`Preset "${preset.label}" diterapkan.`, { type: "info" });
+      showToast(`Preset "${preset.label}" diterapkan ke kategori Harian.`, { type: "info" });
     });
   });
 
@@ -481,6 +566,14 @@ export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = 
       showToast("Target budget bulanan wajib lebih dari Rp0.", { type: "error" });
       return;
     }
+    const dailyTotalPct = catList.reduce(
+      (acc, c) => acc + (c.budget_scope === "special" ? 0 : Number(c.percentage || 0)),
+      0
+    );
+    if (dailyTotalPct > 100) {
+      showToast(`Total alokasi kategori harian maksimal 100% (saat ini ${dailyTotalPct}%).`, { type: "error" });
+      return;
+    }
     btn.disabled = true;
     try {
       const res = await api.saveBudgetPlanner(data.year, data.month, {
@@ -491,10 +584,18 @@ export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = 
           fundingMode === "accounts"
             ? srcList.map((s) => ({ account_id: s.account_id, percentage: Number(s.percentage || 0) }))
             : undefined,
-        category_allocations: catList.map((c) => ({
-          category_id: c.category_id,
-          percentage: Number(c.percentage || 0),
-        })),
+        category_allocations: catList.map((c) =>
+          c.budget_scope === "special"
+            ? {
+                category_id: c.category_id,
+                percentage: 0,
+                allocated_amount: Math.max(0, Number(c.allocated_amount || 0)),
+              }
+            : {
+                category_id: c.category_id,
+                percentage: Number(c.percentage || 0),
+              }
+        ),
         effective_start_date: effStartDate || null,
         update_effective_start_date: true,
       });

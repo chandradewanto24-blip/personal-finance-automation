@@ -59,24 +59,25 @@ def test_special_category_cuts_wallet_and_allocation_but_not_daily_rollover(clie
     assert daily_cat["budget_scope"] == "daily"
     daily_cat_id = daily_cat["id"]
 
-    # Atur planner bulan 11/2026 (30 hari): total Rp5.000.000 -> 10% Relationship (Rp500.000), 90% harian (Rp4.500.000)
+    # Atur planner bulan 11/2026 (30 hari): Budget Harian Rp4.500.000 (100% harian) + Budget Khusus Relationship Rp500.000
     plan_resp = client.put(
         "/api/budget-planner/2026/11",
         json={
             "funding_mode": "manual",
-            "monthly_budget": 5_000_000,
+            "monthly_budget": 4_500_000,
             "category_allocations": [
-                {"category_id": rel_cat_id, "percentage": 10},
-                {"category_id": daily_cat_id, "percentage": 90},
+                {"category_id": rel_cat_id, "percentage": 0, "allocated_amount": 500_000},
+                {"category_id": daily_cat_id, "percentage": 100},
             ],
         },
     )
     assert plan_resp.status_code == 200, plan_resp.text
-    # default_daily_budget hanya dari kolam harian: 4.500.000 / 30 = 150.000
+    # default_daily_budget murni dari Budget Harian: 4.500.000 / 30 = 150.000 (tidak dipotong Budget Khusus)
     plan_data = plan_resp.json()
     assert plan_data["period"]["default_daily_budget"] == 150_000
     assert plan_data["special_allocated_total"] == 500_000
     assert plan_data["daily_pool_amount"] == 4_500_000
+    assert plan_data["total_allocated_pct"] == 100
 
     # Catat pengeluaran Relationship Rp460.397 pada 10 Nov 2026
     tx_resp = client.post(
@@ -212,7 +213,7 @@ def test_budget_planner_daily_pool_and_special_ignores_pre_cutoff_and_reward(ser
     assert p_all_daily["special_allocated_total"] == 0
     assert p_all_daily["daily_pool_amount"] == 3_000_000
 
-    # Kasus 2: Tambah kategori special dengan alokasi Rp600.000 dari total Rp3.600.000
+    # Kasus 2: Tambah kategori special dengan alokasi nominal Rp600.000 di luar Budget Harian Rp3.600.000
     rel = service.create_category("Relationship", budget_scope="special")
     assert rel.id is not None
     service.save_budget_planner(
@@ -222,17 +223,18 @@ def test_budget_planner_daily_pool_and_special_ignores_pre_cutoff_and_reward(ser
         monthly_budget=3_600_000,
         effective_start_date=date(2026, 11, 1),
         category_allocations=[
-            {"category_id": int(cat_a.id), "percentage": 50},
-            {"category_id": int(cat_b.id), "percentage": 33},
-            {"category_id": int(rel.id), "percentage": 17},  # ~612.000
+            {"category_id": int(cat_a.id), "percentage": 60},
+            {"category_id": int(cat_b.id), "percentage": 40},
+            {"category_id": int(rel.id), "percentage": 0, "allocated_amount": 600_000},
         ],
     )
     p_mixed = service.get_budget_planner_state(2026, 11, as_of_date=date(2026, 11, 20))
-    expected_pool = 3_600_000 - p_mixed["special_allocated_total"]
-    assert p_mixed["daily_pool_amount"] == expected_pool
-    assert p_mixed["period"].default_daily_budget == expected_pool // 30
+    assert p_mixed["special_allocated_total"] == 600_000
+    assert p_mixed["daily_pool_amount"] == 3_600_000
+    assert p_mixed["period"].default_daily_budget == 120_000
+    assert p_mixed["total_allocated_pct"] == 100
 
-    # Realisasi kategori special mengabaikan pra-cutoff & transaksi is_reward=True
+    # Realisasi kategori special mengabaikan pra-cutoff tetapi tetap menghitung is_reward=True
     service.save_budget_planner(
         year=2026,
         month=11,
@@ -262,7 +264,7 @@ def test_budget_planner_daily_pool_and_special_ignores_pre_cutoff_and_reward(ser
 
     p_after = service.get_budget_planner_state(2026, 11, as_of_date=date(2026, 11, 20))
     rel_row = next(r for r in p_after["category_allocations"] if r["category_id"] == int(rel.id))
-    assert rel_row["spent_amount"] == 200_000
+    assert rel_row["spent_amount"] == 250_000
 
 
 def test_migration_011_adds_budget_scope_to_legacy_db(tmp_path: Path) -> None:

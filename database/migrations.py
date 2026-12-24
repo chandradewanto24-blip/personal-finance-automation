@@ -1452,14 +1452,37 @@ def initialize_database(
                 applied_versions.add(version)
 
         if seed_defaults:
-            for category_name, tx_type in DEFAULT_CATEGORIES:
-                conn.execute(
-                    """
-                    INSERT OR IGNORE INTO categories (name, transaction_type, is_active, created_at, updated_at)
-                    VALUES (?, ?, 1, ?, ?);
-                    """,
-                    (category_name, tx_type, now_iso, now_iso),
-                )
+            seed_flag_row = conn.execute(
+                "SELECT value FROM application_settings WHERE key = 'categories_seeded';"
+            ).fetchone()
+            categories_seeded = (
+                seed_flag_row is not None and str(seed_flag_row["value"]).strip() == "1"
+            )
+            cat_count_row = conn.execute(
+                "SELECT COUNT(*) AS cnt FROM categories;"
+            ).fetchone()
+            cat_count = int(cat_count_row["cnt"]) if cat_count_row is not None else 0
+
+            if cat_count == 0 and not categories_seeded:
+                for category_name, tx_type in DEFAULT_CATEGORIES:
+                    conn.execute(
+                        """
+                        INSERT OR IGNORE INTO categories (name, transaction_type, is_active, created_at, updated_at)
+                        VALUES (?, ?, 1, ?, ?);
+                        """,
+                        (category_name, tx_type, now_iso, now_iso),
+                    )
+
+            conn.execute(
+                """
+                INSERT INTO application_settings (key, value, description, updated_at)
+                VALUES ('categories_seeded', '1', 'Penanda bahwa kategori bawaan sudah pernah diinisialisasi.', ?)
+                ON CONFLICT(key) DO UPDATE SET
+                    value = excluded.value,
+                    updated_at = excluded.updated_at;
+                """,
+                (now_iso,),
+            )
 
             for key, value, description in DEFAULT_SETTINGS_RECORDS:
                 conn.execute(

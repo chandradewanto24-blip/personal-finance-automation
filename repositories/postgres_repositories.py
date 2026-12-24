@@ -441,7 +441,7 @@ class PostgresCategoryRepository(CategoryRepository):
     def count_usage(self, category_id: int) -> int:
         with self._cm.cursor() as cur:
             cur.execute(
-                "SELECT COUNT(*) AS cnt FROM public.transactions WHERE category_id = %s;",
+                "SELECT COUNT(*) AS cnt FROM public.transactions WHERE category_id = %s AND deleted_at IS NULL;",
                 (category_id,),
             )
             row = cur.fetchone()
@@ -449,6 +449,10 @@ class PostgresCategoryRepository(CategoryRepository):
 
     def delete(self, category_id: int) -> bool:
         with self._cm.cursor() as cur:
+            cur.execute(
+                "UPDATE public.transactions SET category_id = NULL WHERE category_id = %s AND deleted_at IS NOT NULL;",
+                (category_id,),
+            )
             cur.execute("DELETE FROM public.categories WHERE id = %s;", (category_id,))
             return cur.rowcount > 0
 

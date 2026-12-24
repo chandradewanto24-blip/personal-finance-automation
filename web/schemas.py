@@ -221,7 +221,8 @@ class FundingSourceInput(BaseModel):
 
 class CategoryAllocationInput(BaseModel):
     category_id: int
-    percentage: int = Field(ge=0, le=100)
+    percentage: int = Field(default=0, ge=0, le=100)
+    allocated_amount: int | float | str | None = None
 
 
 class BudgetPlannerSaveRequest(BaseModel):

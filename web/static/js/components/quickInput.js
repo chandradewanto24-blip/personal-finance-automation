@@ -91,7 +91,7 @@ export function renderQuickInputWidget(container, { state, onSaved, inputId = "q
         : parsed.kind === "transfer"
           ? '<span class="badge badge-teal">Transfer Antar Akun</span>'
           : parsed.is_reward
-            ? '<span class="badge badge-amber">Pengeluaran Reward</span>'
+            ? '<span class="badge badge-amber">Budget Khusus</span>'
             : '<span class="badge badge-neutral">Pengeluaran Harian</span>';
 
     const warningsHtml =
@@ -128,7 +128,7 @@ export function renderQuickInputWidget(container, { state, onSaved, inputId = "q
         <div class="field field-full">
           <label class="checkbox-row">
             <input type="checkbox" name="is_reward" ${parsed.is_reward ? "checked" : ""} />
-            <span>Di luar jatah harian</span>
+            <span>Budget Khusus (di luar jatah harian)</span>
           </label>
         </div>
         <div class="field field-full">

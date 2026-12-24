@@ -410,13 +410,17 @@ class SQLiteCategoryRepository(CategoryRepository):
     def count_usage(self, category_id: int) -> int:
         with self._cm.connection() as conn:
             row = conn.execute(
-                "SELECT COUNT(*) AS cnt FROM transactions WHERE category_id = ?;",
+                "SELECT COUNT(*) AS cnt FROM transactions WHERE category_id = ? AND deleted_at IS NULL;",
                 (category_id,),
             ).fetchone()
         return int(row["cnt"]) if row else 0
 
     def delete(self, category_id: int) -> bool:
         with self._cm.connection() as conn:
+            conn.execute(
+                "UPDATE transactions SET category_id = NULL WHERE category_id = ? AND deleted_at IS NOT NULL;",
+                (category_id,),
+            )
             cursor = conn.execute(
                 "DELETE FROM categories WHERE id = ?;", (category_id,)
             )
