@@ -176,6 +176,7 @@ class PostgresBudgetPeriodRepository(BudgetPeriodRepository):
     def _row_to_model(row: dict[str, Any]) -> BudgetPeriod:
         raw_cap = row.get("max_daily_rollover_cap")
         raw_eff = row.get("effective_start_date")
+        raw_eff_end = row.get("effective_end_date")
         return BudgetPeriod(
             id=int(row["id"]),
             year=int(row["year"]),
@@ -199,6 +200,9 @@ class PostgresBudgetPeriodRepository(BudgetPeriodRepository):
             ),
             effective_start_date=(
                 _as_date(raw_eff) if raw_eff is not None and str(raw_eff).strip() else None
+            ),
+            effective_end_date=(
+                _as_date(raw_eff_end) if raw_eff_end is not None and str(raw_eff_end).strip() else None
             ),
             created_at=_as_dt(row.get("created_at")),
             updated_at=_as_dt(row.get("updated_at")),
@@ -237,10 +241,10 @@ class PostgresBudgetPeriodRepository(BudgetPeriodRepository):
                     period_closed, closed_at,
                     rollover_release_percentage, max_daily_rollover_cap,
                     protected_savings_buffer, reward_disbursed_at,
-                    funding_mode, effective_start_date,
+                    funding_mode, effective_start_date, effective_end_date,
                     created_at, updated_at
                 )
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 ON CONFLICT (user_id, year, month) DO UPDATE SET
                     monthly_budget = EXCLUDED.monthly_budget,
                     default_daily_budget = EXCLUDED.default_daily_budget,
@@ -253,6 +257,7 @@ class PostgresBudgetPeriodRepository(BudgetPeriodRepository):
                     protected_savings_buffer = EXCLUDED.protected_savings_buffer,
                     funding_mode = EXCLUDED.funding_mode,
                     effective_start_date = EXCLUDED.effective_start_date,
+                    effective_end_date = EXCLUDED.effective_end_date,
                     updated_at = EXCLUDED.updated_at
                 RETURNING *;
                 """,
@@ -273,6 +278,7 @@ class PostgresBudgetPeriodRepository(BudgetPeriodRepository):
                     period.reward_disbursed_at,
                     clean_mode,
                     period.effective_start_date,
+                    period.effective_end_date,
                     now,
                     now,
                 ),

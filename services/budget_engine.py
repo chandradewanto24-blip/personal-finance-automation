@@ -40,6 +40,7 @@ from utils.date_utils import (
     get_month_date_range,
     get_month_dates,
     resolve_active_days_count,
+    resolve_effective_end_date,
     resolve_effective_start_date,
     resolve_elapsed_days,
 )
@@ -153,18 +154,28 @@ def resolve_dynamic_daily_budget_plan(
     daily_overrides: list[DailyBudgetOverride] | None = None,
 ) -> dict[str, object]:
     """Menghitung distribusi jatah harian dinamis dengan auto-rebalance agar total bulanan tetap 100% terjaga."""
-    cutoff_date = resolve_effective_start_date(
+    cutoff_start = resolve_effective_start_date(
         period.year, period.month, getattr(period, "effective_start_date", None)
     )
+    cutoff_end = resolve_effective_end_date(
+        period.year,
+        period.month,
+        getattr(period, "effective_end_date", None),
+        effective_start_date=cutoff_start,
+    )
     all_dates = get_month_dates(period.year, period.month)
-    active_dates = [d for d in all_dates if d >= cutoff_date]
+    active_dates = [d for d in all_dates if cutoff_start <= d <= cutoff_end]
     monthly_budget_d = max(Decimal("0.00"), to_money_decimal(period.monthly_budget))
     default_daily_d = max(Decimal("0.00"), to_money_decimal(period.default_daily_budget))
 
     active_overrides: dict[date, Decimal] = {}
     override_notes: dict[date, str] = {}
     for ov in daily_overrides or []:
-        if ov.year == period.year and ov.month == period.month and ov.target_date >= cutoff_date:
+        if (
+            ov.year == period.year
+            and ov.month == period.month
+            and cutoff_start <= ov.target_date <= cutoff_end
+        ):
             active_overrides[ov.target_date] = max(Decimal("0.00"), to_money_decimal(ov.custom_amount))
             if getattr(ov, "notes", ""):
                 override_notes[ov.target_date] = str(ov.notes)
@@ -263,11 +274,21 @@ def calculate_daily_summaries(
     eligible_by_day, reward_by_day, locked_by_day, _ = _filter_active_month_expenses(
         transactions, period.year, period.month
     )
-    cutoff_date = resolve_effective_start_date(
+    cutoff_start = resolve_effective_start_date(
         period.year, period.month, getattr(period, "effective_start_date", None)
     )
+    cutoff_end = resolve_effective_end_date(
+        period.year,
+        period.month,
+        getattr(period, "effective_end_date", None),
+        effective_start_date=cutoff_start,
+    )
     _, period_status = resolve_elapsed_days(
-        period.year, period.month, as_of_date, effective_start_date=cutoff_date
+        period.year,
+        period.month,
+        as_of_date,
+        effective_start_date=cutoff_start,
+        effective_end_date=cutoff_end,
     )
 
     dynamic_plan = resolve_dynamic_daily_budget_plan(period, daily_overrides)
@@ -293,20 +314,21 @@ def calculate_daily_summaries(
     )
 
     for day_date in get_month_dates(period.year, period.month):
-        is_before_cutoff = day_date < cutoff_date
+        is_before_cutoff = day_date < cutoff_start
+        is_after_cutoff = day_date > cutoff_end
         actual_today_d = eligible_by_day.get(day_date, Decimal("0.00"))
         reward_today_d = reward_by_day.get(day_date, Decimal("0.00"))
         locked_today_d = locked_by_day.get(day_date, Decimal("0.00"))
         total_outflow_today_d = actual_today_d + reward_today_d + locked_today_d
 
-        if is_before_cutoff:
+        if is_before_cutoff or is_after_cutoff:
             summaries.append(
                 DailyBudgetSummary(
                     target_date=day_date,
                     daily_base_budget=0,
                     opening_rollover=0,
                     available_before_monthly_cap=0,
-                    monthly_remaining_before_today=to_money_number(monthly_budget_d),
+                    monthly_remaining_before_today=to_money_number(monthly_budget_d - cumulative_eligible_d),
                     effective_available_today=0,
                     actual_today=to_money_number(actual_today_d),
                     reward_spending_today=to_money_number(reward_today_d),
@@ -315,14 +337,19 @@ def calculate_daily_summaries(
                     guardrail_message=None,
                     is_elapsed=False,
                     is_adherent=None,
-                    status_label="Sebelum Mulai / Di-cutoff",
+                    status_label=(
+                        "Sebelum Mulai / Di-cutoff"
+                        if is_before_cutoff
+                        else "Setelah Selesai / Di-cutoff"
+                    ),
                     status_tone="neutral",
                     total_cash_outflow_today=to_money_number(total_outflow_today_d),
                     usable_opening_rollover=0,
                     rollover_guardrail_applied=False,
-                    is_before_cutoff=True,
+                    is_before_cutoff=is_before_cutoff,
                     locked_pocket_spending_today=to_money_number(locked_today_d),
                     is_custom_override=False,
+                    is_after_cutoff=is_after_cutoff,
                 )
             )
             continue
@@ -442,6 +469,7 @@ def calculate_daily_summaries(
                 is_before_cutoff=False,
                 locked_pocket_spending_today=to_money_number(locked_today_d),
                 is_custom_override=(day_date in override_dates),
+                is_after_cutoff=False,
             )
         )
 
@@ -473,7 +501,11 @@ def calculate_weekly_summaries(
 
         days_in_week = len(week_days)
         is_partial_week = days_in_week < 7
-        active_week_days = [d for d in week_days if not d.is_before_cutoff]
+        active_week_days = [
+            d
+            for d in week_days
+            if not d.is_before_cutoff and not getattr(d, "is_after_cutoff", False)
+        ]
         elapsed_days = [d for d in week_days if d.is_elapsed]
         completed_days_count = len(elapsed_days)
         adherent_days_count = sum(1 for d in elapsed_days if d.is_adherent is True)
@@ -545,12 +577,22 @@ def calculate_forecast(
 ) -> ForecastSummary:
     """Menghitung proyeksi pengeluaran akhir bulan secara deterministik dan aman."""
     total_days = get_days_in_month(period.year, period.month)
-    cutoff_date = resolve_effective_start_date(
+    cutoff_start = resolve_effective_start_date(
         period.year, period.month, getattr(period, "effective_start_date", None)
     )
-    active_days = resolve_active_days_count(period.year, period.month, cutoff_date)
+    cutoff_end = resolve_effective_end_date(
+        period.year,
+        period.month,
+        getattr(period, "effective_end_date", None),
+        effective_start_date=cutoff_start,
+    )
+    active_days = resolve_active_days_count(period.year, period.month, cutoff_start, cutoff_end)
     elapsed_days, period_status = resolve_elapsed_days(
-        period.year, period.month, as_of_date, effective_start_date=cutoff_date
+        period.year,
+        period.month,
+        as_of_date,
+        effective_start_date=cutoff_start,
+        effective_end_date=cutoff_end,
     )
     remaining_days = max(0, active_days - elapsed_days)
 
@@ -585,7 +627,7 @@ def calculate_forecast(
     is_whole_inputs = actual_to_date_d == actual_to_date_d.to_integral_value() and monthly_budget_d == monthly_budget_d.to_integral_value()
     average_daily = round_rupiah_half_up(avg_exact) if is_whole_inputs else to_money_number(avg_exact)
 
-    if period_status == "past":
+    if period_status == "past" or remaining_days == 0:
         projected_eom_d = actual_to_date_d
     elif is_whole_inputs:
         projected_eom_d = Decimal(round_rupiah_half_up(avg_exact * Decimal(active_days)))
@@ -662,12 +704,22 @@ def calculate_monthly_summary(
 ) -> MonthlyBudgetSummary:
     """Menghitung seluruh agregasi bulanan, pacing index, required daily limit, dan adherence."""
     total_days = get_days_in_month(period.year, period.month)
-    cutoff_date = resolve_effective_start_date(
+    cutoff_start = resolve_effective_start_date(
         period.year, period.month, getattr(period, "effective_start_date", None)
     )
-    active_days = resolve_active_days_count(period.year, period.month, cutoff_date)
+    cutoff_end = resolve_effective_end_date(
+        period.year,
+        period.month,
+        getattr(period, "effective_end_date", None),
+        effective_start_date=cutoff_start,
+    )
+    active_days = resolve_active_days_count(period.year, period.month, cutoff_start, cutoff_end)
     elapsed_days, period_status = resolve_elapsed_days(
-        period.year, period.month, as_of_date, effective_start_date=cutoff_date
+        period.year,
+        period.month,
+        as_of_date,
+        effective_start_date=cutoff_start,
+        effective_end_date=cutoff_end,
     )
     remaining_days = max(0, active_days - elapsed_days)
 
@@ -792,9 +844,10 @@ def calculate_monthly_summary(
         total_cash_outflow=to_money_number(total_outflow_d),
         total_cash_inflow=to_money_number(clean_inflow_d),
         net_cash_flow=to_money_number(net_cash_flow_d),
-        effective_start_date=cutoff_date,
+        effective_start_date=cutoff_start,
         active_days_in_month=active_days,
         locked_pocket_expense=to_money_number(locked_expenses_d),
+        effective_end_date=cutoff_end,
     )
 
 
@@ -980,12 +1033,20 @@ def calculate_category_breakdown(
     as_of_date: date,
     *,
     effective_start_date: date | None = None,
+    effective_end_date: date | None = None,
 ) -> list[CategoryBreakdownItem]:
     """Menghitung distribusi pengeluaran eligible bulanan per kategori."""
     month_start, month_end = get_month_date_range(year, month)
-    cutoff_date = resolve_effective_start_date(year, month, effective_start_date)
+    cutoff_start = resolve_effective_start_date(year, month, effective_start_date)
+    cutoff_end = resolve_effective_end_date(
+        year, month, effective_end_date, effective_start_date=cutoff_start
+    )
     _, period_status = resolve_elapsed_days(
-        year, month, as_of_date, effective_start_date=cutoff_date
+        year,
+        month,
+        as_of_date,
+        effective_start_date=cutoff_start,
+        effective_end_date=cutoff_end,
     )
 
     totals: dict[tuple[int | None, str], Decimal] = defaultdict(lambda: Decimal("0.00"))
@@ -1000,7 +1061,12 @@ def calculate_category_breakdown(
             or getattr(tx, "category_budget_scope", "daily") == "special"
         ):
             continue
-        if tx.transaction_date < cutoff_date or tx.transaction_date < month_start or tx.transaction_date > month_end:
+        if (
+            tx.transaction_date < cutoff_start
+            or tx.transaction_date > cutoff_end
+            or tx.transaction_date < month_start
+            or tx.transaction_date > month_end
+        ):
             continue
         if period_status == "current" and tx.transaction_date > as_of_date:
             continue
@@ -1042,13 +1108,22 @@ def calculate_projection_insights(
     as_of_date: date,
 ) -> ProjectionInsights:
     """Menghitung analitik proyeksi otomatis bulan ini untuk Dashboard Mode Harian."""
-    _, month_end = get_month_date_range(period.year, period.month)
-    cutoff_date = resolve_effective_start_date(
+    cutoff_start = resolve_effective_start_date(
         period.year, period.month, getattr(period, "effective_start_date", None)
     )
-    active_days = resolve_active_days_count(period.year, period.month, cutoff_date)
+    cutoff_end = resolve_effective_end_date(
+        period.year,
+        period.month,
+        getattr(period, "effective_end_date", None),
+        effective_start_date=cutoff_start,
+    )
+    active_days = resolve_active_days_count(period.year, period.month, cutoff_start, cutoff_end)
     elapsed_days, period_status = resolve_elapsed_days(
-        period.year, period.month, as_of_date, effective_start_date=cutoff_date
+        period.year,
+        period.month,
+        as_of_date,
+        effective_start_date=cutoff_start,
+        effective_end_date=cutoff_end,
     )
     remaining_days = max(0, active_days - elapsed_days)
 
@@ -1210,7 +1285,7 @@ def calculate_projection_insights(
     if avg_exact > Decimal("0.00"):
         runway_days = int((remaining_budget_d / avg_exact).to_integral_value(rounding=ROUND_FLOOR))
         days_left_until_zero = max(1, runway_days)
-        est_date = min(month_end, as_of_date + timedelta(days=days_left_until_zero))
+        est_date = min(cutoff_end, as_of_date + timedelta(days=days_left_until_zero))
     else:
         days_left_until_zero = None
         est_date = None

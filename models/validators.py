@@ -162,8 +162,9 @@ def validate_budget_period_input(
     max_daily_rollover_cap: Any = None,
     protected_savings_buffer: Any = 0,
     effective_start_date: Any = None,
+    effective_end_date: Any = None,
 ) -> dict[str, Any]:
-    """Memvalidasi seluruh field konfigurasi periode budget bulanan termasuk cutoff tanggal mulai efektif."""
+    """Memvalidasi seluruh field konfigurasi periode budget bulanan termasuk cutoff tanggal mulai & akhir efektif."""
     if isinstance(year, bool) or not isinstance(year, int):
         raise ValidationError("Tahun periode wajib berupa bilangan bulat.")
     if year < VALIDATION_LIMITS.min_year or year > VALIDATION_LIMITS.max_year:
@@ -226,6 +227,18 @@ def validate_budget_period_input(
                 "Tanggal mulai efektif (cutoff) harus berada di dalam bulan dan tahun periode ini."
             )
 
+    clean_eff_end: date | None = None
+    if effective_end_date is not None and str(effective_end_date).strip():
+        clean_eff_end = validate_date_value(effective_end_date, "Tanggal akhir efektif")
+        if clean_eff_end.year != year or clean_eff_end.month != month:
+            raise ValidationError(
+                "Tanggal akhir efektif (cutoff) harus berada di dalam bulan dan tahun periode ini."
+            )
+        if clean_eff_start is not None and clean_eff_end < clean_eff_start:
+            raise ValidationError(
+                "Tanggal akhir efektif (cutoff) tidak boleh lebih awal dari tanggal mulai efektif."
+            )
+
     return {
         "year": year,
         "month": month,
@@ -239,6 +252,7 @@ def validate_budget_period_input(
         "max_daily_rollover_cap": clean_rollover_cap,
         "protected_savings_buffer": clean_protected_buffer,
         "effective_start_date": clean_eff_start,
+        "effective_end_date": clean_eff_end,
     }
 
 

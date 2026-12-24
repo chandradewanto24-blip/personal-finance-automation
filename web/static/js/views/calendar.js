@@ -74,7 +74,7 @@ export async function renderCalendarView(container, app, { embeddedInBudget = fa
           type="button"
           class="${classes.join(" ")}"
           data-date="${escapeHtml(cell.date)}"
-          data-cutoff="${cell.is_before_cutoff ? "1" : "0"}"
+          data-cutoff="${cell.is_before_cutoff || cell.is_after_cutoff ? "1" : "0"}"
           title="${escapeHtml(cell.tooltip)}"
           aria-label="Tanggal ${cell.day} ${escapeHtml(data.month_label)}, ${escapeHtml(cell.status_label)}, ${escapeHtml(cell.primary_text)}${cell.is_custom_override ? ", jatah custom" : ""}"
         >
@@ -316,7 +316,7 @@ export async function renderCalendarView(container, app, { embeddedInBudget = fa
       const dateStr = btn.dataset.date;
       if (multiSelectMode) {
         if (btn.dataset.cutoff === "1") {
-          showToast("Tanggal sebelum mulai efektif (di-cutoff) tidak bisa diubah.", { type: "error" });
+          showToast("Tanggal di luar rentang aktif periode (di-cutoff) tidak bisa diubah.", { type: "error" });
           return;
         }
         const cur = new Set(state.calSelectedDates || []);
@@ -337,7 +337,7 @@ export async function renderCalendarView(container, app, { embeddedInBudget = fa
 function openWeekdayWeekendPresetDrawer(calData, calContainer, app, embeddedInBudget) {
   const { state } = app;
   const dyn = calData.dynamic_plan || {};
-  const allCells = calData.weeks.flat().filter((c) => c && !c.is_before_cutoff);
+  const allCells = calData.weeks.flat().filter((c) => c && !c.is_before_cutoff && !c.is_after_cutoff);
   let wdCount = 0;
   let weCount = 0;
   for (const c of allCells) {
@@ -596,14 +596,14 @@ async function openCalendarDayDrawer(dateStr, calContainer, app, embeddedInBudge
               </div>
               <div class="metric-card" style="padding:10px 12px;">
                 <div class="metric-label">Status</div>
-                <div style="font-weight:800;font-size:0.96rem;">${ds.is_before_cutoff ? "Sebelum Mulai / Di-cutoff" : "Belum jalan"}</div>
-                <div class="metric-sub">${ds.is_before_cutoff ? "Dikecualikan dari rollover & burn rate" : "Tanggal belum dimulai"}</div>
+                <div style="font-weight:800;font-size:0.96rem;">${ds.is_after_cutoff ? "Setelah Selesai / Di-cutoff" : ds.is_before_cutoff ? "Sebelum Mulai / Di-cutoff" : "Belum jalan"}</div>
+                <div class="metric-sub">${ds.is_before_cutoff || ds.is_after_cutoff ? "Dikecualikan dari rollover & burn rate" : "Tanggal belum dimulai"}</div>
               </div>
             </div>`
       }
 
       ${
-        !dayData.period_closed && !ds.is_before_cutoff
+        !dayData.period_closed && !ds.is_before_cutoff && !ds.is_after_cutoff
           ? `<div class="cal-day-override-box">
               <h3 style="margin-bottom:6px;">Atur Jatah Harian Custom Tanggal Ini</h3>
               <form id="drawer-day-override-form" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">

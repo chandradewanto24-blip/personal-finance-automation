@@ -195,6 +195,15 @@ def save_budget_period(
             else None
         )
 
+    effective_end_arg = _KEEP_EXISTING
+    if body.update_effective_end_date or body.effective_end_date is not None:
+        raw_effective_end = (body.effective_end_date or "").strip()
+        effective_end_arg = (
+            parse_iso_date(raw_effective_end, field_name="Tanggal akhir efektif")
+            if raw_effective_end
+            else None
+        )
+
     saved = service.save_budget_period(
         year=year,
         month=month,
@@ -208,6 +217,7 @@ def save_budget_period(
         max_daily_rollover_cap=cap_val,
         protected_savings_buffer=prot_buf,
         effective_start_date=effective_start_arg,
+        effective_end_date=effective_end_arg,
     )
     trigger_sheets_sync_after_write(service, reason="save_budget_period")
     return sanitize_payload(

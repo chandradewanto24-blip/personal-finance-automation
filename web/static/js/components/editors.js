@@ -1,7 +1,7 @@
 /* Panel Samping Geser / Bottom Sheet untuk Edit Instan (Transaksi, Akun, Budget, Kategori) */
 
 import { api } from "../api.js";
-import { closeDrawer, escapeHtml, formatNominalInputValue, openDrawer, parseNominal, showToast } from "../utils.js";
+import { closeDrawer, escapeHtml, formatNominalInputValue, formatRupiah, openDrawer, parseNominal, showToast } from "../utils.js";
 
 export function openTransactionEditor(tx, { state, onSaved }) {
   const categories = state.meta?.categories || [];
@@ -238,10 +238,16 @@ export function openBudgetPeriodEditor(period, { onSaved }) {
             <label for="bp-daily">Budget Dasar Harian (Rp)</label>
             <input id="bp-daily" name="default_daily_budget" type="text" class="input num" value="${isExisting ? formatNominalInputValue(period.default_daily_budget, { keepZero: false }) : ""}" placeholder="Contoh: 100.000" inputmode="decimal" data-nominal required />
           </div>
-          <div class="field field-full">
-            <label for="bp-eff-start">Mulai Efektif Periode (Opsional, kosong = tanggal 1)</label>
+          <div class="field">
+            <label for="bp-eff-start">Cutoff Mulai (Opsional)</label>
             <input id="bp-eff-start" name="effective_start_date" type="date" class="input" min="${minDate}" max="${maxDate}" value="${escapeHtml(period.effective_start_date || "")}" />
-            <div class="form-hint">Tanggal sebelum mulai efektif tidak menghasilkan rollover semu dan tidak masuk burn rate.</div>
+          </div>
+          <div class="field">
+            <label for="bp-eff-end">Cutoff Akhir (Opsional)</label>
+            <input id="bp-eff-end" name="effective_end_date" type="date" class="input" min="${escapeHtml(period.effective_start_date || minDate)}" max="${maxDate}" value="${escapeHtml(period.effective_end_date || "")}" />
+          </div>
+          <div class="field field-full" style="margin-top:-6px;">
+            <div class="form-hint" id="bp-active-days-hint">Tanggal di luar rentang aktif tidak menghasilkan rollover semu dan tidak masuk burn rate.</div>
           </div>
           <div class="field">
             <label for="bp-sav">Porsi Tabungan (%)</label>
@@ -279,6 +285,45 @@ export function openBudgetPeriodEditor(period, { onSaved }) {
       </form>
     `,
     onMount(bodyEl) {
+      const startEl = bodyEl.querySelector("#bp-eff-start");
+      const endEl = bodyEl.querySelector("#bp-eff-end");
+      const monthlyEl = bodyEl.querySelector("#bp-monthly");
+      const dailyEl = bodyEl.querySelector("#bp-daily");
+      const hintEl = bodyEl.querySelector("#bp-active-days-hint");
+
+      function calcDays() {
+        const sDay = startEl?.value ? Number(startEl.value.split("-")[2] || 1) : 1;
+        const eDay = endEl?.value ? Number(endEl.value.split("-")[2] || lastDay) : lastDay;
+        return Math.max(1, eDay - sDay + 1);
+      }
+
+      function updateCutoffPreview({ recalcDaily = false } = {}) {
+        const sVal = startEl?.value || "";
+        if (endEl) {
+          endEl.min = sVal || minDate;
+        }
+        const days = calcDays();
+        const monthlyNum = parseNominal(monthlyEl?.value || "") || 0;
+        const autoDaily = monthlyNum > 0 ? Math.round((monthlyNum / days) * 100) / 100 : 0;
+        if (recalcDaily && dailyEl && !dailyEl.dataset.touched && autoDaily > 0) {
+          dailyEl.value = formatNominalInputValue(autoDaily, { keepZero: false });
+        }
+        if (hintEl) {
+          hintEl.textContent =
+            autoDaily > 0
+              ? `${days} hari aktif dari ${lastDay} hari (rata-rata ${formatRupiah(autoDaily)}/hari). Kosong = tanggal 1 sampai akhir bulan.`
+              : `${days} hari aktif dari ${lastDay} hari. Kosong = tanggal 1 sampai akhir bulan.`;
+        }
+      }
+
+      startEl?.addEventListener("change", () => updateCutoffPreview({ recalcDaily: true }));
+      endEl?.addEventListener("change", () => updateCutoffPreview({ recalcDaily: true }));
+      monthlyEl?.addEventListener("input", () => updateCutoffPreview({ recalcDaily: true }));
+      dailyEl?.addEventListener("input", () => {
+        dailyEl.dataset.touched = "1";
+      });
+      updateCutoffPreview({ recalcDaily: false });
+
       bodyEl.querySelector('[data-action="cancel"]').addEventListener("click", closeDrawer);
       bodyEl.querySelector("#drawer-period-form").addEventListener("submit", async (ev) => {
         ev.preventDefault();
@@ -294,6 +339,11 @@ export function openBudgetPeriodEditor(period, { onSaved }) {
         const rollCapRaw = String(fd.get("max_daily_rollover_cap") || "").trim();
         const protRaw = String(fd.get("protected_savings_buffer") || "").trim();
         const effStartRaw = String(fd.get("effective_start_date") || "").trim();
+        const effEndRaw = String(fd.get("effective_end_date") || "").trim();
+        if (effStartRaw && effEndRaw && effEndRaw < effStartRaw) {
+          showToast("Cutoff Akhir tidak boleh lebih awal dari Cutoff Mulai.", { type: "error" });
+          return;
+        }
         btn.disabled = true;
         try {
           const res = await api.saveBudgetPeriod(period.year, period.month, {
@@ -308,6 +358,8 @@ export function openBudgetPeriodEditor(period, { onSaved }) {
             protected_savings_buffer: protRaw ? (parseNominal(protRaw) ?? 0) : 0,
             effective_start_date: effStartRaw || null,
             update_effective_start_date: true,
+            effective_end_date: effEndRaw || null,
+            update_effective_end_date: true,
           });
           showToast(res.message, { type: "success" });
           closeDrawer();

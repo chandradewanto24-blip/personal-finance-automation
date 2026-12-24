@@ -1381,6 +1381,21 @@ def _apply_migration_011_category_budget_scope(conn: sqlite3.Connection) -> None
         )
 
 
+def _apply_migration_012_period_effective_end_date(conn: sqlite3.Connection) -> None:
+    """Migrasi 012: Tambah kolom effective_end_date TEXT NULL pada budget_periods secara idempotent."""
+    existing_cols = {
+        str(row["name"])
+        for row in conn.execute("PRAGMA table_info(budget_periods);").fetchall()
+    }
+    if "effective_end_date" not in existing_cols:
+        conn.execute(
+            """
+            ALTER TABLE budget_periods
+            ADD COLUMN effective_end_date TEXT NULL;
+            """
+        )
+
+
 PYTHON_MIGRATIONS: tuple[tuple[str, str, object], ...] = (
     ("002", "add_period_closing_fields", _apply_migration_002_period_closing),
     ("003", "add_phase2_ledger_and_automation", _apply_migration_003_phase2_ledger),
@@ -1392,6 +1407,7 @@ PYTHON_MIGRATIONS: tuple[tuple[str, str, object], ...] = (
     ("009", "session2_dynamic_daily_overrides", _apply_migration_009_session2_features),
     ("010", "session3_category_keywords", _apply_migration_010_category_keywords),
     ("011", "add_category_budget_scope", _apply_migration_011_category_budget_scope),
+    ("012", "add_period_effective_end_date", _apply_migration_012_period_effective_end_date),
 )
 
 

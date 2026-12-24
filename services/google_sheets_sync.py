@@ -186,6 +186,7 @@ SETTINGS_PERIOD_HEADERS: list[str] = [
     "Tabungan Dikunci",
     "Mode Sumber",
     "Mulai Efektif",
+    "Cutoff Akhir",
 ]
 
 BUDGET_ALLOC_HEADERS: list[str] = [
@@ -1253,6 +1254,7 @@ def _build_sheet_payloads(
                     to_money_number(p.protected_savings_buffer),
                     p.funding_mode if p.funding_mode in ("manual", "accounts") else "manual",
                     p.effective_start_date.isoformat() if p.effective_start_date else "",
+                    p.effective_end_date.isoformat() if p.effective_end_date else "",
                 ]
             )
 
@@ -1759,6 +1761,13 @@ def _parse_settings_sheet(rows: list[list[str]]) -> tuple[list[dict[str, Any]], 
             fmode_raw = (row[12] if len(row) > 12 else "manual").strip().lower()
             funding_mode = "accounts" if fmode_raw == "accounts" else "manual"
             eff_start = _parse_date_cell(row[13] if len(row) > 13 else "")
+            eff_end = _parse_date_cell(row[14] if len(row) > 14 else "")
+            if eff_end is not None and (
+                eff_end.year != year
+                or eff_end.month != month
+                or (eff_start is not None and eff_end < eff_start)
+            ):
+                eff_end = None
             periods.append(
                 {
                     "year": year,
@@ -1775,6 +1784,7 @@ def _parse_settings_sheet(rows: list[list[str]]) -> tuple[list[dict[str, Any]], 
                     "protected_savings_buffer": prot_buf,
                     "funding_mode": funding_mode,
                     "effective_start_date": eff_start,
+                    "effective_end_date": eff_end,
                 }
             )
         elif section == "categories":
@@ -3037,6 +3047,7 @@ def pull_from_sheets(
                             protected_savings_buffer=p_info["protected_savings_buffer"],
                             funding_mode=p_info.get("funding_mode", "manual"),
                             effective_start_date=p_info.get("effective_start_date"),
+                            effective_end_date=p_info.get("effective_end_date"),
                         )
                         if p_info["period_closed"]:
                             closed_periods.append((p_info["year"], p_info["month"]))

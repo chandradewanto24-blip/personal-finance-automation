@@ -133,6 +133,8 @@ class BudgetPeriodSaveRequest(BaseModel):
     protected_savings_buffer: int | float | str = 0
     effective_start_date: str | None = None
     update_effective_start_date: bool = False
+    effective_end_date: str | None = None
+    update_effective_end_date: bool = False
 
 
 class SystemDefaultsSaveRequest(BaseModel):
@@ -241,6 +243,8 @@ class BudgetPlannerSaveRequest(BaseModel):
     update_rollover_cap: bool = False
     effective_start_date: str | None = None
     update_effective_start_date: bool = False
+    effective_end_date: str | None = None
+    update_effective_end_date: bool = False
 
 
 class ReimbursementCreateRequest(BaseModel):

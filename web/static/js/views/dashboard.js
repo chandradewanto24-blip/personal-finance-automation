@@ -80,11 +80,16 @@ function renderDashboardSummaryTab(body, data, rootContainer, app) {
         ? "color:#FDE68A;"
         : "";
 
+  const effStartDay = ms.effective_start_date
+    ? Number(String(ms.effective_start_date).split("-")[2] || 1)
+    : 1;
   const heroContextLine = !data.period_exists
     ? `Atur target budget ${escapeHtml(ms.month_label)} agar jatah harian aktif.`
-    : ms.effective_start_date_label
-      ? `Periode efektif mulai ${escapeHtml(ms.effective_start_date_label)} (${ms.active_days_in_month} hari aktif).`
-      : "";
+    : ms.effective_end_date_label
+      ? `Periode aktif ${effStartDay} - ${escapeHtml(ms.effective_end_date_label)} (${ms.active_days_in_month} hari aktif).`
+      : ms.effective_start_date_label
+        ? `Periode efektif mulai ${escapeHtml(ms.effective_start_date_label)} (${ms.active_days_in_month} hari aktif).`
+        : "";
 
   const projOutcomeText = proj.estimated_depletion_label
     ? `estimasi habis ${escapeHtml(proj.estimated_depletion_label)}`
