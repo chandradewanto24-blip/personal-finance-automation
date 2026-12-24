@@ -86,15 +86,42 @@ def resolve_effective_start_date(
     return effective_start_date
 
 
+def resolve_effective_end_date(
+    year: int,
+    month: int,
+    effective_end_date: date | None = None,
+    *,
+    effective_start_date: date | None = None,
+) -> date:
+    """Mengembalikan tanggal cutoff akhir efektif periode di dalam [cutoff_start, month_end]."""
+    month_start, month_end = get_month_date_range(year, month)
+    cutoff_start = resolve_effective_start_date(year, month, effective_start_date)
+    if effective_end_date is None:
+        return month_end
+    if effective_end_date > month_end:
+        return month_end
+    if effective_end_date < month_start:
+        return cutoff_start
+    if effective_end_date < cutoff_start:
+        return cutoff_start
+    return effective_end_date
+
+
 def resolve_active_days_count(
     year: int,
     month: int,
     effective_start_date: date | None = None,
+    effective_end_date: date | None = None,
 ) -> int:
-    """Jumlah hari aktif dari tanggal cutoff sampai akhir bulan."""
-    cutoff = resolve_effective_start_date(year, month, effective_start_date)
-    _, month_end = get_month_date_range(year, month)
-    return max(1, (month_end - cutoff).days + 1)
+    """Jumlah hari aktif dari cutoff mulai sampai cutoff akhir (default akhir bulan)."""
+    cutoff_start = resolve_effective_start_date(year, month, effective_start_date)
+    cutoff_end = resolve_effective_end_date(
+        year,
+        month,
+        effective_end_date,
+        effective_start_date=cutoff_start,
+    )
+    return max(1, (cutoff_end - cutoff_start).days + 1)
 
 
 def get_month_dates(year: int, month: int) -> list[date]:
@@ -128,19 +155,27 @@ def resolve_elapsed_days(
     as_of_date: date,
     *,
     effective_start_date: date | None = None,
+    effective_end_date: date | None = None,
 ) -> tuple[int, str]:
     """Menentukan jumlah hari aktif yang sudah berjalan dan status periode bulan."""
     month_start, month_end = get_month_date_range(year, month)
-    cutoff = resolve_effective_start_date(year, month, effective_start_date)
-    active_days = (month_end - cutoff).days + 1
+    cutoff_start = resolve_effective_start_date(year, month, effective_start_date)
+    cutoff_end = resolve_effective_end_date(
+        year,
+        month,
+        effective_end_date,
+        effective_start_date=cutoff_start,
+    )
+    active_days = (cutoff_end - cutoff_start).days + 1
 
     if as_of_date < month_start:
         return 0, "future"
     if as_of_date > month_end:
         return active_days, "past"
-    if as_of_date < cutoff:
+    if as_of_date < cutoff_start:
         return 0, "current"
-    return (as_of_date - cutoff).days + 1, "current"
+    effective_as_of = min(as_of_date, cutoff_end)
+    return min(active_days, (effective_as_of - cutoff_start).days + 1), "current"
 
 
 def shift_year_month(year: int, month: int, delta_months: int) -> tuple[int, int]:

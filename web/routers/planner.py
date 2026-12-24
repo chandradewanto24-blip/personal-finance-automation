@@ -98,6 +98,7 @@ def _serialize_planner_payload(
     locked_total = to_money_number(state.get("locked_pocket_total", 0))
     free_after = to_money_number(state.get("free_after_operational_and_locked", 0))
     eff_start = state.get("effective_start_date")
+    eff_end = state.get("effective_end_date")
     special_alloc_total = to_money_number(state.get("special_allocated_total", 0))
     special_spent_total = to_money_number(state.get("special_spent_total", 0))
     daily_pool_amount = to_money_number(state.get("daily_pool_amount", period.monthly_budget))
@@ -110,6 +111,7 @@ def _serialize_planner_payload(
             "days_in_month": int(state["days_in_month"]),
             "active_days_in_month": int(state.get("active_days_in_month", state["days_in_month"])),
             "effective_start_date": eff_start.isoformat() if eff_start else None,
+            "effective_end_date": eff_end.isoformat() if eff_end else None,
             "period_exists": period_exists,
             "funding_mode": state["funding_mode"],
             "period": serialize_period(period, exists=period_exists),
@@ -197,6 +199,15 @@ def save_budget_planner(
     else:
         eff_start_arg = _KEEP_EXISTING
 
+    if body.update_effective_end_date or body.effective_end_date is not None:
+        eff_end_arg: Any = (
+            body.effective_end_date.strip()
+            if body.effective_end_date is not None and str(body.effective_end_date).strip()
+            else None
+        )
+    else:
+        eff_end_arg = _KEEP_EXISTING
+
     sources_payload = (
         [{"account_id": s.account_id, "percentage": s.percentage} for s in body.funding_sources]
         if body.funding_sources is not None
@@ -235,6 +246,7 @@ def save_budget_planner(
         max_daily_rollover_cap=rollover_cap_arg,
         protected_savings_buffer=prot_buf_val,
         effective_start_date=eff_start_arg,
+        effective_end_date=eff_end_arg,
     )
     trigger_sheets_sync_after_write(service, reason="save_budget_planner")
     payload = _serialize_planner_payload(service, state, get_today_wib())

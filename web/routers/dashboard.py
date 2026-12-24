@@ -12,7 +12,7 @@ from utils.budget_calendar import (
     format_rupiah_short,
     format_signed_compact,
 )
-from utils.date_utils import resolve_effective_start_date
+from utils.date_utils import resolve_effective_end_date, resolve_effective_start_date
 from utils.formatting import (
     format_indonesian_date,
     format_month_year,
@@ -112,6 +112,11 @@ def get_dashboard(
             hero_status = "Sebelum Mulai / Di-cutoff"
             eff_lbl = format_indonesian_date(bp.effective_start_date) if bp.effective_start_date else "-"
             hero_subtitle = f"Periode efektif dimulai {eff_lbl}."
+        elif getattr(focus, "is_after_cutoff", False):
+            hero_tone = "neutral"
+            hero_status = "Setelah Selesai / Di-cutoff"
+            eff_end_lbl = format_indonesian_date(bp.effective_end_date) if bp.effective_end_date else "-"
+            hero_subtitle = f"Periode efektif berakhir pada {eff_end_lbl}."
         elif not focus.is_elapsed:
             hero_tone = "neutral"
             hero_status = "Belum Dimulai"
@@ -157,6 +162,7 @@ def get_dashboard(
 
     locked_exp_v = to_money_number(getattr(ms, "locked_pocket_expense", 0))
     eff_start_dt = getattr(bp, "effective_start_date", None)
+    eff_end_dt = getattr(bp, "effective_end_date", None)
     active_days_val = int(getattr(ms, "active_days_in_month", 0) or ms.total_days_in_month)
     monthly_summary_payload = {
         "year": ms.year,
@@ -165,6 +171,8 @@ def get_dashboard(
         "period_status": ms.period_status,
         "effective_start_date": eff_start_dt.isoformat() if eff_start_dt else None,
         "effective_start_date_label": format_indonesian_date(eff_start_dt) if eff_start_dt else "",
+        "effective_end_date": eff_end_dt.isoformat() if eff_end_dt else None,
+        "effective_end_date_label": format_indonesian_date(eff_end_dt) if eff_end_dt else "",
         "active_days_in_month": active_days_val,
         "monthly_budget": monthly_budget_display,
         "monthly_budget_formatted": format_rupiah(monthly_budget_display),
@@ -249,6 +257,7 @@ def get_dashboard(
                 "date_label": format_indonesian_date(d.target_date),
                 "is_elapsed": bool(d.is_elapsed),
                 "is_before_cutoff": bool(getattr(d, "is_before_cutoff", False)),
+                "is_after_cutoff": bool(getattr(d, "is_after_cutoff", False)),
                 "status_label": "Belum Diatur" if not period_exists else st_lbl,
                 "status_code": "future" if not period_exists else st_code,
                 "status_tone": "neutral" if not period_exists else d.status_tone,
@@ -449,6 +458,9 @@ def get_dashboard(
         int(c.id): c for c in service.list_categories(active_only=False) if c.id is not None
     }
     cutoff_dash = resolve_effective_start_date(y, m, bp.effective_start_date)
+    cutoff_dash_end = resolve_effective_end_date(
+        y, m, bp.effective_end_date, effective_start_date=cutoff_dash
+    )
     special_spent_by_cat: dict[int, Decimal] = {}
     special_count_by_cat: dict[int, int] = {}
     if ms.period_status != "future":
@@ -463,7 +475,7 @@ def get_dashboard(
                 )
             ):
                 continue
-            if tx.transaction_date < cutoff_dash:
+            if tx.transaction_date < cutoff_dash or tx.transaction_date > cutoff_dash_end:
                 continue
             if ms.period_status == "current" and tx.transaction_date > ref_date:
                 continue

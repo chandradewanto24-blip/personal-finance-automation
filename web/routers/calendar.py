@@ -97,13 +97,18 @@ def get_calendar(
                 tooltip = f"{iso} | Terpakai {format_rupiah(actual_val)} | Target budget belum diatur"
             else:
                 status_label, status_code = classify_calendar_day_status(cell)
+                is_after_cutoff_cell = bool(getattr(cell, "is_after_cutoff", False))
                 if status_code == "cutoff":
                     primary_text = format_rupiah_short(actual_val) if actual_val > 0 else "-"
                     mobile_text = format_rupiah_mobile_cell(actual_val) if actual_val > 0 else "-"
                     sub_text = "Di-cutoff"
-                    roll_text = "Sebelum mulai"
+                    roll_text = "Setelah selesai" if is_after_cutoff_cell else "Sebelum mulai"
                     roll_sign = "zero"
-                    tooltip = f"{iso} | Sebelum Mulai / Di-cutoff"
+                    tooltip = (
+                        f"{iso} | Setelah Selesai / Di-cutoff"
+                        if is_after_cutoff_cell
+                        else f"{iso} | Sebelum Mulai / Di-cutoff"
+                    )
                 elif cell.is_elapsed:
                     primary_text = format_rupiah_short(actual_val)
                     mobile_text = format_rupiah_mobile_cell(actual_val)
@@ -124,6 +129,7 @@ def get_calendar(
                     tooltip = f"{iso} | Belum berjalan | Jatah dasar {format_rupiah(base_val)}"
 
             locked_val = to_money_number(getattr(cell, "locked_pocket_spending_today", 0))
+            is_after_cutoff = bool(getattr(cell, "is_after_cutoff", False))
             row.append(
                 {
                     "date": iso,
@@ -131,6 +137,7 @@ def get_calendar(
                     "is_today": is_today,
                     "is_elapsed": bool(cell.is_elapsed),
                     "is_before_cutoff": bool(getattr(cell, "is_before_cutoff", False)),
+                    "is_after_cutoff": is_after_cutoff,
                     "is_custom_override": is_custom,
                     "status_label": status_label,
                     "status_code": status_code,
@@ -157,6 +164,7 @@ def get_calendar(
     focus_date = snapshot.focus_day.target_date if snapshot.focus_day is not None else None
     default_date = resolve_default_calendar_date(y, m, ref_date, focus_date)
     eff_start = getattr(snapshot.budget_period, "effective_start_date", None)
+    eff_end = getattr(snapshot.budget_period, "effective_end_date", None)
 
     return sanitize_payload(
         {
@@ -166,6 +174,7 @@ def get_calendar(
             "reference_date": ref_date.isoformat(),
             "default_selected_date": default_date.isoformat(),
             "effective_start_date": eff_start.isoformat() if eff_start else None,
+            "effective_end_date": eff_end.isoformat() if eff_end else None,
             "period_exists": period_exists,
             "period_closed": bool(snapshot.budget_period.period_closed),
             "weekdays": list(WEEKDAY_SHORT_LABELS),
@@ -268,6 +277,7 @@ def get_calendar_day(
             "day_summary": {
                 "is_elapsed": bool(day.is_elapsed),
                 "is_before_cutoff": bool(getattr(day, "is_before_cutoff", False)),
+                "is_after_cutoff": bool(getattr(day, "is_after_cutoff", False)),
                 "is_custom_override": is_custom,
                 "status_label": status_label,
                 "status_code": status_code,

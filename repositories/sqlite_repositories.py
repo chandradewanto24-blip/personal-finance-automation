@@ -124,6 +124,11 @@ class SQLiteBudgetPeriodRepository(BudgetPeriodRepository):
                 if "effective_start_date" in keys and row["effective_start_date"]
                 else None
             ),
+            effective_end_date=(
+                date.fromisoformat(str(row["effective_end_date"]))
+                if "effective_end_date" in keys and row["effective_end_date"]
+                else None
+            ),
             created_at=_parse_dt(row["created_at"]),
             updated_at=_parse_dt(row["updated_at"]),
         )
@@ -164,6 +169,11 @@ class SQLiteBudgetPeriodRepository(BudgetPeriodRepository):
             if period.effective_start_date is not None
             else None
         )
+        effective_end_iso = (
+            period.effective_end_date.isoformat()
+            if period.effective_end_date is not None
+            else None
+        )
         clean_mode = period.funding_mode if period.funding_mode in ("manual", "accounts") else "manual"
         with self._cm.connection() as conn:
             conn.execute(
@@ -175,10 +185,10 @@ class SQLiteBudgetPeriodRepository(BudgetPeriodRepository):
                     period_closed, closed_at,
                     rollover_release_percentage, max_daily_rollover_cap,
                     protected_savings_buffer, reward_disbursed_at,
-                    funding_mode, effective_start_date,
+                    funding_mode, effective_start_date, effective_end_date,
                     created_at, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(year, month) DO UPDATE SET
                     monthly_budget = excluded.monthly_budget,
                     default_daily_budget = excluded.default_daily_budget,
@@ -191,6 +201,7 @@ class SQLiteBudgetPeriodRepository(BudgetPeriodRepository):
                     protected_savings_buffer = excluded.protected_savings_buffer,
                     funding_mode = excluded.funding_mode,
                     effective_start_date = excluded.effective_start_date,
+                    effective_end_date = excluded.effective_end_date,
                     updated_at = excluded.updated_at;
                 """,
                 (
@@ -214,6 +225,7 @@ class SQLiteBudgetPeriodRepository(BudgetPeriodRepository):
                     disbursed_at_iso,
                     clean_mode,
                     effective_start_iso,
+                    effective_end_iso,
                     now_iso,
                     now_iso,
                 ),

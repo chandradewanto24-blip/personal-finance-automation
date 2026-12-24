@@ -34,6 +34,7 @@ class BudgetPeriod:
     reward_disbursed_at: datetime | None = None
     funding_mode: str = "manual"  # "manual" | "accounts"
     effective_start_date: date | None = None
+    effective_end_date: date | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
 
@@ -129,6 +130,7 @@ class DailyBudgetSummary:
     is_before_cutoff: bool = False
     locked_pocket_spending_today: MoneyAmount = 0
     is_custom_override: bool = False
+    is_after_cutoff: bool = False
 
 
 @dataclass(frozen=True)
@@ -217,6 +219,7 @@ class MonthlyBudgetSummary:
     effective_start_date: date | None = None
     active_days_in_month: int = 0
     locked_pocket_expense: MoneyAmount = 0
+    effective_end_date: date | None = None
 
 
 @dataclass

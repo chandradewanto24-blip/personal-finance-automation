@@ -34,7 +34,7 @@ STATUS_TOOLTIPS: dict[str, str] = {
     "tight": "Belanja hampir kena batas harian (>= 85%) atau masih menutup minus.",
     "over": "Belanja hari ini lewat dari jatah harian.",
     "future": "Tanggal belum mulai.",
-    "cutoff": "Sebelum tanggal mulai efektif periode (dikecualikan dari rollover dan burn rate).",
+    "cutoff": "Di luar rentang aktif periode (dikecualikan dari rollover dan burn rate).",
 }
 
 
@@ -54,7 +54,7 @@ class CalendarMonthStats:
 
 def classify_calendar_day_status(day: DailyBudgetSummary) -> tuple[str, str]:
     """Mengklasifikasikan satu hari menjadi (label singkat, kode CSS)."""
-    if getattr(day, "is_before_cutoff", False):
+    if getattr(day, "is_before_cutoff", False) or getattr(day, "is_after_cutoff", False):
         return STATUS_CUTOFF
     if not day.is_elapsed:
         return STATUS_FUTURE

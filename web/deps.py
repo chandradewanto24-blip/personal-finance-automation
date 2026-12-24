@@ -431,6 +431,7 @@ def serialize_period(period: BudgetPeriod, *, exists: bool = True) -> dict[str, 
     cap = to_money_number(period.max_daily_rollover_cap) if period.max_daily_rollover_cap else 0
     psb = to_money_number(period.protected_savings_buffer)
     eff = getattr(period, "effective_start_date", None)
+    eff_end = getattr(period, "effective_end_date", None)
     return {
         "id": period.id,
         "year": period.year,
@@ -454,6 +455,8 @@ def serialize_period(period: BudgetPeriod, *, exists: bool = True) -> dict[str, 
         "funding_mode": period.funding_mode,
         "effective_start_date": eff.isoformat() if eff else None,
         "effective_start_date_label": format_indonesian_date(eff) if eff else "",
+        "effective_end_date": eff_end.isoformat() if eff_end else None,
+        "effective_end_date_label": format_indonesian_date(eff_end) if eff_end else "",
         "period_closed": bool(period.period_closed),
         "closed_at": _iso_dt(period.closed_at),
         "reward_disbursed_at": _iso_dt(period.reward_disbursed_at),

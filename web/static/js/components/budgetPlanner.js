@@ -28,6 +28,7 @@ export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = 
   let manualMonthly = Number(period.monthly_budget || 0);
   let manualDaily = Number(period.default_daily_budget || 0);
   let effStartDate = data.effective_start_date || period.effective_start_date || "";
+  let effEndDate = data.effective_end_date || period.effective_end_date || "";
 
   const srcList = (data.funding_sources || []).map((s) => ({ ...s }));
   const catList = (data.category_allocations || []).map((c) => ({
@@ -40,10 +41,10 @@ export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = 
     : Object.entries(rawPresets || {}).map(([key, val]) => ({ key, ...(val || {}) }));
 
   function calcActiveDays() {
-    if (!effStartDate) return Number(data.days_in_month || 30);
-    const parts = effStartDate.split("-");
-    const dayNum = Number(parts[2] || 1);
-    return Math.max(1, Number(data.days_in_month || 30) - dayNum + 1);
+    const totalDays = Number(data.days_in_month || 30);
+    const startDay = effStartDate ? Number(effStartDate.split("-")[2] || 1) : 1;
+    const endDay = effEndDate ? Number(effEndDate.split("-")[2] || totalDays) : totalDays;
+    return Math.max(1, endDay - startDay + 1);
   }
 
   function freeBaseOfSource(s) {
@@ -103,13 +104,19 @@ export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = 
 
       <div class="form-grid" style="margin-bottom:14px;">
         <div class="field">
-          <label for="${idPrefix}-eff-start">Mulai Efektif Periode (Cutoff)</label>
+          <label for="${idPrefix}-eff-start">Cutoff Mulai (Opsional)</label>
           <input id="${idPrefix}-eff-start" type="date" class="input" min="${minDate}" max="${maxDate}" value="${escapeHtml(effStartDate)}" ${isClosed ? "disabled" : ""} />
-          <div class="form-hint" id="${idPrefix}-active-days-note">
-            ${calcActiveDays()} hari aktif dari ${data.days_in_month} hari (kosong = tanggal 1).
-          </div>
         </div>
         <div class="field">
+          <label for="${idPrefix}-eff-end">Cutoff Akhir (Opsional)</label>
+          <input id="${idPrefix}-eff-end" type="date" class="input" min="${escapeHtml(effStartDate || minDate)}" max="${maxDate}" value="${escapeHtml(effEndDate)}" ${isClosed ? "disabled" : ""} />
+        </div>
+        <div class="field field-full" style="margin-top:-6px;">
+          <div class="form-hint" id="${idPrefix}-active-days-note">
+            ${calcActiveDays()} hari aktif dari ${data.days_in_month} hari (kosong = tanggal 1 sampai akhir bulan).
+          </div>
+        </div>
+        <div class="field field-full">
           <label>Metode Target Bulanan</label>
           <div class="tabs-bar" role="group" aria-label="Metode sumber dana">
             <button type="button" class="tab-btn ${fundingMode === "manual" ? "is-active" : ""}" data-bp-mode="manual" ${isClosed ? "disabled" : ""}>Input Nominal</button>
@@ -210,6 +217,7 @@ export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = 
   `;
 
   const effInput = container.querySelector(`#${idPrefix}-eff-start`);
+  const effEndInput = container.querySelector(`#${idPrefix}-eff-end`);
   const activeDaysNote = container.querySelector(`#${idPrefix}-active-days-note`);
   const manualBox = container.querySelector(`#${idPrefix}-manual-box`);
   const autoBox = container.querySelector(`#${idPrefix}-auto-box`);
@@ -233,7 +241,7 @@ export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = 
   function updateSummaryAndCatRows() {
     const activeDays = calcActiveDays();
     if (activeDaysNote) {
-      activeDaysNote.textContent = `${activeDays} hari aktif dari ${data.days_in_month} hari (kosong = tanggal 1).`;
+      activeDaysNote.textContent = `${activeDays} hari aktif dari ${data.days_in_month} hari (kosong = tanggal 1 sampai akhir bulan).`;
     }
     const monthlyTot = Math.round(currentMonthlyTotal() * 100) / 100;
     const specialTot = Math.round(calcSpecialAllocated() * 100) / 100;
@@ -458,6 +466,15 @@ export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = 
 
   effInput?.addEventListener("change", () => {
     effStartDate = effInput.value || "";
+    if (effEndInput) {
+      effEndInput.min = effStartDate || minDate;
+    }
+    syncAutoDailyInput();
+    updateSummaryAndCatRows();
+  });
+
+  effEndInput?.addEventListener("change", () => {
+    effEndDate = effEndInput.value || "";
     syncAutoDailyInput();
     updateSummaryAndCatRows();
   });
@@ -566,6 +583,10 @@ export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = 
       showToast("Target budget bulanan wajib lebih dari Rp0.", { type: "error" });
       return;
     }
+    if (effStartDate && effEndDate && effEndDate < effStartDate) {
+      showToast("Cutoff Akhir tidak boleh lebih awal dari Cutoff Mulai.", { type: "error" });
+      return;
+    }
     const dailyTotalPct = catList.reduce(
       (acc, c) => acc + (c.budget_scope === "special" ? 0 : Number(c.percentage || 0)),
       0
@@ -598,6 +619,8 @@ export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = 
         ),
         effective_start_date: effStartDate || null,
         update_effective_start_date: true,
+        effective_end_date: effEndDate || null,
+        update_effective_end_date: true,
       });
       showToast(res.message, { type: "success" });
       await app.refreshAll();

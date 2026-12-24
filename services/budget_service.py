@@ -168,6 +168,7 @@ from utils.date_utils import (
     get_now_wib,
     get_today_wib,
     resolve_active_days_count,
+    resolve_effective_end_date,
     resolve_effective_start_date,
     resolve_elapsed_days,
     shift_year_month,
@@ -642,6 +643,7 @@ class BudgetControlService:
         protected_savings_buffer: int = 0,
         funding_mode: str = "manual",
         effective_start_date: date | str | None = _KEEP_EXISTING,
+        effective_end_date: date | str | None = _KEEP_EXISTING,
     ) -> BudgetPeriod:
         """Memvalidasi dan menyimpan (insert/update) konfigurasi budget bulanan & cutoff periode."""
         existing = self.period_repo.get_by_year_month(year, month)
@@ -650,6 +652,12 @@ class BudgetControlService:
             resolved_effective_start = existing.effective_start_date if existing is not None else None
         else:
             resolved_effective_start = effective_start_date
+
+        resolved_effective_end: date | str | None
+        if effective_end_date is _KEEP_EXISTING:
+            resolved_effective_end = existing.effective_end_date if existing is not None else None
+        else:
+            resolved_effective_end = effective_end_date
 
         validated = validate_budget_period_input(
             year=year,
@@ -664,6 +672,7 @@ class BudgetControlService:
             max_daily_rollover_cap=max_daily_rollover_cap,
             protected_savings_buffer=protected_savings_buffer,
             effective_start_date=resolved_effective_start,
+            effective_end_date=resolved_effective_end,
         )
         clean_mode = validate_funding_mode(funding_mode)
         self._assert_period_is_open(
@@ -1689,7 +1698,12 @@ class BudgetControlService:
         period_exists = period_obj is not None
         if period_obj is not None:
             cutoff = resolve_effective_start_date(y, m, period_obj.effective_start_date)
-            _, p_status = resolve_elapsed_days(y, m, ref_date, effective_start_date=cutoff)
+            cutoff_end = resolve_effective_end_date(
+                y, m, period_obj.effective_end_date, effective_start_date=cutoff
+            )
+            _, p_status = resolve_elapsed_days(
+                y, m, ref_date, effective_start_date=cutoff, effective_end_date=cutoff_end
+            )
             txs = self.list_month_transactions(y, m, include_deleted=False)
             eligible_spent_d = Decimal("0.00")
             if p_status != "future":
@@ -1700,7 +1714,7 @@ class BudgetControlService:
                         and not tx.is_reward
                         and getattr(tx, "locked_pocket_id", None) is None
                         and getattr(tx, "category_budget_scope", "daily") != "special"
-                        and tx.transaction_date >= cutoff
+                        and cutoff <= tx.transaction_date <= cutoff_end
                         and (p_status == "past" or tx.transaction_date <= ref_date)
                     ):
                         eligible_spent_d += to_money_decimal(tx.amount)
@@ -1771,10 +1785,20 @@ class BudgetControlService:
         cutoff_eff = resolve_effective_start_date(
             y, m, period_obj.effective_start_date if period_obj is not None else None
         )
-        elapsed_days_cash, period_status_cash = resolve_elapsed_days(
-            y, m, ref_date, effective_start_date=cutoff_eff
+        cutoff_end_eff = resolve_effective_end_date(
+            y,
+            m,
+            period_obj.effective_end_date if period_obj is not None else None,
+            effective_start_date=cutoff_eff,
         )
-        active_days_cash = resolve_active_days_count(y, m, cutoff_eff)
+        elapsed_days_cash, period_status_cash = resolve_elapsed_days(
+            y,
+            m,
+            ref_date,
+            effective_start_date=cutoff_eff,
+            effective_end_date=cutoff_end_eff,
+        )
+        active_days_cash = resolve_active_days_count(y, m, cutoff_eff, cutoff_end_eff)
         remaining_days_cash = max(0, active_days_cash - elapsed_days_cash)
 
         month_incomes = self.list_month_incomes(y, m, include_deleted=False)
@@ -3213,6 +3237,7 @@ class BudgetControlService:
             month,
             ref_date,
             effective_start_date=period.effective_start_date,
+            effective_end_date=period.effective_end_date,
         )
         if period_status == "past":
             total_cash_inflow = sum_money(inc.amount for inc in incomes)
@@ -3261,6 +3286,7 @@ class BudgetControlService:
             month,
             ref_date,
             effective_start_date=period.effective_start_date,
+            effective_end_date=period.effective_end_date,
         )
 
         # Tentukan fokus hari untuk ringkasan "Hari Ini / Hari Referensi"
@@ -3388,6 +3414,9 @@ class BudgetControlService:
 
         period, _ = self.get_or_default_budget_period(year, month)
         cutoff = resolve_effective_start_date(year, month, period.effective_start_date)
+        cutoff_end = resolve_effective_end_date(
+            year, month, period.effective_end_date, effective_start_date=cutoff
+        )
 
         parsed_dates: list[date] = []
         seen: set[date] = set()
@@ -3400,6 +3429,10 @@ class BudgetControlService:
             if d < cutoff:
                 raise ValidationError(
                     f"Tanggal {d.isoformat()} berada sebelum tanggal mulai efektif ({cutoff.isoformat()})."
+                )
+            if d > cutoff_end:
+                raise ValidationError(
+                    f"Tanggal {d.isoformat()} berada setelah tanggal akhir efektif ({cutoff_end.isoformat()})."
                 )
             if d not in seen:
                 seen.add(d)
@@ -3446,7 +3479,10 @@ class BudgetControlService:
 
         period, _ = self.get_or_default_budget_period(year, month)
         cutoff = resolve_effective_start_date(year, month, period.effective_start_date)
-        active_dates = [d for d in get_month_dates(year, month) if d >= cutoff]
+        cutoff_end = resolve_effective_end_date(
+            year, month, period.effective_end_date, effective_start_date=cutoff
+        )
+        active_dates = [d for d in get_month_dates(year, month) if cutoff <= d <= cutoff_end]
 
         if weekday_amount is None and weekend_amount is None:
             raise ValidationError("Isi minimal nominal jatah Weekday atau Weekend.")
@@ -3504,7 +3540,12 @@ class BudgetControlService:
         period, period_exists = self.get_or_default_budget_period(year, month)
         days_in_month = get_days_in_month(year, month)
         cutoff_date = resolve_effective_start_date(year, month, period.effective_start_date)
-        active_days_in_month = resolve_active_days_count(year, month, period.effective_start_date)
+        cutoff_end = resolve_effective_end_date(
+            year, month, period.effective_end_date, effective_start_date=cutoff_date
+        )
+        active_days_in_month = resolve_active_days_count(
+            year, month, period.effective_start_date, period.effective_end_date
+        )
         categories = self.list_categories(active_only=True)
         accounts = self.list_accounts(active_only=True)
         locked_pockets = self.list_locked_pockets(active_only=True)
@@ -3515,7 +3556,7 @@ class BudgetControlService:
         alloc_by_cat = {a.category_id: a for a in saved_allocs}
         source_by_acc = {s.account_id: s for s in saved_sources}
 
-        # Realisasi pengeluaran kategori bulan aktif (abaikan pra-cutoff; is_reward tetap masuk kategori)
+        # Realisasi pengeluaran kategori bulan aktif (abaikan di luar jendela cutoff; is_reward tetap masuk kategori)
         curr_txs = self.list_month_transactions(year, month, include_deleted=False)
         operational_spent_by_cat: dict[int, Decimal] = {}
         locked_spent_by_cat: dict[int, Decimal] = {}
@@ -3525,7 +3566,7 @@ class BudgetControlService:
                 tx.deleted_at is None
                 and tx.transaction_type == "expense"
                 and tx.category_id is not None
-                and tx.transaction_date >= cutoff_date
+                and cutoff_date <= tx.transaction_date <= cutoff_end
             ):
                 amt_d = to_money_decimal(tx.amount)
                 if tx.is_reward:
@@ -3684,6 +3725,7 @@ class BudgetControlService:
             "days_in_month": days_in_month,
             "active_days_in_month": active_days_in_month,
             "effective_start_date": period.effective_start_date,
+            "effective_end_date": period.effective_end_date,
             "period": period,
             "period_exists": period_exists,
             "funding_mode": period.funding_mode if period_exists else "manual",
@@ -3720,6 +3762,7 @@ class BudgetControlService:
         max_daily_rollover_cap: MoneyAmount | None = _KEEP_EXISTING,
         protected_savings_buffer: MoneyAmount | None = None,
         effective_start_date: date | str | None = _KEEP_EXISTING,
+        effective_end_date: date | str | None = _KEEP_EXISTING,
     ) -> dict[str, Any]:
         """Menyimpan pengaturan Visual Budget Planner (target bulanan, cutoff, sumber akun, dan alokasi kategori)."""
         planner_repo = self._require_planner_repo()
@@ -3738,7 +3781,28 @@ class BudgetControlService:
             resolved_eff_start = parsed_eff
         else:
             resolved_eff_start = None
-        active_days = resolve_active_days_count(year, month, resolved_eff_start)
+
+        if effective_end_date is _KEEP_EXISTING:
+            resolved_eff_end = existing_period.effective_end_date
+        elif effective_end_date is not None and str(effective_end_date).strip():
+            parsed_end = validate_date_value(effective_end_date, "Tanggal akhir efektif")
+            if parsed_end.year != year or parsed_end.month != month:
+                raise ValidationError(
+                    "Tanggal akhir efektif (cutoff) harus berada di dalam bulan dan tahun periode ini."
+                )
+            resolved_eff_end = parsed_end
+        else:
+            resolved_eff_end = None
+
+        if (
+            resolved_eff_start is not None
+            and resolved_eff_end is not None
+            and resolved_eff_end < resolved_eff_start
+        ):
+            raise ValidationError(
+                "Tanggal akhir efektif (cutoff) tidak boleh lebih awal dari tanggal mulai efektif."
+            )
+        active_days = resolve_active_days_count(year, month, resolved_eff_start, resolved_eff_end)
 
         # Hitung sumber dana dari saldo bebas akun (dikurangi sisa Pos Terkunci aktif) bila mode == 'accounts'
         locked_by_acc: dict[int, Decimal] = {}
@@ -3940,6 +4004,7 @@ class BudgetControlService:
             ),
             funding_mode=clean_mode,
             effective_start_date=resolved_eff_start,
+            effective_end_date=resolved_eff_end,
         )
 
         if clean_mode == "accounts":
@@ -7404,11 +7469,19 @@ class BudgetControlService:
         as_of_date: date,
         *,
         effective_start_date: date | None = None,
+        effective_end_date: date | None = None,
     ) -> list[Transaction]:
         month_start, month_end = get_month_date_range(year, month)
         cutoff_date = resolve_effective_start_date(year, month, effective_start_date)
+        cutoff_end = resolve_effective_end_date(
+            year, month, effective_end_date, effective_start_date=cutoff_date
+        )
         _, period_status = resolve_elapsed_days(
-            year, month, as_of_date, effective_start_date=cutoff_date
+            year,
+            month,
+            as_of_date,
+            effective_start_date=cutoff_date,
+            effective_end_date=cutoff_end,
         )
         if period_status == "future":
             return []
@@ -7422,7 +7495,12 @@ class BudgetControlService:
                 or getattr(tx, "locked_pocket_id", None) is not None
             ):
                 continue
-            if tx.transaction_date < cutoff_date or tx.transaction_date < month_start or tx.transaction_date > month_end:
+            if (
+                tx.transaction_date < cutoff_date
+                or tx.transaction_date > cutoff_end
+                or tx.transaction_date < month_start
+                or tx.transaction_date > month_end
+            ):
                 continue
             if period_status == "current" and tx.transaction_date > as_of_date:
                 continue
@@ -7482,8 +7560,15 @@ class BudgetControlService:
         cat_txs.sort(key=lambda t: (t.transaction_date.toordinal(), t.id or 0), reverse=True)
 
         cutoff_date = resolve_effective_start_date(year, month, period.effective_start_date)
+        cutoff_end = resolve_effective_end_date(
+            year, month, period.effective_end_date, effective_start_date=cutoff_date
+        )
         _, period_status = resolve_elapsed_days(
-            year, month, ref_date, effective_start_date=cutoff_date
+            year,
+            month,
+            ref_date,
+            effective_start_date=cutoff_date,
+            effective_end_date=cutoff_end,
         )
         if period_status == "future":
             op_txs = []
@@ -7491,12 +7576,17 @@ class BudgetControlService:
             op_txs = [
                 tx
                 for tx in cat_txs
-                if tx.transaction_date >= cutoff_date
+                if cutoff_date <= tx.transaction_date <= cutoff_end
                 and (period_status == "past" or tx.transaction_date <= ref_date)
             ]
         else:
             base_op = self._filter_operational_month_expenses(
-                cat_txs, year, month, ref_date, effective_start_date=period.effective_start_date
+                cat_txs,
+                year,
+                month,
+                ref_date,
+                effective_start_date=period.effective_start_date,
+                effective_end_date=period.effective_end_date,
             )
             base_ids = {tx.id for tx in base_op if tx.id is not None}
             reward_in_window = [
@@ -7504,7 +7594,7 @@ class BudgetControlService:
                 for tx in cat_txs
                 if tx.is_reward
                 and (tx.id is None or tx.id not in base_ids)
-                and tx.transaction_date >= cutoff_date
+                and cutoff_date <= tx.transaction_date <= cutoff_end
                 and (period_status == "past" or tx.transaction_date <= ref_date)
             ]
             op_txs = base_op + reward_in_window
@@ -7579,16 +7669,27 @@ class BudgetControlService:
 
         cur_txs_all = self.list_month_transactions(year, month, include_deleted=False)
         cur_op_txs = self._filter_operational_month_expenses(
-            cur_txs_all, year, month, ref_date, effective_start_date=period.effective_start_date
+            cur_txs_all,
+            year,
+            month,
+            ref_date,
+            effective_start_date=period.effective_start_date,
+            effective_end_date=period.effective_end_date,
         )
 
         prev_y, prev_m = shift_year_month(year, month, -1)
         prev_period = self.get_budget_period(prev_y, prev_m)
         prev_cutoff = prev_period.effective_start_date if prev_period is not None else None
+        prev_cutoff_end = prev_period.effective_end_date if prev_period is not None else None
         prev_txs_all = self.list_month_transactions(prev_y, prev_m, include_deleted=False)
         _, prev_end = get_month_date_range(prev_y, prev_m)
         prev_op_txs = self._filter_operational_month_expenses(
-            prev_txs_all, prev_y, prev_m, prev_end, effective_start_date=prev_cutoff
+            prev_txs_all,
+            prev_y,
+            prev_m,
+            prev_end,
+            effective_start_date=prev_cutoff,
+            effective_end_date=prev_cutoff_end,
         )
 
         cur_totals: dict[int | None, Decimal] = defaultdict(lambda: Decimal("0.00"))
@@ -7775,11 +7876,16 @@ class BudgetControlService:
             else:
                 t_period = self.get_budget_period(ty, tm)
                 t_cutoff = t_period.effective_start_date if t_period is not None else None
+                t_cutoff_end = t_period.effective_end_date if t_period is not None else None
                 _, t_end = get_month_date_range(ty, tm)
                 t_all = self.list_month_transactions(ty, tm, include_deleted=False)
                 m_op_txs = self._filter_operational_month_expenses(
-                    t_all, ty, tm, min(ref_date, t_end) if (ty == ref_date.year and tm == ref_date.month) else t_end,
+                    t_all,
+                    ty,
+                    tm,
+                    min(ref_date, t_end) if (ty == ref_date.year and tm == ref_date.month) else t_end,
                     effective_start_date=t_cutoff,
+                    effective_end_date=t_cutoff_end,
                 )
             m_by_cat: dict[str, Decimal] = defaultdict(lambda: Decimal("0.00"))
             m_total_d = Decimal("0.00")

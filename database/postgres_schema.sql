@@ -595,7 +595,8 @@ CREATE POLICY person_profiles_owner_policy ON public.person_profiles
 
 -- Migrasi aman untuk database PostgreSQL lama (desimal 2 sen & fitur 006)
 ALTER TABLE public.budget_periods
-    ADD COLUMN IF NOT EXISTS effective_start_date DATE NULL;
+    ADD COLUMN IF NOT EXISTS effective_start_date DATE NULL,
+    ADD COLUMN IF NOT EXISTS effective_end_date DATE NULL;
 ALTER TABLE public.transactions
     ADD COLUMN IF NOT EXISTS locked_pocket_id BIGINT NULL REFERENCES public.locked_pockets(id) ON DELETE SET NULL,
     ADD COLUMN IF NOT EXISTS split_bill_id BIGINT NULL;
