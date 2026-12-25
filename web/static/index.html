@@ -4,8 +4,18 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="color-scheme" content="light dark" />
+  <script>
+    try {
+      var savedTheme = localStorage.getItem("pfa_theme");
+      if (savedTheme === "dark" || savedTheme === "light") {
+        document.documentElement.setAttribute("data-theme", savedTheme);
+        var csMeta = document.querySelector('meta[name="color-scheme"]');
+        if (csMeta) csMeta.content = savedTheme;
+      }
+    } catch (_err) {}
+  </script>
   <title>Catatan Keuangan - Budget Harian & Kekayaan</title>
-  <meta name="description" content="Aplikasi kontrol keuangan harian, Budget Khusus, Split Bill, Buku Utang & Piutang, serta Kekayaan Bersih." />
+  <meta name="description" content="Aplikasi kontrol keuangan harian, pengeluaran Non-Harian, Split Bill, Utang & Piutang, serta Kekayaan Bersih." />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 28 28'%3E%3Crect width='28' height='28' rx='8' fill='%230F766E'/%3E%3Cpath d='M7 18l5-5 4 4 5-7' stroke='%23ffffff' stroke-width='2.4' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -18,221 +28,123 @@
 <body>
   <a href="#main-content" class="skip-link">Lewati ke konten utama</a>
   <div id="app-shell" class="app-shell">
-    <!-- Sidebar Desktop -->
-    <aside class="sidebar" aria-label="Navigasi utama">
-      <div class="sidebar-brand">
-        <div class="brand-mark" aria-hidden="true">
-          <svg width="28" height="28" viewBox="0 0 28 28" fill="none">
-            <rect width="28" height="28" rx="8" fill="currentColor" fill-opacity="0.12" />
-            <path d="M6 19.5L11 14L15 16.5L22 9" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />
-            <circle cx="22" cy="9" r="2.2" fill="currentColor" />
-          </svg>
-        </div>
-        <div class="brand-text">
-          <div class="brand-title">Catatan Keuangan</div>
-          <div class="brand-sub" id="sidebar-mode-sub">Kontrol Budget Harian</div>
-        </div>
-      </div>
-
-      <!-- Mode Switcher Desktop: Harian vs Kekayaan -->
-      <div class="mode-switcher" role="tablist" aria-label="Pilih mode aplikasi" id="desktop-mode-switcher">
-        <button type="button" class="mode-btn is-active" data-app-mode="daily" id="btn-mode-daily">
-          Harian
-        </button>
-        <button type="button" class="mode-btn" data-app-mode="wealth" id="btn-mode-wealth">
-          Kekayaan
-        </button>
-      </div>
-
-      <!-- Navigasi Mode Harian (5 Menu) -->
-      <nav class="sidebar-nav" id="desktop-nav" aria-label="Menu Mode Harian">
-        <button type="button" class="nav-item is-active" data-menu="dashboard" id="nav-dashboard">
-          <span class="nav-icon" aria-hidden="true">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>
-          </span>
-          <span class="nav-label">Dashboard</span>
-          <kbd class="nav-kbd">1</kbd>
-        </button>
-
-        <button type="button" class="nav-item" data-menu="budget" id="nav-budget">
-          <span class="nav-icon" aria-hidden="true">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
-          </span>
-          <span class="nav-label">Budget</span>
-          <kbd class="nav-kbd">2</kbd>
-        </button>
-
-        <button type="button" class="nav-item" data-menu="transactions" id="nav-transactions">
-          <span class="nav-icon" aria-hidden="true">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>
-          </span>
-          <span class="nav-label">Transaksi</span>
-          <span class="nav-count-badge" id="nav-tx-badge" hidden>0</span>
-          <kbd class="nav-kbd">3</kbd>
-        </button>
-
-        <button type="button" class="nav-item" data-menu="wallets" id="nav-wallets">
-          <span class="nav-icon" aria-hidden="true">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12V7a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-3"/><path d="M16 12h5v4h-5a2 2 0 0 1 0-4z"/></svg>
-          </span>
-          <span class="nav-label">Dompet</span>
-          <kbd class="nav-kbd">4</kbd>
-        </button>
-
-        <button type="button" class="nav-item" data-menu="settings" id="nav-settings">
-          <span class="nav-icon" aria-hidden="true">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-          </span>
-          <span class="nav-label">Pengaturan</span>
-          <kbd class="nav-kbd">5</kbd>
-        </button>
-      </nav>
-
-      <!-- Navigasi Mode Kekayaan & Financial Checkup -->
-      <nav class="sidebar-nav" id="desktop-nav-wealth" aria-label="Menu Mode Kekayaan" hidden>
-        <button type="button" class="nav-item is-active" data-wealth-tab="networth" id="nav-wealth-networth">
-          <span class="nav-icon" aria-hidden="true">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
-          </span>
-          <span class="nav-label">Kekayaan Bersih</span>
-        </button>
-
-        <button type="button" class="nav-item" data-wealth-tab="cashflow" id="nav-wealth-cashflow">
-          <span class="nav-icon" aria-hidden="true">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 1l4 4-4 4"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><path d="M7 23l-4-4 4-4"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>
-          </span>
-          <span class="nav-label">Arus Kas</span>
-        </button>
-
-        <button type="button" class="nav-item" data-wealth-tab="progress" id="nav-wealth-progress">
-          <span class="nav-icon" aria-hidden="true">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 6 13.5 15.5 8.5 10.5 1 18"/><polyline points="17 6 23 6 23 12"/></svg>
-          </span>
-          <span class="nav-label">Progress Bulanan</span>
-        </button>
-      </nav>
-
-      <div class="sidebar-footer">
-        <div class="storage-card" id="sidebar-storage-card">
-          <div class="storage-card-row">
-            <span class="storage-dot" id="sidebar-storage-dot"></span>
-            <span class="storage-title" id="sidebar-storage-label">SQLite Lokal</span>
-          </div>
-          <p class="storage-desc" id="sidebar-storage-mode">Mode Bersih (Mulai dari 0)</p>
-        </div>
-
-        <div class="shortcut-hint">
-          <span>Tekan <kbd>/</kbd> untuk Catat Cepat</span>
-        </div>
-      </div>
-    </aside>
-
-    <!-- Kolom Utama -->
-    <div class="main-column">
-      <!-- Bar Atas Ringkas -->
-      <header class="topbar">
+    <!-- Top Bar 1 Baris Lega (Desktop Top Pill Nav, Mobile 2 Baris Ringkas) -->
+    <header class="topbar">
+      <div class="topbar-inner">
         <div class="topbar-left">
-          <div class="mobile-brand" aria-label="Catatan Keuangan">
-            <span class="mobile-brand-mark" aria-hidden="true">CK</span>
-            <span class="mobile-brand-title" id="topbar-page-title">Dashboard</span>
-          </div>
-          <div class="topbar-controls">
-            <div class="period-picker-group">
-              <label class="sr-only" for="period-select">Pilih Periode</label>
-              <select id="period-select" class="control-select" aria-label="Pilih Periode"></select>
-              <button type="button" id="btn-start-new-period" class="btn btn-subtle btn-sm period-new-btn" title="Mulai periode baru berantai" aria-label="Mulai Periode Baru">
-                <span class="period-new-label-desktop">+ Periode Baru</span>
-                <span class="period-new-label-mobile" aria-hidden="true">+</span>
-              </button>
-            </div>
+          <button type="button" class="brand-home-btn" id="topbar-brand-home" aria-label="Kembali ke Ringkasan Catatan Keuangan">
+            <span class="brand-mark" aria-hidden="true">
+              <svg width="24" height="24" viewBox="0 0 28 28" fill="none">
+                <rect width="28" height="28" rx="8" fill="currentColor" fill-opacity="0.14" />
+                <path d="M6.5 19L11.5 14L15 16.5L21.5 9.5" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" />
+                <circle cx="21.5" cy="9.5" r="2.1" fill="currentColor" />
+              </svg>
+            </span>
+            <span class="brand-title">Catatan Keuangan</span>
+          </button>
 
-            <div class="date-sim-wrap" title="Simulasi tanggal acuan untuk uji coba harian">
-              <label class="date-sim-label" for="as-of-date-input">Tanggal</label>
-              <input type="date" id="as-of-date-input" class="control-date" aria-label="Simulasi Tanggal Acuan" />
-              <button type="button" id="btn-reset-today" class="icon-btn icon-btn-xs" title="Kembali ke hari ini" hidden>
-                ↺
-              </button>
-            </div>
+          <div class="mobile-brand" aria-hidden="false">
+            <span class="mobile-brand-title" id="topbar-page-title">Ringkasan</span>
           </div>
+
+          <nav class="top-pill-nav" id="desktop-nav" aria-label="Navigasi utama">
+            <button type="button" class="pill-nav-item is-active" data-menu="dashboard" id="nav-dashboard">
+              <span>Ringkasan</span>
+            </button>
+            <button type="button" class="pill-nav-item" data-menu="budget" id="nav-budget">
+              <span>Budget</span>
+            </button>
+            <button type="button" class="pill-nav-item" data-menu="transactions" id="nav-transactions">
+              <span>Transaksi</span>
+              <span class="nav-count-badge" id="nav-tx-badge" hidden>0</span>
+            </button>
+            <button type="button" class="pill-nav-item" data-menu="wallets" id="nav-wallets">
+              <span>Dompet</span>
+            </button>
+            <button type="button" class="pill-nav-item" data-app-mode="wealth" id="nav-wealth">
+              <span>Kekayaan</span>
+            </button>
+          </nav>
         </div>
 
         <div class="topbar-right">
-          <!-- Mode Switcher Ringkas di Mobile -->
-          <div class="mode-switcher mode-switcher-mobile" role="tablist" aria-label="Ganti mode Harian atau Kekayaan" id="mobile-mode-switcher">
-            <button type="button" class="mode-btn is-active" data-app-mode="daily" id="mbtn-mode-daily">Harian</button>
-            <button type="button" class="mode-btn" data-app-mode="wealth" id="mbtn-mode-wealth">Kekayaan</button>
+          <div class="period-picker-group">
+            <label class="sr-only" for="period-select">Pilih Periode</label>
+            <select id="period-select" class="control-select" aria-label="Pilih Periode"></select>
+            <button type="button" id="btn-start-new-period" class="btn btn-subtle btn-sm period-new-btn" title="Mulai periode baru" aria-label="Mulai Periode Baru">
+              <span class="period-new-label-desktop">+ Periode Baru</span>
+              <span class="period-new-label-mobile" aria-hidden="true">+</span>
+            </button>
           </div>
-          <span class="badge badge-neutral topbar-storage-badge" id="topbar-storage-badge">SQLite Lokal</span>
-          <button type="button" class="btn btn-primary btn-sm topbar-quick-btn" id="btn-topbar-quick" title="Buka Catat Cepat & Scan Struk (/)">
-            <span>+ Catat Cepat</span>
-            <kbd class="btn-kbd">/</kbd>
-          </button>
-          <button type="button" class="btn btn-primary btn-xs mobile-quick-btn" id="btn-mobile-quick" aria-label="Catat Cepat dan Scan Struk" title="Catat Cepat & Scan Struk">
-            + Catat
-          </button>
-          <button type="button" class="icon-btn" id="btn-lock-app" aria-label="Kunci aplikasi dengan PIN" title="Kunci aplikasi" hidden>
-            <span aria-hidden="true">🔒</span>
-          </button>
-          <button type="button" class="icon-btn" id="btn-theme-toggle" aria-label="Ganti tema Terang atau Gelap" title="Ganti tema Terang / Gelap">
-            <span id="theme-icon" aria-hidden="true">🌙</span>
-            <span class="theme-label" id="theme-label">Gelap</span>
-          </button>
-        </div>
-      </header>
 
-      <!-- Area Konten Dinamis -->
-      <main id="main-content" class="main-content" tabindex="-1">
-        <div class="loading-shell" id="initial-loader">
-          <div class="skeleton-hero"></div>
-          <div class="skeleton-grid">
-            <div class="skeleton-card"></div>
-            <div class="skeleton-card"></div>
-            <div class="skeleton-card"></div>
+          <div class="topbar-actions-group">
+            <button type="button" class="btn btn-anchor btn-sm topbar-quick-btn" id="btn-topbar-quick" title="Buka Catat Cepat (/)">
+              <span>+ Catat</span>
+              <kbd class="btn-kbd">/</kbd>
+            </button>
+
+            <button type="button" class="icon-btn topbar-icon-btn mobile-only-btn" data-app-mode="wealth" id="mbtn-wealth" aria-label="Buka menu Kekayaan" title="Kekayaan">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
+            </button>
+
+            <button type="button" class="icon-btn topbar-icon-btn" data-menu="settings" id="nav-settings" aria-label="Pengaturan" title="Pengaturan">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+            </button>
+
+            <button type="button" class="icon-btn topbar-icon-btn" id="btn-lock-app" aria-label="Kunci aplikasi dengan PIN" title="Kunci aplikasi" hidden>
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+            </button>
+
+            <button type="button" class="icon-btn topbar-icon-btn" id="btn-theme-toggle" aria-label="Ganti ke tema gelap" title="Ganti tema Terang / Gelap">
+              <svg id="theme-icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+              <svg id="theme-icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>
+            </button>
+
+            <button type="button" class="sync-dot-btn" id="topbar-sync-btn" aria-label="Status penyimpanan: SQLite Lokal" title="SQLite Lokal">
+              <span class="sync-dot" id="topbar-sync-dot" aria-hidden="true"></span>
+            </button>
           </div>
         </div>
-      </main>
-    </div>
+      </div>
+    </header>
 
-    <!-- Navigasi Bawah Mobile: Mode Harian (5 Menu) -->
-    <nav class="mobile-nav" id="mobile-nav" aria-label="Navigasi mobile harian">
+    <!-- Area Konten Utama -->
+    <main id="main-content" class="main-content" tabindex="-1">
+      <div class="loading-shell" id="initial-loader" role="status" aria-label="Memuat data keuangan">
+        <div class="skeleton-hero"></div>
+        <div class="skeleton-grid">
+          <div class="skeleton-card"></div>
+          <div class="skeleton-card"></div>
+          <div class="skeleton-card"></div>
+        </div>
+      </div>
+    </main>
+
+    <!-- Navigasi Bawah Mobile dengan Tombol + Menonjol di Tengah -->
+    <nav class="mobile-nav" id="mobile-nav" aria-label="Navigasi bawah">
       <button type="button" class="mobile-nav-item is-active" data-menu="dashboard" id="mnav-dashboard">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>
-        <span>Dashboard</span>
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>
+        <span>Ringkasan</span>
       </button>
       <button type="button" class="mobile-nav-item" data-menu="budget" id="mnav-budget">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
         <span>Budget</span>
       </button>
+      <div class="mobile-nav-fab-slot">
+        <button type="button" class="mobile-nav-fab" id="mnav-quick-add" aria-label="Catat transaksi baru" title="Catat Cepat">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+        </button>
+      </div>
       <button type="button" class="mobile-nav-item" data-menu="transactions" id="mnav-transactions">
         <span class="mnav-icon-wrap">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>
           <span class="mnav-badge" id="mnav-tx-badge" hidden>0</span>
         </span>
         <span>Transaksi</span>
       </button>
       <button type="button" class="mobile-nav-item" data-menu="wallets" id="mnav-wallets">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12V7a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-3"/><path d="M16 12h5v4h-5a2 2 0 0 1 0-4z"/></svg>
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12V7a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-3"/><path d="M16 12h5v4h-5a2 2 0 0 1 0-4z"/></svg>
         <span>Dompet</span>
-      </button>
-      <button type="button" class="mobile-nav-item" data-menu="settings" id="mnav-settings">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-        <span>Pengaturan</span>
-      </button>
-    </nav>
-
-    <!-- Navigasi Bawah Mobile: Mode Kekayaan (3 Menu) -->
-    <nav class="mobile-nav mobile-nav-wealth" id="mobile-nav-wealth" aria-label="Navigasi mobile kekayaan" hidden>
-      <button type="button" class="mobile-nav-item is-active" data-wealth-tab="networth" id="mnav-wealth-networth">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
-        <span>Net Worth</span>
-      </button>
-      <button type="button" class="mobile-nav-item" data-wealth-tab="cashflow" id="mnav-wealth-cashflow">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 1l4 4-4 4"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><path d="M7 23l-4-4 4-4"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>
-        <span>Arus Kas</span>
-      </button>
-      <button type="button" class="mobile-nav-item" data-wealth-tab="progress" id="mnav-wealth-progress">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 6 13.5 15.5 8.5 10.5 1 18"/><polyline points="17 6 23 6 23 12"/></svg>
-        <span>Progress</span>
       </button>
     </nav>
   </div>
@@ -246,7 +158,9 @@
         <h2 id="drawer-title" class="drawer-title">Detail</h2>
         <p id="drawer-subtitle" class="drawer-subtitle"></p>
       </div>
-      <button type="button" id="drawer-close" class="icon-btn" aria-label="Tutup panel">✕</button>
+      <button type="button" id="drawer-close" class="icon-btn" aria-label="Tutup panel">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
     </div>
     <div id="drawer-body" class="drawer-body"></div>
   </aside>
@@ -266,7 +180,7 @@
   <!-- Layar Kunci PIN Opsional -->
   <div id="pin-lock-overlay" class="pin-overlay" role="dialog" aria-modal="true" aria-labelledby="pin-lock-title" hidden></div>
 
-  <!-- Indikator Sinkronisasi Latar Belakang (Halus di Pojok) -->
+  <!-- Indikator Sinkronisasi Latar Belakang -->
   <div id="sync-indicator-pill" class="sync-indicator-pill" role="status" aria-live="polite" hidden>
     <span class="sync-indicator-icon" id="sync-indicator-icon" aria-hidden="true"></span>
     <span class="sync-indicator-text" id="sync-indicator-text">Menyimpan ke Sheets...</span>

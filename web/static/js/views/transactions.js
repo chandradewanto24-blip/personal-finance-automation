@@ -139,8 +139,35 @@ export async function renderTransactionsView(container, app) {
 async function renderHistoryTab(subBody, app) {
   const { state } = app;
   const categories = state.meta?.categories || [];
-  const filters = state.txFilters || { search: "", category_id: "", kind: "all", include_deleted: false };
+  const accounts = state.meta?.accounts || [];
+  const rawFilters = state.txFilters || {};
+  const rawKind = String(rawFilters.kind || "all");
+  const normalizedKind =
+    rawKind === "special" || rawKind === "reward"
+      ? "non_daily"
+      : rawKind === "budget" || rawKind === "daily"
+        ? "expense"
+        : ["all", "expense", "non_daily", "income", "transfer"].includes(rawKind)
+          ? rawKind
+          : "all";
+
+  const filters = {
+    search: rawFilters.search || "",
+    category_id: rawFilters.category_id || "",
+    account_id: rawFilters.account_id || "",
+    kind: normalizedKind,
+    include_deleted: Boolean(rawFilters.include_deleted),
+    hide_auto_bank: rawFilters.hide_auto_bank !== false,
+  };
   state.txFilters = filters;
+
+  const kindPills = [
+    { id: "all", label: "Semua" },
+    { id: "expense", label: "Keluar" },
+    { id: "non_daily", label: "Non-Harian" },
+    { id: "income", label: "Masuk" },
+    { id: "transfer", label: "Transfer" },
+  ];
 
   subBody.innerHTML = `
     <div id="tx-quick-slot"></div>
@@ -148,8 +175,8 @@ async function renderHistoryTab(subBody, app) {
     <section class="section-block grid-4" id="tx-totals-cards"></section>
 
     <section class="section-block card">
-      <div class="filter-bar">
-        <input type="search" id="tx-search-input" class="input" placeholder="Cari catatan, kategori, rekening, atau transfer..." value="${escapeHtml(filters.search)}" />
+      <div class="tx-filter-controls">
+        <input type="search" id="tx-search-input" class="input" placeholder="Cari catatan, kategori, atau dompet..." value="${escapeHtml(filters.search)}" aria-label="Cari transaksi" />
         <select id="tx-cat-filter" class="select" aria-label="Filter kategori">
           <option value="">Semua Kategori</option>
           ${categories
@@ -159,20 +186,28 @@ async function renderHistoryTab(subBody, app) {
             )
             .join("")}
         </select>
-        <select id="tx-kind-filter" class="select" aria-label="Filter jenis transaksi">
-          <option value="all" ${filters.kind === "all" ? "selected" : ""}>Semua Jenis</option>
-          <option value="expense" ${filters.kind === "expense" ? "selected" : ""}>Semua Pengeluaran</option>
-          <option value="budget" ${filters.kind === "budget" ? "selected" : ""}>Budget Harian</option>
-          <option value="special" ${filters.kind === "special" ? "selected" : ""}>Budget Khusus</option>
-          <option value="reward" ${filters.kind === "reward" ? "selected" : ""}>Di luar jatah harian</option>
-          <option value="transfer" ${filters.kind === "transfer" ? "selected" : ""}>Transfer</option>
-          <option value="income" ${filters.kind === "income" ? "selected" : ""}>Pemasukan</option>
-          <option value="settlement" ${filters.kind === "settlement" ? "selected" : ""}>Pelunasan</option>
+        <select id="tx-acc-filter" class="select" aria-label="Filter dompet">
+          <option value="">Semua Dompet</option>
+          ${accounts
+            .map(
+              (a) =>
+                `<option value="${a.id}" ${String(a.id) === String(filters.account_id) ? "selected" : ""}>${escapeHtml(a.name)}</option>`
+            )
+            .join("")}
         </select>
         <label class="checkbox-row" style="white-space:nowrap;">
           <input type="checkbox" id="tx-deleted-toggle" ${filters.include_deleted ? "checked" : ""} />
           <span>Yang dihapus</span>
         </label>
+      </div>
+
+      <div class="tx-kind-pills" role="group" aria-label="Filter jenis transaksi">
+        ${kindPills
+          .map(
+            (p) =>
+              `<button type="button" class="tx-kind-pill ${filters.kind === p.id ? "is-active" : ""}" data-tx-kind="${p.id}" aria-pressed="${filters.kind === p.id}">${escapeHtml(p.label)}</button>`
+          )
+          .join("")}
       </div>
 
       <div id="tx-list-slot"></div>
@@ -185,48 +220,67 @@ async function renderHistoryTab(subBody, app) {
       month: state.month,
       as_of_date: state.asOfDate,
       category_id: filters.category_id || undefined,
+      account_id: filters.account_id || undefined,
       kind: filters.kind,
       search: filters.search,
       include_deleted: filters.include_deleted ? "true" : "false",
+      hide_auto_bank: filters.hide_auto_bank ? "true" : "false",
     });
 
     const totalsEl = subBody.querySelector("#tx-totals-cards");
     const extraNotes = [];
     if (Number(res.totals.transfer_total || 0) > 0) {
-      extraNotes.push(`Transfer ${escapeHtml(res.totals.transfer_total_formatted)} (0% budget harian)`);
+      extraNotes.push(`Transfer ${escapeHtml(res.totals.transfer_total_formatted)}`);
     }
     if (Number(res.totals.income_total || 0) > 0) {
-      extraNotes.push(`Pemasukan ${escapeHtml(res.totals.income_total_formatted)}`);
+      extraNotes.push(`Masuk ${escapeHtml(res.totals.income_total_formatted)}`);
     }
 
     totalsEl.innerHTML = `
       <div class="metric-card">
-        <div class="metric-label">Arus Tercatat</div>
+        <div class="metric-label">Aktivitas Tercatat</div>
         <div class="kpi-value num">${res.totals.count}</div>
         ${extraNotes.length ? `<div class="text-muted" style="font-size:0.72rem;margin-top:4px;">${extraNotes.join(" | ")}</div>` : ""}
       </div>
       <div class="metric-card">
-        <div class="metric-label">Dari Budget Harian</div>
-        <div class="kpi-value num">${escapeHtml(res.totals.core_budget_expense_formatted)}</div>
+        <div class="metric-label">Harian</div>
+        <div class="kpi-value num">${escapeHtml(res.totals.daily_expense_formatted || res.totals.core_budget_expense_formatted)}</div>
       </div>
       <div class="metric-card">
-        <div class="metric-label">Di Luar Jatah Harian</div>
-        <div class="kpi-value num text-amber">${escapeHtml(res.totals.reward_expense_formatted)}</div>
+        <div class="metric-label">Non-Harian</div>
+        <div class="kpi-value num text-terracotta">${escapeHtml(res.totals.non_daily_expense_formatted || res.totals.reward_expense_formatted)}</div>
       </div>
       <div class="metric-card">
-        <div class="metric-label">Total Uang Keluar</div>
+        <div class="metric-label">Total Keluar</div>
         <div class="kpi-value num">${escapeHtml(res.totals.total_cash_outflow_formatted)}</div>
       </div>
     `;
 
     const listEl = subBody.querySelector("#tx-list-slot");
+    const hiddenAutoBankCount = Number(res.hidden_auto_bank_count || 0);
+    const autoBankToggleHtml =
+      filters.hide_auto_bank && hiddenAutoBankCount > 0
+        ? `<div class="tx-autoback-wrap"><button type="button" class="btn btn-ghost btn-sm tx-autoback-toggle" id="btn-tx-toggle-auto-bank">Tampilkan ${hiddenAutoBankCount} bunga/biaya otomatis</button></div>`
+        : !filters.hide_auto_bank
+          ? `<div class="tx-autoback-wrap"><button type="button" class="btn btn-ghost btn-sm tx-autoback-toggle" id="btn-tx-toggle-auto-bank">Sembunyikan bunga/biaya otomatis</button></div>`
+          : "";
+
+    const bindAutoBankToggle = () => {
+      listEl.querySelector("#btn-tx-toggle-auto-bank")?.addEventListener("click", () => {
+        filters.hide_auto_bank = !filters.hide_auto_bank;
+        loadList();
+      });
+    };
+
     if (!res.items.length) {
       listEl.innerHTML = `
         <div class="empty-state">
           <h3>Belum ada aktivitas yang cocok</h3>
-          <p>Catat pengeluaran, pemasukan, atau transfer lewat Catat Cepat atau ubah filter pencarian.</p>
+          <p>Catat pengeluaran, pemasukan, atau transfer lewat + Catat atau ubah filter pencarian.</p>
         </div>
+        ${autoBankToggleHtml}
       `;
+      bindAutoBankToggle();
       return;
     }
 
@@ -238,19 +292,20 @@ async function renderHistoryTab(subBody, app) {
         return '<span class="badge badge-green">Pemasukan</span>';
       }
       if (item.entry_kind === "settlement") {
-        const tone = item.direction === "receivable" ? "badge-green" : "badge-blue";
+        const tone = item.direction === "receivable" ? "badge-green" : "badge-neutral";
         return `<span class="badge ${tone}">${escapeHtml(item.badge_label || "Pelunasan")}</span>`;
       }
-      if (item.entry_kind === "special" || item.category_budget_scope === "special") {
-        return '<span class="badge badge-amber">Budget Khusus</span>';
+      const isNonDaily = Boolean(
+        item.is_non_daily ||
+          ["special", "reward", "locked"].includes(item.entry_kind) ||
+          item.category_budget_scope === "special" ||
+          item.is_reward ||
+          item.locked_pocket_id
+      );
+      if (isNonDaily) {
+        return '<span class="badge badge-terracotta">Non-Harian</span>';
       }
-      if (item.entry_kind === "locked" || item.locked_pocket_id || item.locked_pocket_name) {
-        return `<span class="badge badge-neutral">${escapeHtml(item.locked_pocket_name || "Pos Lama")}</span>`;
-      }
-      if (item.entry_kind === "reward" || item.is_reward) {
-        return '<span class="badge badge-amber">Budget Khusus</span>';
-      }
-      return '<span class="badge badge-teal">Harian</span>';
+      return "";
     };
 
     const activeCategories = state.meta?.categories || [];
@@ -271,13 +326,19 @@ async function renderHistoryTab(subBody, app) {
       });
     };
 
+    const renderWalletChip = (item) => {
+      if (item.entry_kind === "transfer") return "";
+      if (!item.account_name) return "";
+      return `<span class="badge badge-neutral">${escapeHtml(item.account_name)}</span>`;
+    };
+
     const renderAmount = (item) => {
       const sign = item.direction_sign || "-";
       if (item.entry_kind === "transfer") {
-        return `<span class="tx-amount num tx-amount-transfer">~ ${escapeHtml(item.amount_formatted)}</span>`;
+        return `<span class="tx-amount num tx-amount-transfer">${escapeHtml(item.amount_formatted)}</span>`;
       }
       if (sign === "+") {
-        return `<span class="tx-amount num text-pos">+ ${escapeHtml(item.amount_formatted)}</span>`;
+        return `<span class="tx-amount num text-pos">+${escapeHtml(item.amount_formatted)}</span>`;
       }
       return `<span class="tx-amount num">${escapeHtml(item.amount_formatted)}</span>`;
     };
@@ -301,47 +362,91 @@ async function renderHistoryTab(subBody, app) {
       return editBtn || delBtn ? `<div class="row-actions">${editBtn}${delBtn}</div>` : "";
     };
 
-    listEl.innerHTML = `
-      ${res.period_closed ? '<div class="callout" style="margin-bottom:10px;">Periode bulan ini sudah ditutup. Buka lagi lewat Dashboard jika perlu mengubah transaksi.</div>' : ""}
-      <div class="list-stack">
-        ${res.items
-          .map((item) => {
-            const key = escapeHtml(item.timeline_key || `${item.entity_type}-${item.entity_id}`);
-            const titleText =
-              item.entry_kind === "transfer"
-                ? item.route_label || `${item.from_account_name} -> ${item.to_account_name}`
-                : item.description || item.category_name;
-            const subParts = [
-              item.date_label,
-              item.entry_kind === "transfer" ? item.notes || "Transfer antar rekening" : item.account_name,
-            ].filter(Boolean);
-            if (item.entry_kind === "transfer" && Number(item.fee_amount || 0) > 0) {
-              subParts.push(`Admin ${item.fee_amount_formatted}`);
-            }
-            return `
-          <div class="list-row ${item.is_deleted ? "is-deleted" : ""} ${item.entry_kind === "transfer" ? "is-transfer-row" : ""}" data-timeline-key="${key}">
-            <div class="list-row-main">
-              <div class="list-row-title">
-                <span>${escapeHtml(titleText)}</span>
-                ${renderEntryBadge(item)}
-                ${renderCategoryChipOrDropdown(item)}
-                ${item.split_bill_id ? '<span class="badge badge-teal">Split Bill</span>' : ""}
-                ${item.is_deleted ? '<span class="badge badge-red">Dihapus</span>' : ""}
+    // Kelompokkan otomatis per tanggal dengan subtotal keluar per hari
+    const groups = [];
+    const groupMap = new Map();
+    for (const item of res.items) {
+      const dKey = item.transaction_date || "tanpa-tanggal";
+      let grp = groupMap.get(dKey);
+      if (!grp) {
+        grp = {
+          dateKey: dKey,
+          dateLabel: item.date_label || dKey,
+          outflowSum: 0,
+          items: [],
+        };
+        groupMap.set(dKey, grp);
+        groups.push(grp);
+      }
+      grp.items.push(item);
+      if (!item.is_deleted && item.entity_type === "transaction") {
+        grp.outflowSum += Number(item.amount || 0);
+      }
+    }
+
+    const groupedHtml = groups
+      .map(
+        (grp) => `
+      <div class="tx-date-group">
+        <div class="tx-date-group-head">
+          <span>${escapeHtml(grp.dateLabel)}</span>
+          ${
+            grp.outflowSum > 0
+              ? `<span class="tx-group-subtotal num">Keluar ${escapeHtml(formatRupiah(grp.outflowSum))}</span>`
+              : ""
+          }
+        </div>
+        <div class="list-stack">
+          ${grp.items
+            .map((item) => {
+              const key = escapeHtml(item.timeline_key || `${item.entity_type}-${item.entity_id}`);
+              const titleText =
+                item.entry_kind === "transfer"
+                  ? item.route_label || `${item.from_account_name} -> ${item.to_account_name}`
+                  : item.description || item.category_name;
+              const subParts = [];
+              if (item.entry_kind === "transfer") {
+                subParts.push(item.notes || "Transfer antar dompet");
+                if (Number(item.fee_amount || 0) > 0) {
+                  subParts.push(`Admin ${item.fee_amount_formatted}`);
+                }
+              } else if (item.notes && item.entry_kind === "income") {
+                subParts.push(item.notes);
+              }
+              return `
+            <div class="list-row ${item.is_deleted ? "is-deleted" : ""} ${item.entry_kind === "transfer" ? "is-transfer-row" : ""}" data-timeline-key="${key}">
+              <div class="list-row-main">
+                <div class="list-row-title">
+                  <span>${escapeHtml(titleText)}</span>
+                  ${renderCategoryChipOrDropdown(item)}
+                  ${renderWalletChip(item)}
+                  ${renderEntryBadge(item)}
+                  ${item.split_bill_id ? '<span class="badge badge-teal">Split Bill</span>' : ""}
+                  ${item.is_deleted ? '<span class="badge badge-red">Dihapus</span>' : ""}
+                </div>
+                ${subParts.length ? `<div class="list-row-sub">${escapeHtml(subParts.join(" | "))}</div>` : ""}
               </div>
-              <div class="list-row-sub">
-                ${escapeHtml(subParts.join(" | "))}
+              <div class="list-row-right">
+                ${renderAmount(item)}
+                ${renderActions(item)}
               </div>
             </div>
-            <div class="list-row-right">
-              ${renderAmount(item)}
-              ${renderActions(item)}
-            </div>
-          </div>
-        `;
-          })
-          .join("")}
+          `;
+            })
+            .join("")}
+        </div>
       </div>
+    `
+      )
+      .join("");
+
+    listEl.innerHTML = `
+      ${res.period_closed ? '<div class="callout" style="margin-bottom:10px;">Periode ini sudah dikunci. Buka kembali lewat Ringkasan (Analitik) jika perlu mengubah transaksi.</div>' : ""}
+      ${groupedHtml}
+      ${autoBankToggleHtml}
     `;
+
+    bindAutoBankToggle();
 
     bindInlineCategorySelects(listEl, {
       app,
@@ -477,7 +582,7 @@ async function renderHistoryTab(subBody, app) {
           return;
         }
 
-        // Default: Pengeluaran / Budget Khusus / Di luar jatah / Split Bill
+        // Default: Pengeluaran Harian / Non-Harian / Split Bill
         const isSplit = Boolean(item.split_bill_id);
         const ok = await confirmDialog({
           title: isSplit ? "Hapus Split Bill ini beserta seluruh Utang & Piutang?" : "Hapus transaksi ini?",
@@ -547,9 +652,20 @@ async function renderHistoryTab(subBody, app) {
     filters.category_id = ev.target.value;
     loadList();
   });
-  subBody.querySelector("#tx-kind-filter").addEventListener("change", (ev) => {
-    filters.kind = ev.target.value;
+  subBody.querySelector("#tx-acc-filter").addEventListener("change", (ev) => {
+    filters.account_id = ev.target.value;
     loadList();
+  });
+  subBody.querySelectorAll("[data-tx-kind]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      filters.kind = btn.dataset.txKind;
+      subBody.querySelectorAll("[data-tx-kind]").forEach((b) => {
+        const active = b.dataset.txKind === filters.kind;
+        b.classList.toggle("is-active", active);
+        b.setAttribute("aria-pressed", String(active));
+      });
+      loadList();
+    });
   });
   subBody.querySelector("#tx-deleted-toggle").addEventListener("change", (ev) => {
     filters.include_deleted = ev.target.checked;
@@ -759,7 +875,7 @@ function openManualExpenseDrawer(app, onSaved = null) {
           <div class="field field-full">
             <label class="checkbox-row">
               <input type="checkbox" name="is_reward" id="man-reward-chk" />
-              <span>Budget Khusus (di luar jatah harian)</span>
+              <span>Jangan potong jatah hari ini</span>
             </label>
           </div>
           <div class="field field-full">
@@ -1068,7 +1184,7 @@ function openCsvImportDrawer(app, onSaved = null) {
                     </td>
                     <td>${statusBadge(r.status)}</td>
                     <td class="num">${escapeHtml(r.entry_date || "-")}</td>
-                    <td>${r.kind === "income" ? "Pemasukan" : r.is_reward ? "Budget Khusus" : "Pengeluaran"}</td>
+                    <td>${r.kind === "income" ? "Pemasukan" : r.is_reward ? "Non-Harian" : "Pengeluaran"}</td>
                     <td>${escapeHtml(r.description)}</td>
                     <td>${escapeHtml(r.kind === "income" ? r.income_source : r.category_name || "-")}</td>
                     <td class="text-right num">${escapeHtml(r.amount_formatted)}</td>

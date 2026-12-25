@@ -1,4 +1,4 @@
-/* Menu 4: Dompet (2 Sub-tab: Rekening | Cek Saldo & Drawer Mutasi m-Banking) */
+/* Menu 4: Dompet (2 Sub-tab: Rekening | Samakan dengan Bank & Drawer Mutasi m-Banking) */
 
 import { api } from "../api.js";
 import {
@@ -40,7 +40,7 @@ export async function renderWalletsView(container, app) {
     <div class="page-header">
       <div>
         <h1>Dompet & Rekening</h1>
-        <p class="page-header-sub">Saldo m-Banking tetap utuh. Ketuk kartu rekening mana saja untuk melihat Mutasi lengkap.</p>
+        <p class="page-header-sub">Saldo m-Banking tetap utuh. Ketuk kartu rekening mana saja untuk melihat mutasi lengkap.</p>
       </div>
       <div class="wallet-quick-actions">
         <button type="button" class="btn btn-subtle btn-sm" id="btn-w-open-income">Catat Pemasukan</button>
@@ -53,7 +53,7 @@ export async function renderWalletsView(container, app) {
       <div class="card-title-row" style="margin-bottom:14px;">
         <div class="tabs-bar" role="tablist" aria-label="Menu Dompet">
           <button type="button" class="tab-btn ${subTab === "accounts" ? "is-active" : ""}" data-wtab="accounts" id="tab-wallet-accounts">Rekening (${(data.accounts || []).length})</button>
-          <button type="button" class="tab-btn ${subTab === "reconcile" ? "is-active" : ""}" data-wtab="reconcile" id="tab-wallet-reconcile">Cek Saldo</button>
+          <button type="button" class="tab-btn ${subTab === "reconcile" ? "is-active" : ""}" data-wtab="reconcile" id="tab-wallet-reconcile">Samakan dengan Bank</button>
         </div>
       </div>
       <div id="wallet-sub-slot"></div>
@@ -214,7 +214,7 @@ function renderAccountsSubTab(slot, data, walletFilter, rootContainer, app) {
       </div>
       ${
         data.period_closed && incomes.length > 0
-          ? '<div class="callout" style="margin-bottom:10px;">Periode bulan ini sudah ditutup. Buka kembali lewat Dashboard jika perlu mengubah pemasukan.</div>'
+          ? '<div class="callout" style="margin-bottom:10px;">Periode ini sudah dikunci. Buka kembali lewat Ringkasan (Analitik) jika perlu mengubah pemasukan.</div>'
           : ""
       }
       ${
@@ -680,13 +680,13 @@ function renderReconcileSubTab(slot, data, activeAccounts, app) {
   slot.innerHTML = `
     <div class="grid-2">
       <div>
-        <h3 style="margin-bottom:4px;">Cocokkan Saldo Asli</h3>
+        <h3 style="margin-bottom:4px;">Samakan dengan Bank</h3>
         <p class="text-muted" style="font-size:0.78rem;margin-bottom:12px;">
           Masukkan saldo asli di aplikasi bank atau dompetmu agar selisih otomatis tercatat dan saldo kembali pas.
         </p>
         ${
           activeAccounts.length === 0
-            ? '<div class="callout">Tambahkan minimal satu akun aktif dulu untuk mencocokkan saldo.</div>'
+            ? '<div class="callout">Tambahkan minimal satu akun aktif dulu untuk menyamakan saldo.</div>'
             : `
           <form id="wallet-recon-form">
             <div class="form-grid">
@@ -711,11 +711,11 @@ function renderReconcileSubTab(slot, data, activeAccounts, app) {
               </div>
               <div class="field field-full">
                 <label for="rec-notes">Catatan (Opsional)</label>
-                <input id="rec-notes" name="notes" type="text" class="input" placeholder="Contoh: Cek saldo akhir minggu" />
+                <input id="rec-notes" name="notes" type="text" class="input" placeholder="Contoh: Samakan dengan m-Banking akhir minggu" />
               </div>
             </div>
             <div class="form-actions">
-              <button type="submit" class="btn btn-primary btn-sm">Simpan Pencocokan</button>
+              <button type="submit" class="btn btn-primary btn-sm">Simpan Penyesuaian</button>
             </div>
           </form>
         `
@@ -723,7 +723,7 @@ function renderReconcileSubTab(slot, data, activeAccounts, app) {
       </div>
 
       <div>
-        <h3 style="margin-bottom:10px;">Riwayat Cocokkan Saldo</h3>
+        <h3 style="margin-bottom:10px;">Riwayat Samakan dengan Bank</h3>
         ${
           data.reconciliations.length
             ? `<div class="list-stack">
@@ -749,7 +749,7 @@ function renderReconcileSubTab(slot, data, activeAccounts, app) {
                   )
                   .join("")}
               </div>`
-            : `<p class="text-muted" style="font-size:0.84rem;">Belum ada riwayat pencocokan saldo.</p>`
+            : `<p class="text-muted" style="font-size:0.84rem;">Belum ada riwayat penyesuaian saldo bank.</p>`
         }
       </div>
     </div>
@@ -759,7 +759,7 @@ function renderReconcileSubTab(slot, data, activeAccounts, app) {
     btn.addEventListener("click", async () => {
       const id = Number(btn.dataset.delRecon);
       const ok = await confirmDialog({
-        title: "Hapus entri cocokkan saldo ini?",
+        title: "Hapus riwayat penyesuaian saldo ini?",
         message: "Saldo rekening akan dihitung ulang secara bersih tanpa merusak transaksi asli.",
         okLabel: "Hapus & Hitung Ulang",
         danger: true,

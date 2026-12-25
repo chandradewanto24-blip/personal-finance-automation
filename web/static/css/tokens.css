@@ -1,51 +1,72 @@
-/* Sistem Token Desain: Precision Personal Fintech (Mode Terang & Mode Gelap) */
+/* Token desain ergonomis mata untuk mode terang dan gelap */
+
+:root {
+  color-scheme: light dark;
+}
+
+:root:has(> head > meta[name="color-scheme"][content="dark"]) {
+  color-scheme: dark;
+}
+
+:root:has(> head > meta[name="color-scheme"][content="light"]) {
+  color-scheme: light;
+}
 
 :root,
 [data-theme="light"] {
   color-scheme: light;
 
-  /* Permukaan Inti */
-  --bg-canvas: #F7F8F6;
+  /* Permukaan inti anti-silau */
+  --bg-canvas: #F5F6F4;
   --bg-surface: #FFFFFF;
-  --bg-surface-soft: #F0F3F0;
-  --bg-surface-hover: #E8EDE9;
+  --bg-surface-soft: #EEF1EE;
+  --bg-surface-hover: #E6EBE7;
   --bg-elevated: #FFFFFF;
-  --bg-sidebar: #FFFFFF;
-  --bg-topbar: #F7F8F6;
+  --bg-topbar: #F5F6F4;
   --bg-input: #FFFFFF;
-  --bg-hero: #102A26;
 
-  /* Hierarki Teks */
-  --text-primary: #111815;
-  --text-secondary: #414F49;
-  --text-muted: #55645D;
+  /* Hierarki teks */
+  --text-primary: #181B1A;
+  --text-secondary: #46504C;
+  --text-muted: #5D6A64;
   --text-on-brand: #FFFFFF;
   --text-on-accent: #FFFFFF;
-  --text-hero-muted: #C6DFDA;
+  --anchor-dark: #1C2120;
+  --anchor-dark-hover: #2C3432;
+  --text-on-anchor: #FFFFFF;
 
-  /* Aksen Emerald Terkendali */
-  --brand-navy: #102A26;
+  /* Aksen utama: Botanical Teal-Emerald (Harian / Aman / Sorotan) */
+  --brand-navy: #1C2120;
   --brand-accent: #0F766E;
   --brand-accent-hover: #115E59;
   --brand-accent-text: #0F766E;
   --brand-accent-soft: #E6F4F1;
   --brand-accent-soft-text: #0B5C56;
   --brand-focus-ring: #0F766E;
+  --highlight-card-bg: #0F766E;
+  --highlight-card-text: #FFFFFF;
+  --highlight-card-sub: #F0FDFA;
 
-  /* Border Tipis 1px */
-  --border-subtle: #DCE3DE;
-  --border-strong: #C2CCC5;
-  --border-control: #7B8A82;
+  /* Aksen sekunder: Warm Terracotta (Non-Harian / Seri Grafik Kedua) */
+  --accent-terracotta: #C2410C;
+  --accent-terracotta-bar: #D95D24;
+  --accent-terracotta-soft: #FFF2EB;
+  --accent-terracotta-text: #9A3412;
 
-  /* Elevasi Terbatas untuk Modal & Drawer */
+  /* Garis batas halus */
+  --border-subtle: #E4E8E5;
+  --border-strong: #CBD3CD;
+  --border-control: #75827C;
+
+  /* Elevasi terbatas untuk modal, drawer, dan FAB mobile */
   --shadow-xs: none;
-  --shadow-sm: 0 1px 2px rgba(16, 42, 38, 0.05);
-  --shadow-md: 0 10px 26px rgba(16, 42, 38, 0.10);
-  --shadow-drawer: -8px 0 24px rgba(16, 42, 38, 0.14);
+  --shadow-sm: 0 1px 2px rgba(24, 27, 26, 0.05);
+  --shadow-md: 0 10px 26px rgba(24, 27, 26, 0.10);
+  --shadow-drawer: -8px 0 24px rgba(24, 27, 26, 0.12);
 
-  /* Semantik Status */
-  --tone-green-text: #0E6245;
-  --tone-green-bg: #EAF7F1;
+  /* Warna status */
+  --tone-green-text: #0B5C56;
+  --tone-green-bg: #E6F4F1;
   --tone-green-bar: #0F766E;
 
   --tone-teal-text: #0B5C56;
@@ -56,45 +77,50 @@
   --tone-yellow-bg: #FEF5E7;
   --tone-yellow-bar: #B45309;
 
-  --tone-red-text: #B42318;
+  --tone-red-text: #A62B1E;
   --tone-red-bg: #FEECEB;
-  --tone-red-bar: #C81E2B;
+  --tone-red-bar: #C23B2B;
 
-  --tone-amber-text: #854D0E;
-  --tone-amber-bg: #FEF5E7;
-  --tone-amber-bar: #B45309;
+  --tone-amber-text: #9A3412;
+  --tone-amber-bg: #FFF2EB;
+  --tone-amber-bar: #D95D24;
 
-  --tone-neutral-text: #4E5D56;
+  --tone-neutral-text: #46504C;
   --tone-neutral-bg: #ECEFED;
 
-  /* Grafik */
-  --chart-grid: #DCE3DE;
-  --chart-axis: #55645D;
-  --chart-line: #102A26;
+  /* Palet grafik */
+  --chart-grid: #E4E8E5;
+  --chart-axis: #5D6A64;
+  --chart-daily: #0F766E;
+  --chart-daily-soft: #99D5CE;
+  --chart-terracotta: #D95D24;
+  --chart-spike: #C23B2B;
+  --chart-ideal: #5D6A64;
+  --chart-income: #1C2120;
+  --chart-line: #1C2120;
   --chart-bar-primary: #0F766E;
   --chart-bar-secondary: #9CAEA5;
-  --chart-crosshair: #102A26;
-  --chart-tooltip-bg: #111815;
+  --chart-crosshair: #1C2120;
+  --chart-tooltip-bg: #181B1A;
   --chart-tooltip-text: #FFFFFF;
 
-  /* Kategori Dompet */
-  --wallet-bank: #102A26;
+  /* Warna jenis dompet */
+  --wallet-bank: #1C2120;
   --wallet-ewallet: #0F766E;
-  --wallet-cash: #15803D;
-  --wallet-savings: #0B5C56;
-  --wallet-reward: #B45309;
+  --wallet-cash: #0B5C56;
+  --wallet-savings: #0F766E;
+  --wallet-reward: #C2410C;
 
-  /* Radius, Tipografi & Skala Kompak */
-  --radius-sm: 8px;
+  /* Radius terukur, tipografi, dan ukuran shell */
+  --radius-sm: 10px;
   --radius-md: 12px;
-  --radius-lg: 14px;
+  --radius-lg: 18px;
   --radius-pill: 999px;
   --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  --sidebar-width: 240px;
-  --topbar-height: 58px;
-  --mobile-nav-height: 62px;
-  --target-size-desktop: 34px;
+  --topbar-height: 68px;
+  --mobile-nav-height: 64px;
+  --target-size-desktop: 36px;
   --target-size-mobile: 44px;
   --motion-fast: 140ms;
 }
@@ -102,48 +128,57 @@
 [data-theme="dark"] {
   color-scheme: dark;
 
-  /* Permukaan Inti Mode Gelap */
-  --bg-canvas: #111413;
-  --bg-surface: #181D1B;
-  --bg-surface-soft: #1F2623;
-  --bg-surface-hover: #262E2A;
-  --bg-elevated: #232B28;
-  --bg-sidebar: #141917;
-  --bg-topbar: #111413;
-  --bg-input: #141917;
-  --bg-hero: #13211E;
+  /* Permukaan mode gelap hangat */
+  --bg-canvas: #121514;
+  --bg-surface: #1A1F1D;
+  --bg-surface-soft: #222826;
+  --bg-surface-hover: #2A322F;
+  --bg-elevated: #232A27;
+  --bg-topbar: #121514;
+  --bg-input: #151918;
 
-  /* Hierarki Teks */
-  --text-primary: #ECF2EF;
-  --text-secondary: #B1C0B9;
-  --text-muted: #8DA097;
-  --text-on-brand: #ECF2EF;
+  /* Hierarki teks */
+  --text-primary: #E8ECEA;
+  --text-secondary: #B2C0BA;
+  --text-muted: #8FA199;
+  --text-on-brand: #E8ECEA;
   --text-on-accent: #062320;
-  --text-hero-muted: #A9C7C0;
+  --anchor-dark: #E8ECEA;
+  --anchor-dark-hover: #D3DDD8;
+  --text-on-anchor: #121514;
 
-  /* Aksen Emerald Terkendali */
-  --brand-navy: #ECF2EF;
+  /* Aksen utama mode gelap */
+  --brand-navy: #E8ECEA;
   --brand-accent: #14B8A6;
   --brand-accent-hover: #2DD4BF;
   --brand-accent-text: #2DD4BF;
   --brand-accent-soft: #132E2B;
   --brand-accent-soft-text: #5EEAD4;
   --brand-focus-ring: #2DD4BF;
+  --highlight-card-bg: #115E59;
+  --highlight-card-text: #FFFFFF;
+  --highlight-card-sub: #D1FAE5;
 
-  /* Border Tipis 1px */
-  --border-subtle: #2B3531;
-  --border-strong: #3B4843;
+  /* Aksen sekunder mode gelap */
+  --accent-terracotta: #FB923C;
+  --accent-terracotta-bar: #FB923C;
+  --accent-terracotta-soft: #2E1D14;
+  --accent-terracotta-text: #FDBA74;
+
+  /* Garis batas */
+  --border-subtle: #2A322F;
+  --border-strong: #3B4641;
   --border-control: #6C7D76;
 
-  /* Elevasi Terbatas */
+  /* Elevasi terbatas */
   --shadow-xs: none;
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.25);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.28);
   --shadow-md: 0 12px 28px rgba(0, 0, 0, 0.45);
   --shadow-drawer: -10px 0 28px rgba(0, 0, 0, 0.52);
 
-  /* Semantik Status */
-  --tone-green-text: #4ADE80;
-  --tone-green-bg: #142B22;
+  /* Warna status mode gelap */
+  --tone-green-text: #5EEAD4;
+  --tone-green-bg: #132E2B;
   --tone-green-bar: #14B8A6;
 
   --tone-teal-text: #5EEAD4;
@@ -154,31 +189,37 @@
   --tone-yellow-bg: #2D2210;
   --tone-yellow-bar: #F59E0B;
 
-  --tone-red-text: #F87171;
-  --tone-red-bg: #331819;
-  --tone-red-bar: #EF4444;
+  --tone-red-text: #FCA5A5;
+  --tone-red-bg: #33191A;
+  --tone-red-bar: #F87171;
 
-  --tone-amber-text: #FBBF24;
-  --tone-amber-bg: #2D2210;
-  --tone-amber-bar: #F59E0B;
+  --tone-amber-text: #FDBA74;
+  --tone-amber-bg: #2E1D14;
+  --tone-amber-bar: #FB923C;
 
-  --tone-neutral-text: #A1B2AA;
-  --tone-neutral-bg: #222926;
+  --tone-neutral-text: #B2C0BA;
+  --tone-neutral-bg: #242B28;
 
-  /* Grafik */
-  --chart-grid: #2B3531;
-  --chart-axis: #8DA097;
+  /* Palet grafik mode gelap */
+  --chart-grid: #2A322F;
+  --chart-axis: #8FA199;
+  --chart-daily: #14B8A6;
+  --chart-daily-soft: #1C4E48;
+  --chart-terracotta: #FB923C;
+  --chart-spike: #F87171;
+  --chart-ideal: #8FA199;
+  --chart-income: #E8ECEA;
   --chart-line: #5EEAD4;
   --chart-bar-primary: #14B8A6;
   --chart-bar-secondary: #485952;
-  --chart-crosshair: #8DA097;
+  --chart-crosshair: #8FA199;
   --chart-tooltip-bg: #0D1110;
-  --chart-tooltip-text: #ECF2EF;
+  --chart-tooltip-text: #E8ECEA;
 
-  /* Kategori Dompet */
-  --wallet-bank: #5EEAD4;
+  /* Warna jenis dompet */
+  --wallet-bank: #E8ECEA;
   --wallet-ewallet: #14B8A6;
-  --wallet-cash: #4ADE80;
+  --wallet-cash: #5EEAD4;
   --wallet-savings: #2DD4BF;
-  --wallet-reward: #FBBF24;
+  --wallet-reward: #FB923C;
 }

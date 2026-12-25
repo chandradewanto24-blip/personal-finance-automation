@@ -1,4 +1,4 @@
-/* Atur Budget Bulanan (Cutoff Tanggal Mulai + Sumber Akun + Kategori Harian vs Budget Khusus) */
+/* Atur Budget Periode (Rentang Tanggal + Sumber Dompet + Kategori Harian vs Non-Harian) */
 
 import { api } from "../api.js";
 import {
@@ -94,18 +94,18 @@ export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = 
         <div>
           <h2>Atur Budget (${escapeHtml(data.month_label)})</h2>
           <p class="text-muted" style="font-size:0.8rem;margin:2px 0 0;">
-            Atur target Budget Harian, rentang periode bebas lintas bulan, dan nominal opsional Budget Khusus.
+            Atur target Budget Harian, rentang periode bebas lintas bulan, dan batas opsional Non-Harian.
           </p>
         </div>
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
           <button type="button" class="btn btn-subtle btn-sm" id="${idPrefix}-start-new-period">+ Mulai Periode Baru</button>
           <span class="badge ${isClosed ? "badge-neutral" : data.period_exists ? "badge-green" : "badge-yellow"}">
-            ${isClosed ? "Periode Tertutup" : data.period_exists ? "Aktif" : "Belum Diatur"}
+            ${isClosed ? "Periode Terkunci" : data.period_exists ? "Aktif" : "Belum Diatur"}
           </span>
         </div>
       </div>
 
-      ${isClosed ? '<div class="callout" style="margin-bottom:12px;">Periode ini sudah ditutup. Buka kembali periode di tab Analitik untuk mengubah alokasi.</div>' : ""}
+      ${isClosed ? '<div class="callout" style="margin-bottom:12px;">Periode ini sudah dikunci. Buka kembali periode di Ringkasan (Analitik) untuk mengubah pembagian.</div>' : ""}
 
       <div class="form-grid" style="margin-bottom:14px;">
         <div class="field">
@@ -122,7 +122,7 @@ export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = 
           </div>
         </div>
         <div class="field field-full">
-          <label>Metode Target Bulanan</label>
+          <label>Metode Target Periode</label>
           <div class="tabs-bar" role="group" aria-label="Metode sumber dana">
             <button type="button" class="tab-btn ${fundingMode === "manual" ? "is-active" : ""}" data-bp-mode="manual" ${isClosed ? "disabled" : ""}>Input Nominal</button>
             <button type="button" class="tab-btn ${fundingMode === "accounts" ? "is-active" : ""}" data-bp-mode="accounts" ${isClosed ? "disabled" : ""}>Tarik dari Dompet</button>
@@ -132,7 +132,7 @@ export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = 
 
       <div id="${idPrefix}-manual-box" ${fundingMode === "manual" ? "" : "hidden"} class="form-grid" style="margin-bottom:14px;">
         <div class="field">
-          <label for="${idPrefix}-monthly">Total Budget Harian Bulanan (Rp)</label>
+          <label for="${idPrefix}-monthly">Total Budget Harian Periode (Rp)</label>
           <input id="${idPrefix}-monthly" type="text" class="input num" inputmode="decimal" data-nominal value="${manualMonthly ? formatNominalInputValue(manualMonthly, { keepZero: false }) : ""}" placeholder="Contoh: 3.000.000" ${isClosed ? "disabled" : ""} />
         </div>
         <div class="field">
@@ -174,9 +174,9 @@ export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = 
       <div style="padding-top:14px;border-top:1px solid var(--border-subtle);">
         <div class="card-title-row" style="margin-bottom:8px;">
           <div>
-            <h3>Alokasi Budget Harian <span id="${idPrefix}-cat-total-badge" class="badge badge-neutral">Total 0%</span></h3>
+            <h3>Pembagian Harian <span id="${idPrefix}-cat-total-badge" class="badge badge-neutral">Total 0%</span></h3>
             <p class="text-muted" style="font-size:0.76rem;margin:2px 0 0;">
-              Geser persentase (0-100%) khusus untuk kategori <b>Harian</b> yang memotong jatah harian Kalender.
+              Geser persentase (0-100%) untuk kategori <b>Harian</b> yang memotong jatah harian Kalender.
             </p>
           </div>
           <div style="display:flex;gap:6px;flex-wrap:wrap;">
@@ -192,9 +192,9 @@ export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = 
 
         <form id="${idPrefix}-inline-cat-form" style="display:flex;gap:8px;align-items:center;margin-bottom:10px;flex-wrap:wrap;" hidden>
           <input id="${idPrefix}-inline-cat-name" type="text" class="input" style="flex:1;min-width:180px;" placeholder="Nama kategori baru (misal: Relationship, Kopi)" required />
-          <select id="${idPrefix}-inline-cat-scope" class="select" style="min-width:150px;" aria-label="Tipe budget kategori baru">
+          <select id="${idPrefix}-inline-cat-scope" class="select" style="min-width:150px;" aria-label="Jenis kategori baru">
             <option value="daily">Harian</option>
-            <option value="special">Budget Khusus</option>
+            <option value="special">Non-Harian</option>
           </select>
           <button type="submit" class="btn btn-primary btn-sm">Simpan Kategori</button>
           <button type="button" class="btn btn-subtle btn-sm" id="${idPrefix}-inline-cat-cancel">Batal</button>
@@ -206,9 +206,9 @@ export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = 
       <div style="margin-top:18px;padding-top:14px;border-top:1px solid var(--border-subtle);">
         <div class="card-title-row" style="margin-bottom:8px;">
           <div>
-            <h3>Budget Khusus (Nominal Bebas, Opsional) <span id="${idPrefix}-special-total-badge" class="badge badge-amber">Fleksibel</span></h3>
+            <h3>Non-Harian (Nominal Bebas, Opsional) <span id="${idPrefix}-special-total-badge" class="badge badge-terracotta">Tanpa batas</span></h3>
             <p class="text-muted" style="font-size:0.76rem;margin:2px 0 0;">
-              Isi nominal Rupiah langsung (boleh 0 untuk fleksibel tanpa pagu kaku). Tidak memotong jatah harian Kalender dan tidak masuk hitungan 100% slider harian.
+              Isi nominal Rupiah langsung (boleh 0 untuk tanpa batas kaku). Tidak memotong jatah harian Kalender dan tidak masuk hitungan 100% slider harian.
             </p>
           </div>
         </div>
@@ -262,24 +262,24 @@ export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = 
     if (summaryStrip) {
       summaryStrip.innerHTML = `
         <div class="compact-stat-box">
-          <div class="compact-stat-label">Total Budget Bulanan</div>
+          <div class="compact-stat-label">Total Budget Periode</div>
           <div class="compact-stat-value num nowrap-val">${escapeHtml(formatRupiah(monthlyTot))}</div>
           <div class="compact-stat-sub">${activeDays} hari aktif</div>
         </div>
         <div class="compact-stat-box">
-          <div class="compact-stat-label">Porsi Budget Harian</div>
+          <div class="compact-stat-label">Porsi Harian</div>
           <div class="compact-stat-value num nowrap-val">${escapeHtml(formatRupiah(dailyPool))}</div>
           <div class="compact-stat-sub">Jatah ${escapeHtml(formatRupiah(dailyBase))}/hari</div>
         </div>
         <div class="compact-stat-box">
-          <div class="compact-stat-label">Pagu Budget Khusus</div>
-          <div class="compact-stat-value num nowrap-val">${escapeHtml(specialTot > 0 ? formatRupiah(specialTot) : "Fleksibel")}</div>
-          <div class="compact-stat-sub">${specialCount} kategori khusus (opsional)</div>
+          <div class="compact-stat-label">Batas Non-Harian</div>
+          <div class="compact-stat-value num nowrap-val">${escapeHtml(specialTot > 0 ? formatRupiah(specialTot) : "Tanpa batas")}</div>
+          <div class="compact-stat-sub">${specialCount} kategori Non-Harian</div>
         </div>
         <div class="compact-stat-box">
           <div class="compact-stat-label">Sisa Uang Bebas</div>
           <div class="compact-stat-value num nowrap-val ${freeMoney < 0 ? "text-neg" : "text-pos"}">${escapeHtml(formatRupiah(freeMoney))}</div>
-          <div class="compact-stat-sub">Total Dompet - Sisa Budget Harian</div>
+          <div class="compact-stat-sub">Total Dompet - Sisa Harian</div>
         </div>
       `;
     }
@@ -293,7 +293,7 @@ export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = 
       catBadge.className = `badge ${totalPct === 100 ? "badge-green" : totalPct > 100 ? "badge-red" : "badge-yellow"}`;
     }
     if (specialBadge) {
-      specialBadge.textContent = specialTot > 0 ? formatRupiah(specialTot) : "Fleksibel";
+      specialBadge.textContent = specialTot > 0 ? formatRupiah(specialTot) : "Tanpa batas";
     }
 
     catSlidersEl.querySelectorAll("[data-bp-cat-idx]").forEach((slider) => {
@@ -324,7 +324,28 @@ export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = 
         subEl.textContent =
           alloc > 0
             ? `Terpakai ${formatRupiah(spentVal)} dari ${formatRupiah(alloc)}`
-            : `Terpakai ${formatRupiah(spentVal)} (fleksibel tanpa pagu kaku)`;
+            : `Terpakai ${formatRupiah(spentVal)} (fleksibel tanpa batas kaku)`;
+
+        const statusEl = specialCatsEl.querySelector(`[data-bp-special-status="${idx}"]`);
+        if (statusEl) {
+          if (alloc <= 0) {
+            statusEl.className = "badge badge-neutral";
+            statusEl.textContent = "Tanpa batas";
+          } else if (spentVal > alloc) {
+            statusEl.className = "badge badge-red num nowrap-val";
+            statusEl.textContent = `Lewat ${formatRupiah(spentVal - alloc)}`;
+          } else {
+            statusEl.className = "badge badge-green num nowrap-val";
+            statusEl.textContent = `Sisa ${formatRupiah(alloc - spentVal)}`;
+          }
+        }
+
+        const fillEl = specialCatsEl.querySelector(`[data-bp-special-bar="${idx}"]`);
+        if (fillEl) {
+          const pctBar = alloc > 0 ? Math.min(100, (spentVal / alloc) * 100) : (spentVal > 0 ? 100 : 0);
+          fillEl.style.width = `${pctBar.toFixed(1)}%`;
+          fillEl.className = `cat-thin-fill ${alloc > 0 && spentVal > alloc ? "is-over" : alloc > 0 && pctBar >= 85 ? "is-tight" : "is-nondaily"}`;
+        }
       });
     }
   }
@@ -345,7 +366,7 @@ export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = 
             budget_scope: nextScope,
           });
           item.budget_scope = nextScope;
-          item.budget_scope_label = nextScope === "special" ? "Budget Khusus" : "Harian";
+          item.budget_scope_label = nextScope === "special" ? "Non-Harian" : "Harian";
           if (nextScope === "special") {
             item.percentage = 0;
           } else {
@@ -356,7 +377,7 @@ export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = 
           renderCategoryRows();
           await app.refreshMeta();
           showToast(
-            `Kategori '${item.category_name}' diubah ke ${nextScope === "special" ? "Budget Khusus" : "Harian"}.`,
+            `Kategori '${item.category_name}' diubah ke ${nextScope === "special" ? "Non-Harian" : "Harian"}.`,
             { type: "success" }
           );
         } catch (err) {
@@ -383,15 +404,15 @@ export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = 
         <div class="list-row-main">
           <div class="list-row-title" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
             <span>${escapeHtml(c.category_name)}</span>
-            <div class="scope-toggle-group" role="group" aria-label="Tipe budget ${escapeHtml(c.category_name)}">
+            <div class="scope-toggle-group" role="group" aria-label="Jenis kategori ${escapeHtml(c.category_name)}">
               <button type="button" class="scope-toggle-btn is-active" data-bp-scope-idx="${idx}" data-bp-scope-val="daily" ${isClosed ? "disabled" : ""}>Harian</button>
-              <button type="button" class="scope-toggle-btn is-special" data-bp-scope-idx="${idx}" data-bp-scope-val="special" ${isClosed ? "disabled" : ""}>Khusus</button>
+              <button type="button" class="scope-toggle-btn is-special" data-bp-scope-idx="${idx}" data-bp-scope-val="special" ${isClosed ? "disabled" : ""}>Non-Harian</button>
             </div>
           </div>
           <div class="list-row-sub num" data-bp-cat-daily="${idx}">-</div>
         </div>
         <div class="bp-slider-controls">
-          <input type="range" class="slider-input" min="0" max="100" step="1" value="${Number(c.percentage || 0)}" data-bp-cat-idx="${idx}" aria-label="Persentase alokasi ${escapeHtml(c.category_name)}" ${isClosed ? "disabled" : ""} />
+          <input type="range" class="slider-input" min="0" max="100" step="1" value="${Number(c.percentage || 0)}" data-bp-cat-idx="${idx}" aria-label="Persentase rencana ${escapeHtml(c.category_name)}" ${isClosed ? "disabled" : ""} />
           <span class="num bp-slider-pct" data-bp-cat-pct="${idx}">${Number(c.percentage || 0)}%</span>
           <span class="num bp-slider-amt" data-bp-cat-amt="${idx}">Rp0</span>
         </div>
@@ -399,7 +420,7 @@ export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = 
     `
           )
           .join("")
-      : `<div class="callout">Belum ada kategori Harian aktif. Tambahkan kategori atau ubah salah satu kategori Budget Khusus ke Harian.</div>`;
+      : `<div class="callout">Belum ada kategori Harian aktif. Tambahkan kategori atau ubah salah satu kategori Non-Harian ke Harian.</div>`;
 
     if (specialCatsEl) {
       specialCatsEl.innerHTML = specialItems.length
@@ -412,22 +433,28 @@ export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = 
         <div class="list-row-main">
           <div class="list-row-title" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
             <span>${escapeHtml(c.category_name)}</span>
-            <div class="scope-toggle-group" role="group" aria-label="Tipe budget ${escapeHtml(c.category_name)}">
+            <div class="scope-toggle-group" role="group" aria-label="Jenis kategori ${escapeHtml(c.category_name)}">
               <button type="button" class="scope-toggle-btn" data-bp-scope-idx="${idx}" data-bp-scope-val="daily" ${isClosed ? "disabled" : ""}>Harian</button>
-              <button type="button" class="scope-toggle-btn is-special is-active" data-bp-scope-idx="${idx}" data-bp-scope-val="special" ${isClosed ? "disabled" : ""}>Khusus</button>
+              <button type="button" class="scope-toggle-btn is-special is-active" data-bp-scope-idx="${idx}" data-bp-scope-val="special" ${isClosed ? "disabled" : ""}>Non-Harian</button>
             </div>
+            <span class="badge badge-neutral" data-bp-special-status="${idx}">Tanpa batas</span>
           </div>
           <div class="list-row-sub num" data-bp-special-sub="${idx}">-</div>
+          <div class="bp-special-progress-row">
+            <div class="cat-thin-track">
+              <div class="cat-thin-fill is-nondaily" data-bp-special-bar="${idx}" style="width:0%;"></div>
+            </div>
+          </div>
         </div>
         <div class="bp-slider-controls" style="justify-content:flex-end;">
-          <label class="visually-hidden" for="${inputId}">Nominal Budget Khusus ${escapeHtml(c.category_name)}</label>
-          <input id="${inputId}" type="text" class="input num" style="max-width:190px;text-align:right;" inputmode="decimal" data-nominal data-bp-special-idx="${idx}" value="${allocVal > 0 ? escapeHtml(formatNominalInputValue(allocVal, { keepZero: false })) : ""}" placeholder="Fleksibel / Rp0" ${isClosed ? "disabled" : ""} />
+          <label class="visually-hidden" for="${inputId}">Batas Non-Harian ${escapeHtml(c.category_name)}</label>
+          <input id="${inputId}" type="text" class="input num" style="max-width:190px;text-align:right;" inputmode="decimal" data-nominal data-bp-special-idx="${idx}" value="${allocVal > 0 ? escapeHtml(formatNominalInputValue(allocVal, { keepZero: false })) : ""}" placeholder="Tanpa batas / Rp0" ${isClosed ? "disabled" : ""} />
         </div>
       </div>
     `;
             })
             .join("")
-        : `<div class="callout">Belum ada kategori Budget Khusus. Klik <b>Khusus</b> pada kategori di atas atau tambah kategori baru bertipe Budget Khusus.</div>`;
+        : `<div class="callout">Belum ada kategori Non-Harian. Klik <b>Non-Harian</b> pada kategori di atas atau tambah kategori baru bertipe Non-Harian.</div>`;
     }
 
     catSlidersEl.querySelectorAll("[data-bp-cat-idx]").forEach((slider) => {
@@ -562,7 +589,7 @@ export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = 
           category_id: createdCat.id,
           category_name: createdCat.name,
           budget_scope: createdCat.budget_scope === "special" ? "special" : "daily",
-          budget_scope_label: createdCat.budget_scope === "special" ? "Budget Khusus" : "Harian",
+          budget_scope_label: createdCat.budget_scope === "special" ? "Non-Harian" : "Harian",
           percentage: 0,
           allocated_amount: 0,
           daily_amount: 0,
@@ -590,7 +617,7 @@ export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = 
     const dailyTouched = Boolean(dailyInput && dailyInput.dataset.touched);
     const dailyVal = dailyTouched ? (parseNominal(dailyInput.value) || 0) : undefined;
     if (monthlyVal <= 0) {
-      showToast("Target budget bulanan wajib lebih dari Rp0.", { type: "error" });
+      showToast("Target budget periode wajib lebih dari Rp0.", { type: "error" });
       return;
     }
     if (effStartDate && effEndDate && effEndDate < effStartDate) {
@@ -602,7 +629,7 @@ export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = 
       0
     );
     if (dailyTotalPct > 100) {
-      showToast(`Total alokasi kategori harian maksimal 100% (saat ini ${dailyTotalPct}%).`, { type: "error" });
+      showToast(`Total pembagian kategori Harian maksimal 100% (saat ini ${dailyTotalPct}%).`, { type: "error" });
       return;
     }
     btn.disabled = true;

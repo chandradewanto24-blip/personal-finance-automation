@@ -1,4 +1,4 @@
-/* Orkestrator SPA Catatan Keuangan: Mode Harian vs Kekayaan, PIN Lock, Navigasi & Tema */
+/* Orkestrator SPA Catatan Keuangan: Top Pill Nav, Bottom Bar Mobile, PIN Lock & Tema */
 
 import { api } from "./api.js";
 import { openStartNewPeriodDrawer } from "./components/editors.js";
@@ -23,7 +23,7 @@ import { renderWalletsView } from "./views/wallets.js";
 import { renderWealthView } from "./views/wealth.js";
 
 const MENU_TITLES = {
-  dashboard: "Dashboard",
+  dashboard: "Ringkasan",
   budget: "Budget",
   transactions: "Transaksi",
   wallets: "Dompet",
@@ -31,7 +31,7 @@ const MENU_TITLES = {
 };
 
 const WEALTH_TITLES = {
-  networth: "Kekayaan Bersih",
+  networth: "Kekayaan",
   cashflow: "Arus Kas",
   progress: "Progress Bulanan",
 };
@@ -44,7 +44,6 @@ const state = {
   wealthTab: "networth", // "networth" | "cashflow" | "progress"
   dashboardTab: "summary",
   budgetSubTab: "calendar", // "calendar" | "planner"
-  categorySort: "spent", // "spent" | "allocated"
   walletFilter: "all", // "all" | "liquid" | "savings"
   txSubTab: "history", // "history" | "talangan" | "split_bills"
   talanganFilter: "open",
@@ -53,10 +52,17 @@ const state = {
   debtViewMode: "person", // "person" | "item"
   debtSearch: "",
   debtExpandedKeys: [],
-  txFilters: { search: "", category_id: "", kind: "all", include_deleted: false },
+  txFilters: {
+    search: "",
+    category_id: "",
+    account_id: "",
+    kind: "all",
+    include_deleted: false,
+    hide_auto_bank: true,
+  },
   walletSubTab: "accounts", // "accounts" | "reconcile"
   reconcileAccountId: null,
-  settingsSubTab: "categories", // "categories" | "accounts" | "recurring" | "sheets_export"
+  settingsSubTab: "categories", // "categories" | "recurring" | "sheets_export"
   selectedCalDate: null,
   year: null,
   month: null,
@@ -83,48 +89,39 @@ function updateStorageVisuals({
   configured = false,
   syncing = false,
   badgeLabel = "SQLite Lokal",
-  modeLabel = "Mode Bersih (Mulai dari 0)",
   hasError = false,
   lastSyncAt = null,
   lastSyncMessage = null,
   pillPhase = null,
 } = {}) {
-  const sbCard = document.getElementById("sidebar-storage-card");
-  const sbDot = document.getElementById("sidebar-storage-dot");
-  const sbLabel = document.getElementById("sidebar-storage-label");
-  const sbMode = document.getElementById("sidebar-storage-mode");
-  const tbBadge = document.getElementById("topbar-storage-badge");
+  const syncBtn = document.getElementById("topbar-sync-btn");
+  const syncDot = document.getElementById("topbar-sync-dot");
 
   const activeLabel = configured && syncing ? "Menyimpan ke Sheets..." : badgeLabel;
-  const activeMode = configured && syncing ? "Mengirim perubahan di latar belakang..." : modeLabel;
 
-  if (sbCard) sbCard.classList.toggle("is-syncing", Boolean(configured && syncing));
-  if (sbDot) {
-    sbDot.classList.toggle("is-syncing", Boolean(configured && syncing));
-    sbDot.classList.toggle("is-error", Boolean(configured && !syncing && hasError));
+  if (syncDot) {
+    syncDot.classList.toggle("is-connected", Boolean(configured && !syncing && !hasError));
+    syncDot.classList.toggle("is-syncing", Boolean(configured && syncing));
+    syncDot.classList.toggle("is-error", Boolean(configured && !syncing && hasError));
   }
-  if (sbLabel) sbLabel.textContent = activeLabel;
-  if (sbMode) sbMode.textContent = activeMode;
-  if (tbBadge) {
-    tbBadge.textContent = activeLabel;
-    tbBadge.classList.toggle("is-syncing", Boolean(configured && syncing));
+  if (syncBtn) {
+    syncBtn.title = activeLabel;
+    syncBtn.setAttribute("aria-label", `Status penyimpanan: ${activeLabel}`);
   }
 
-  const settingsBadge = document.getElementById("settings-storage-badge");
   const syncPill = document.getElementById("sync-connection-pill");
   const syncLastInfo = document.getElementById("sync-last-info");
-  [settingsBadge, syncPill].forEach((el) => {
-    if (!el || !configured) return;
-    el.textContent = activeLabel;
-    el.classList.remove("badge-green", "badge-yellow", "badge-teal", "is-syncing");
+  if (syncPill && configured) {
+    syncPill.textContent = activeLabel;
+    syncPill.classList.remove("badge-green", "badge-yellow", "badge-teal", "is-syncing");
     if (syncing) {
-      el.classList.add("is-syncing");
+      syncPill.classList.add("is-syncing");
     } else if (hasError) {
-      el.classList.add("badge-yellow");
+      syncPill.classList.add("badge-yellow");
     } else {
-      el.classList.add("badge-green");
+      syncPill.classList.add("badge-green");
     }
-  });
+  }
   if (syncLastInfo && configured && !syncing && lastSyncAt) {
     syncLastInfo.innerHTML = `Sinkron terakhir: <strong>${escapeHtml(lastSyncAt)}</strong>${lastSyncMessage ? ` (${escapeHtml(lastSyncMessage)})` : ""}`;
   }
@@ -177,7 +174,6 @@ function startSyncStatusWatcher() {
     configured: true,
     syncing: true,
     badgeLabel: "Menyimpan ke Sheets...",
-    modeLabel: st.mode_label,
   });
 
   stopSyncPolling();
@@ -215,7 +211,6 @@ function startSyncStatusWatcher() {
         configured: true,
         syncing: false,
         badgeLabel: st.badge_label,
-        modeLabel: resolvedMode,
         hasError,
         lastSyncAt: status.last_sync_at,
         lastSyncMessage: status.last_sync_message,
@@ -238,49 +233,31 @@ function updateShellChrome() {
   const meta = state.meta;
   const isWealth = state.appMode === "wealth";
 
-  // Judul bar mobile & subjudul sidebar
   const titleEl = document.getElementById("topbar-page-title");
   if (titleEl) {
     titleEl.textContent = isWealth
       ? WEALTH_TITLES[state.wealthTab] || "Kekayaan"
-      : MENU_TITLES[state.activeMenu] || "Dashboard";
+      : MENU_TITLES[state.activeMenu] || "Ringkasan";
   }
-  const subEl = document.getElementById("sidebar-mode-sub");
-  if (subEl) {
-    subEl.textContent = isWealth ? "Kekayaan Bersih" : "Kontrol Budget Harian";
-  }
-
-  // Mode Switcher active state
-  document.querySelectorAll("[data-app-mode]").forEach((btn) => {
-    if (btn.classList.contains("mode-btn")) {
-      btn.classList.toggle("is-active", btn.dataset.appMode === state.appMode);
-    }
-  });
-
-  // Tampilkan nav sesuai Mode Harian vs Kekayaan
-  const desktopDaily = document.getElementById("desktop-nav");
-  const desktopWealth = document.getElementById("desktop-nav-wealth");
-  const mobileDaily = document.getElementById("mobile-nav");
-  const mobileWealth = document.getElementById("mobile-nav-wealth");
-  if (desktopDaily) desktopDaily.hidden = isWealth;
-  if (desktopWealth) desktopWealth.hidden = !isWealth;
-  if (mobileDaily) mobileDaily.hidden = isWealth;
-  if (mobileWealth) mobileWealth.hidden = !isWealth;
 
   document.querySelectorAll("[data-menu]").forEach((btn) => {
-    btn.classList.toggle("is-active", !isWealth && btn.dataset.menu === state.activeMenu);
-  });
-  document.querySelectorAll("[data-wealth-tab]").forEach((btn) => {
-    btn.classList.toggle("is-active", isWealth && btn.dataset.wealthTab === state.wealthTab);
+    const active = !isWealth && btn.dataset.menu === state.activeMenu;
+    btn.classList.toggle("is-active", active);
+    if (active) btn.setAttribute("aria-current", "page");
+    else btn.removeAttribute("aria-current");
   });
 
-  // Tombol kunci PIN di topbar
+  document.querySelectorAll("[data-app-mode='wealth']").forEach((btn) => {
+    btn.classList.toggle("is-active", isWealth);
+    if (isWealth) btn.setAttribute("aria-current", "page");
+    else btn.removeAttribute("aria-current");
+  });
+
   const lockBtn = document.getElementById("btn-lock-app");
   if (lockBtn) lockBtn.hidden = !state.pinEnabled;
 
   if (!meta) return;
 
-  // Badge Talangan Belum Lunas pada menu Transaksi
   const openReimb = Number(meta.open_reimbursements_count || 0);
   const deskBadge = document.getElementById("nav-tx-badge");
   const mobBadge = document.getElementById("mnav-tx-badge");
@@ -293,7 +270,6 @@ function updateShellChrome() {
     mobBadge.textContent = String(openReimb);
   }
 
-  // Dropdown periode
   const periodSelect = document.getElementById("period-select");
   if (periodSelect) {
     const currentValue = `${state.year}-${String(state.month).padStart(2, "0")}`;
@@ -308,21 +284,13 @@ function updateShellChrome() {
       });
     }
     periodSelect.innerHTML = options
-      .map((p) => `<option value="${escapeHtml(p.value)}" ${p.value === currentValue ? "selected" : ""}>${escapeHtml(p.label)}</option>`)
+      .map(
+        (p) =>
+          `<option value="${escapeHtml(p.value)}" ${p.value === currentValue ? "selected" : ""}>${escapeHtml(p.label)}</option>`
+      )
       .join("");
   }
 
-  // Input tanggal simulasi
-  const dateInput = document.getElementById("as-of-date-input");
-  const resetTodayBtn = document.getElementById("btn-reset-today");
-  if (dateInput && state.asOfDate) {
-    dateInput.value = state.asOfDate;
-  }
-  if (resetTodayBtn) {
-    resetTodayBtn.hidden = !state.serverToday || state.asOfDate === state.serverToday;
-  }
-
-  // Info penyimpanan
   const st = meta.storage;
   if (st) {
     const isSyncingNow = Boolean(st.sheets_configured && (st.sheets_syncing || syncUiState === "syncing"));
@@ -331,7 +299,6 @@ function updateShellChrome() {
       configured: Boolean(st.sheets_configured),
       syncing: isSyncingNow,
       badgeLabel: st.badge_label,
-      modeLabel: st.mode_label,
       hasError: Boolean(st.sheets_configured && !st.sheets_connected),
     });
 
@@ -440,17 +407,26 @@ const app = {
       }
     }
     if (options.txKind !== undefined) {
+      const normalizedKind =
+        options.txKind === "special" || options.txKind === "reward"
+          ? "non_daily"
+          : options.txKind;
       state.txFilters = {
         ...state.txFilters,
-        kind: options.txKind,
+        kind: normalizedKind,
         category_id: "",
+        account_id: "",
         search: "",
       };
     }
     if (options.txFilters && typeof options.txFilters === "object") {
       state.txFilters = { ...state.txFilters, ...options.txFilters };
     }
-    if (options.settingsSubTab) state.settingsSubTab = options.settingsSubTab;
+    if (options.settingsSubTab) {
+      state.settingsSubTab = ["categories", "recurring", "sheets_export"].includes(options.settingsSubTab)
+        ? options.settingsSubTab
+        : "categories";
+    }
     if (options.reconcileAccountId !== undefined) state.reconcileAccountId = options.reconcileAccountId;
     const targetWalletSubtab = options.walletSubTab || (targetMenu === "wallets" ? options.subtab : null);
     if (targetWalletSubtab) {
@@ -543,7 +519,7 @@ const app = {
     const ok = await confirmDialog({
       title: "Isi data contoh simulasi?",
       message:
-        "Database lokal akan diisi 4 bulan data contoh lengkap (budget, alokasi kategori, utang & piutang, dompet, aset kekayaan, utang, target finansial, dan snapshot Net Worth).",
+        "Database lokal akan diisi 4 bulan data contoh lengkap (budget, pembagian kategori, utang & piutang, dompet, aset kekayaan, target finansial, dan snapshot Kekayaan Bersih).",
       okLabel: "Isi Data Contoh",
       danger: false,
     });
@@ -560,22 +536,16 @@ const app = {
 };
 
 function bindGlobalEvents() {
-  // Mode Switcher Desktop & Mobile
+  document.getElementById("topbar-brand-home")?.addEventListener("click", () => app.navigate("dashboard"));
+
   document.querySelectorAll("[data-app-mode]").forEach((btn) => {
     btn.addEventListener("click", () => app.setAppMode(btn.dataset.appMode));
   });
 
-  // Navigasi Mode Harian Desktop & Mobile
   document.querySelectorAll("[data-menu]").forEach((btn) => {
     btn.addEventListener("click", () => app.navigate(btn.dataset.menu));
   });
 
-  // Navigasi Mode Kekayaan Desktop & Mobile
-  document.querySelectorAll("[data-wealth-tab]").forEach((btn) => {
-    btn.addEventListener("click", () => app.setWealthTab(btn.dataset.wealthTab));
-  });
-
-  // Pemilih Periode
   document.getElementById("period-select")?.addEventListener("change", (ev) => {
     const [yStr, mStr] = ev.target.value.split("-");
     state.year = Number(yStr);
@@ -588,19 +558,6 @@ function bindGlobalEvents() {
     app.openStartNewPeriod();
   });
 
-  // Simulasi Tanggal
-  document.getElementById("as-of-date-input")?.addEventListener("change", async (ev) => {
-    if (!ev.target.value) return;
-    state.asOfDate = ev.target.value;
-    await app.refreshAll();
-  });
-
-  document.getElementById("btn-reset-today")?.addEventListener("click", async () => {
-    state.asOfDate = state.serverToday;
-    await app.refreshAll();
-  });
-
-  // Theme toggle
   document.getElementById("btn-theme-toggle")?.addEventListener("click", () => {
     const next = toggleTheme();
     showToast(next === "dark" ? "Tema Gelap aktif." : "Tema Terang aktif.", {
@@ -609,24 +566,20 @@ function bindGlobalEvents() {
     });
   });
 
-  // Topbar Catat Cepat (Desktop & Mobile) & Kunci PIN
   document.getElementById("btn-topbar-quick")?.addEventListener("click", () => app.openQuickAdd());
-  document.getElementById("btn-mobile-quick")?.addEventListener("click", () => app.openQuickAdd());
+  document.getElementById("mnav-quick-add")?.addEventListener("click", () => app.openQuickAdd());
   document.getElementById("btn-lock-app")?.addEventListener("click", () => app.handleLockNow());
-  document.getElementById("sidebar-storage-card")?.addEventListener("click", () => {
+  document.getElementById("topbar-sync-btn")?.addEventListener("click", () => {
     app.navigate("settings", { settingsSubTab: "sheets_export" });
   });
 
-  // Drawer Close
   document.getElementById("drawer-close")?.addEventListener("click", closeDrawer);
   document.getElementById("drawer-backdrop")?.addEventListener("click", closeDrawer);
 
-  // Pantau status kirim Google Sheets di latar belakang setiap ada aksi tulis
   window.addEventListener("pfa:write-completed", () => {
     startSyncStatusWatcher();
   });
 
-  // Tangani 401 PIN_REQUIRED dari API
   window.addEventListener("pfa:pin-required", () => {
     state.pinEnabled = true;
     showPinLockOverlay({
@@ -636,7 +589,7 @@ function bindGlobalEvents() {
     });
   });
 
-  // Keyboard Shortcuts Desktop (/, 1-5, Esc)
+  // Keyboard shortcuts: / untuk Catat Cepat, 1-4 menu utama, 5 Kekayaan, 6 Pengaturan, Esc tutup drawer
   document.addEventListener("keydown", (ev) => {
     if (ev.key === "Escape") {
       if (isDrawerOpen()) {
@@ -659,10 +612,24 @@ function bindGlobalEvents() {
       return;
     }
 
-    const num = Number(ev.key);
-    if (num >= 1 && num <= 5) {
+    if (ev.key === "1") {
       ev.preventDefault();
-      app.navigate(MENU_ORDER[num - 1]);
+      app.navigate("dashboard");
+    } else if (ev.key === "2") {
+      ev.preventDefault();
+      app.navigate("budget");
+    } else if (ev.key === "3") {
+      ev.preventDefault();
+      app.navigate("transactions");
+    } else if (ev.key === "4") {
+      ev.preventDefault();
+      app.navigate("wallets");
+    } else if (ev.key === "5") {
+      ev.preventDefault();
+      app.setAppMode("wealth");
+    } else if (ev.key === "6") {
+      ev.preventDefault();
+      app.navigate("settings");
     }
   });
 }

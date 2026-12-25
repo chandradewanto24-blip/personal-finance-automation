@@ -136,11 +136,11 @@ export async function openCategoryDetailDrawer({
     const targetBoxSub =
       cat.budget_scope === "special"
         ? detail.allocated_amount > 0
-          ? `Target Budget Khusus (${detail.allocated_amount_formatted})`
-          : "Fleksibel (tanpa pagu kaku)"
+          ? `Batas Non-Harian (${detail.allocated_amount_formatted})`
+          : "Fleksibel (tanpa batas kaku)"
         : detail.allocated_amount > 0
           ? `Target ${detail.allocated_amount_formatted} (${Number(detail.allocated_percentage || 0).toLocaleString("id-ID", { maximumFractionDigits: 1 })}%)`
-          : "Belum ada alokasi khusus";
+          : "Belum ada batas rencana";
 
     openDrawer({
       title: `Rincian Kategori: ${cat.name || "Kategori"}`,
@@ -148,12 +148,12 @@ export async function openCategoryDetailDrawer({
       html: `
         <div class="cat-drawer-stats">
           <div class="compact-stat-box">
-            <div class="compact-stat-label">Realisasi Operasional</div>
+            <div class="compact-stat-label">Terpakai Periode Ini</div>
             <div class="compact-stat-value">${escapeHtml(detail.operational_spent_formatted || "Rp0")}</div>
             <div class="compact-stat-sub">${escapeHtml(pctTargetLabel)}</div>
           </div>
           <div class="compact-stat-box">
-            <div class="compact-stat-label">Alokasi Budget</div>
+            <div class="compact-stat-label">Rencana Budget</div>
             <div class="compact-stat-value">${escapeHtml(detail.allocated_amount > 0 ? detail.allocated_amount_formatted : cat.budget_scope === "special" ? "Fleksibel" : "-")}</div>
             <div class="compact-stat-sub">${escapeHtml(targetBoxSub)}</div>
           </div>
@@ -177,7 +177,7 @@ export async function openCategoryDetailDrawer({
                     const extraBadge = tx.locked_pocket_id
                       ? `<span class="badge badge-teal">Pos: ${escapeHtml(tx.locked_pocket_name || "Terkunci")}</span>`
                       : tx.is_reward || tx.category_budget_scope === "special" || tx.is_special_budget
-                        ? `<span class="badge badge-amber">Budget Khusus</span>`
+                        ? `<span class="badge badge-terracotta">Non-Harian</span>`
                         : "";
                     return `
                   <div class="list-row" data-cat-tx-id="${tx.id}" style="padding:10px 12px;">

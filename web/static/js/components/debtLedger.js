@@ -517,16 +517,16 @@ export function openPersonInstallmentDrawer({
       defaultDirection === "receivable"
         ? `Terima Cicilan dari ${person.display_name}`
         : `Bayar Cicilan ke ${person.display_name}`,
-    subtitle: `Status saat ini: ${person.status_label}. Bisa alokasi otomatis (terlama dulu) atau pilih item tertentu.`,
+    subtitle: `Status saat ini: ${person.status_label}. Bisa pembagian otomatis (terlama dulu) atau pilih item tertentu.`,
     html: `
       <form id="person-installment-form">
         <div class="form-grid">
           <div class="field field-full">
-            <label for="pi-target">Target Alokasi Cicilan</label>
+            <label for="pi-target">Target Cicilan</label>
             <select id="pi-target" name="target_reimb_id" class="select">
               ${
                 person.saldo_bersih !== 0
-                  ? `<option value="">Alokasi otomatis FIFO (item ${netSaldo >= 0 ? "Piutang" : "Utang"} terlama dulu)</option>`
+                  ? `<option value="">Pembagian otomatis (item ${netSaldo >= 0 ? "Piutang" : "Utang"} terlama dulu)</option>`
                   : ""
               }
               ${activeItems
