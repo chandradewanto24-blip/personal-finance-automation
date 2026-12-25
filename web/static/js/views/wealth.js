@@ -187,7 +187,7 @@ function renderCashFlowTab(body, data, app) {
         <div class="metric-sub">${escapeHtml(cf.income_source_note || "Pemasukan bulanan")}</div>
       </div>
       <div class="metric-card">
-        <div class="metric-label">Total Keluar & Alokasi</div>
+        <div class="metric-label">Total Keluar & Simpanan</div>
         <div class="kpi-value">${escapeHtml(cf.total_outflow_and_allocations_formatted || "Rp0")}</div>
         <div class="metric-sub">Cicilan + masa depan + biaya hidup</div>
       </div>

@@ -52,7 +52,7 @@ export function openLockedPocketModal({
           <div class="live-free-value num" id="lp-live-free-val">${escapeHtml(initialLiveFree < 0 ? formatSignedRupiah(initialLiveFree) : formatRupiah(initialLiveFree))}</div>
         </div>
         <div class="live-free-hint" id="lp-live-free-hint">
-          ${initialLiveFree < 0 ? "Melebihi Dana Bebas Murni (akan berstatus Defisit Kas)" : "Siap dialokasikan dari Dana Bebas Murni"}
+          ${initialLiveFree < 0 ? "Melebihi Dana Bebas Murni (akan berstatus Defisit Kas)" : "Siap disisihkan dari Dana Bebas Murni"}
         </div>
       </div>
 
@@ -125,7 +125,7 @@ export function openLockedPocketModal({
         hintEl.textContent =
           liveFree < 0
             ? "Melebihi Dana Bebas Murni (akan memicu status Defisit Kas)"
-            : "Siap dialokasikan dari Dana Bebas Murni";
+            : "Siap disisihkan dari Dana Bebas Murni";
       };
 
       amtInput.addEventListener("input", updateLiveFree);
@@ -191,7 +191,7 @@ export function openUseLockedPocketModal({
           <div class="live-free-label">Sisa Dana Pos Terkunci</div>
           <div class="live-free-value num">${escapeHtml(pocket.remaining_amount_formatted)}</div>
         </div>
-        <div class="live-free-hint">0% dampak ke rollover / jatah harian</div>
+        <div class="live-free-hint">0% dampak ke sisa kemarin / jatah harian</div>
       </div>
 
       <form id="use-pocket-form">
@@ -303,7 +303,7 @@ export function renderLockedPocketsSection(
         <div>
           <h2>Pos Terkunci Non-Operasional (${activeCount} aktif)</h2>
           <p class="text-muted" style="font-size:0.78rem;margin:2px 0 0;">
-            Pemakaian Pos Terkunci memotong saldo rekening & sisa pos tanpa memengaruhi jatah budget harian maupun rollover.
+            Pemakaian Pos Terkunci memotong saldo rekening & sisa pos tanpa memengaruhi jatah budget harian maupun sisa kemarin.
           </p>
         </div>
         <button type="button" class="btn btn-primary btn-sm" id="btn-lp-add-pocket">+ Kunci Dana</button>

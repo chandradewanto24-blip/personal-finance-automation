@@ -439,13 +439,26 @@ export function applyTheme(theme) {
   const root = document.documentElement;
   root.classList.add("theme-switching");
   root.setAttribute("data-theme", normalized);
+  const csMeta = document.querySelector('meta[name="color-scheme"]');
+  if (csMeta) csMeta.content = normalized;
   void root.offsetHeight;
   requestAnimationFrame(() => root.classList.remove("theme-switching"));
   localStorage.setItem(THEME_KEY, normalized);
-  const icon = document.getElementById("theme-icon");
-  const label = document.getElementById("theme-label");
-  if (icon) icon.textContent = normalized === "dark" ? "☀️" : "🌙";
-  if (label) label.textContent = normalized === "dark" ? "Terang" : "Gelap";
+  const moonIcon = document.getElementById("theme-icon-moon");
+  const sunIcon = document.getElementById("theme-icon-sun");
+  const toggleBtn = document.getElementById("btn-theme-toggle");
+  if (moonIcon) moonIcon.hidden = normalized === "dark";
+  if (sunIcon) sunIcon.hidden = normalized !== "dark";
+  if (toggleBtn) {
+    toggleBtn.setAttribute(
+      "aria-label",
+      normalized === "dark" ? "Ganti ke tema terang" : "Ganti ke tema gelap"
+    );
+    toggleBtn.setAttribute(
+      "title",
+      normalized === "dark" ? "Ganti ke tema terang" : "Ganti ke tema gelap"
+    );
+  }
   document.querySelectorAll("[data-theme-choice]").forEach((btn) => {
     btn.classList.toggle("is-active", btn.dataset.themeChoice === normalized);
   });

@@ -1,4 +1,4 @@
-/* Menu 2 -> Kalender Harian Dinamis (Custom Jatah per Tanggal, Multi-Select, Weekday/Weekend Preset & Auto-Rebalance) */
+/* Menu 2 -> Kalender Harian Dinamis (Jatah Custom per Tanggal, Multi-Select, Weekday/Weekend Preset) */
 
 import { api } from "../api.js";
 import { openIncomeDrawer } from "../components/accountMutationsDrawer.js";
@@ -8,6 +8,7 @@ import {
   closeDrawer,
   confirmDialog,
   escapeHtml,
+  formatCompactAxis,
   formatNominalInputValue,
   formatRupiah,
   openDrawer,
@@ -73,6 +74,10 @@ export async function renderCalendarView(container, app, { embeddedInBudget = fa
     )
     .filter((week) => week.some((cell) => cell !== null));
 
+  const nonDailyDaysCount = activeWeeks
+    .flat()
+    .filter((c) => c && Number(c.non_daily_spent || 0) > 0).length;
+
   const activeDaysTotal = Number(data.active_days_count || dyn.active_days_count || 0);
   const rangeHeading = data.period_range_label
     ? `${data.period_range_label}${activeDaysTotal > 0 ? ` (${activeDaysTotal} hari aktif)` : ""}`
@@ -93,6 +98,12 @@ export async function renderCalendarView(container, app, { embeddedInBudget = fa
         cell.show_month_badge && monthShortLabel
           ? `<span class="cal-month-badge">${escapeHtml(monthShortLabel)}</span>`
           : "";
+      const nonDailyAmt = Number(cell.non_daily_spent || 0);
+      const nonDailyPill =
+        nonDailyAmt > 0
+          ? `<div class="cal-nondaily-pill num">+${escapeHtml(formatCompactAxis(nonDailyAmt))}</div>`
+          : "";
+      const nonDailyAria = nonDailyAmt > 0 ? `, Non-Harian +${formatCompactAxis(nonDailyAmt)}` : "";
 
       return `
         <button
@@ -101,14 +112,13 @@ export async function renderCalendarView(container, app, { embeddedInBudget = fa
           data-date="${escapeHtml(cell.date)}"
           data-cutoff="0"
           title="${escapeHtml(cell.tooltip)}"
-          aria-label="Tanggal ${cell.day} ${escapeHtml(monthShortLabel)} ${escapeHtml(cellYear)}, ${escapeHtml(cell.status_label)}, ${escapeHtml(cell.primary_text)}${cell.is_custom_override ? ", jatah custom" : ""}"
+          aria-label="Tanggal ${cell.day} ${escapeHtml(monthShortLabel)} ${escapeHtml(cellYear)}, ${escapeHtml(cell.status_label)}, ${escapeHtml(cell.primary_text)}${cell.is_custom_override ? ", jatah custom" : ""}${escapeHtml(nonDailyAria)}"
         >
           <div class="cal-cell-top">
             <span class="cal-day-num">
               ${cell.day}
               ${monthBadge}
               ${cell.is_custom_override ? '<span class="cal-custom-dot" title="Jatah harian custom">Custom</span>' : ""}
-              ${cell.has_reward ? '<span class="cal-star" title="Ada pengeluaran Reward">★</span>' : ""}
             </span>
             <span class="cal-status-dot" aria-hidden="true"></span>
             <span class="cal-status-tag">${escapeHtml(cell.status_label)}</span>
@@ -117,6 +127,7 @@ export async function renderCalendarView(container, app, { embeddedInBudget = fa
           <div class="cal-primary-mobile num">${escapeHtml(cell.mobile_text || cell.primary_text)}</div>
           <div class="cal-sub">${escapeHtml(cell.sub_text)}</div>
           <div class="cal-roll ${escapeHtml(cell.roll_sign)}">${escapeHtml(cell.roll_text)}</div>
+          ${nonDailyPill}
         </button>
       `;
     })
@@ -129,7 +140,7 @@ export async function renderCalendarView(container, app, { embeddedInBudget = fa
         : `<div class="page-header">
             <div>
               <h1>Kalender Budget ${escapeHtml(rangeHeading)}</h1>
-              <p class="page-header-sub">Ketuk tanggal untuk melihat detail, rollover, dan jatah harian custom.</p>
+              <p class="page-header-sub">Ketuk tanggal untuk melihat detail, sisa kemarin, dan jatah harian custom.</p>
             </div>
             <span class="${badgeClass(!data.period_exists ? "yellow" : stats.over_days === 0 ? "green" : "yellow")}">
               ${escapeHtml(adherenceText)}
@@ -181,14 +192,14 @@ export async function renderCalendarView(container, app, { embeddedInBudget = fa
       ${
         dyn.warning_message
           ? `<div class="callout ${dyn.is_over_allocated ? "callout-danger" : "callout-warn"}" style="margin-bottom:10px;">
-              <strong>Peringatan Auto-Rebalance:</strong> ${escapeHtml(dyn.warning_message)}
+              <strong>Peringatan Pembagian Ulang:</strong> ${escapeHtml(dyn.warning_message)}
             </div>`
           : ""
       }
 
       <div class="grid-4 cal-rebalance-grid">
         <div class="metric-card" style="padding:10px 12px;">
-          <div class="metric-label">Target Bulanan</div>
+          <div class="metric-label">Target Periode</div>
           <div class="num" style="font-weight:800;font-size:0.96rem;">${escapeHtml(dyn.monthly_budget_formatted)}</div>
         </div>
         <div class="metric-card" style="padding:10px 12px;">
@@ -197,14 +208,14 @@ export async function renderCalendarView(container, app, { embeddedInBudget = fa
           <div class="metric-sub">${dyn.override_count} dari ${dyn.active_days_count} hari aktif</div>
         </div>
         <div class="metric-card" style="padding:10px 12px;">
-          <div class="metric-label">Sisa Target Bulanan</div>
+          <div class="metric-label">Sisa Target Periode</div>
           <div class="num" style="font-weight:800;font-size:0.96rem;">${escapeHtml(dyn.remaining_for_non_overrides_formatted)}</div>
           <div class="metric-sub">Untuk ${dyn.non_override_active_days} hari otomatis</div>
         </div>
         <div class="metric-card" style="padding:10px 12px;">
           <div class="metric-label">Jatah / Hari Otomatis</div>
           <div class="num text-pos" style="font-weight:800;font-size:0.96rem;">${escapeHtml(dyn.auto_rebalanced_daily_formatted)}</div>
-          <div class="metric-sub">Hasil auto-rebalance sisa hari</div>
+          <div class="metric-sub">Dibagi rata ke sisa hari</div>
         </div>
       </div>
 
@@ -232,7 +243,7 @@ export async function renderCalendarView(container, app, { embeddedInBudget = fa
         <span class="badge badge-teal">Rp0: ${stats.no_spend_days}</span>
         <span class="badge badge-yellow">Mepet: ${stats.mepet_days}</span>
         <span class="badge badge-red">Lewat: ${stats.over_days}</span>
-        ${stats.reward_days > 0 ? `<span class="badge badge-amber">★ Reward: ${stats.reward_days}</span>` : ""}
+        ${nonDailyDaysCount > 0 ? `<span class="badge badge-terracotta">Non-Harian: ${nonDailyDaysCount} hari</span>` : ""}
       </div>
 
       <div class="cal-grid-wrap">
@@ -247,7 +258,7 @@ export async function renderCalendarView(container, app, { embeddedInBudget = fa
         <span><strong>Batas</strong> = Jatah hari itu</span>
         <span><strong class="text-pos">+</strong> / <strong class="text-neg">-</strong> = Sisa ke besok</span>
         <span><strong>Custom</strong> = Jatah harian diatur khusus</span>
-        <span><strong class="text-amber">★</strong> = Ada Reward</span>
+        <span><span class="cal-nondaily-pill">+460rb</span> = Ada Non-Harian</span>
       </div>
     </section>
   `;
@@ -315,7 +326,7 @@ export async function renderCalendarView(container, app, { embeddedInBudget = fa
   container.querySelector("#btn-cal-reset-all")?.addEventListener("click", async () => {
     const ok = await confirmDialog({
       title: "Kembalikan seluruh jatah tanggal ke otomatis?",
-      message: `Semua jatah custom pada ${data.month_label} akan dihapus dan dibagi rata mengikuti target bulanan.`,
+      message: `Semua jatah custom pada ${data.month_label} akan dihapus dan dibagi rata mengikuti target periode.`,
       okLabel: "Reset Semua",
       danger: true,
     });
@@ -343,7 +354,7 @@ export async function renderCalendarView(container, app, { embeddedInBudget = fa
       const dateStr = btn.dataset.date;
       if (multiSelectMode) {
         if (btn.dataset.cutoff === "1") {
-          showToast("Tanggal di luar rentang aktif periode (di-cutoff) tidak bisa diubah.", { type: "error" });
+          showToast("Tanggal di luar rentang aktif periode tidak bisa diubah.", { type: "error" });
           return;
         }
         const cur = new Set(state.calSelectedDates || []);
@@ -518,35 +529,59 @@ async function openCalendarDayDrawer(dateStr, calContainer, app, embeddedInBudge
   const toneMap = { hemat: "green", nospend: "teal", tight: "yellow", over: "red", future: "neutral", cutoff: "neutral" };
   const tone = toneMap[ds.status_code] || "neutral";
 
-  const expensesHtml = dayData.expenses.length
-    ? dayData.expenses
-        .map(
-          (tx) => `
-          <div class="list-row" style="padding:10px 12px;">
-            <div class="list-row-main">
-              <div class="list-row-title">
-                <span>${escapeHtml(tx.description || tx.category_name)}</span>
-                ${tx.is_reward || tx.category_budget_scope === "special" || tx.is_special_budget ? '<span class="badge badge-amber">Budget Khusus</span>' : ""}
-                ${tx.split_bill_id ? '<span class="badge badge-teal">Split Bill</span>' : ""}
-              </div>
-              <div class="list-row-sub">${escapeHtml(tx.category_name)} | ${escapeHtml(tx.account_name)}</div>
-            </div>
-            <div class="list-row-right">
-              <span class="tx-amount">${escapeHtml(tx.amount_formatted)}</span>
-              ${
-                dayData.period_closed
-                  ? ""
-                  : `<div class="row-actions">
-                      <button type="button" class="btn btn-subtle btn-xs" data-edit-tx="${tx.id}" aria-label="Edit pengeluaran ${escapeHtml(tx.description || tx.category_name)}">Edit</button>
-                      <button type="button" class="btn btn-danger-soft btn-xs" data-del-tx="${tx.id}" aria-label="Hapus pengeluaran ${escapeHtml(tx.description || tx.category_name)}">Hapus</button>
-                    </div>`
-              }
-            </div>
-          </div>
-        `
-        )
-        .join("")
-    : `<p class="text-muted" style="font-size:0.84rem;">Belum ada pengeluaran di tanggal ini.</p>`;
+  const isNonDailyTx = (tx) =>
+    Boolean(
+      tx.is_non_daily ||
+        tx.is_reward ||
+        tx.category_budget_scope === "special" ||
+        tx.is_special_budget ||
+        tx.locked_pocket_id
+    );
+  const dailyExpenses = Array.isArray(dayData.daily_expenses)
+    ? dayData.daily_expenses
+    : (dayData.expenses || []).filter((t) => !isNonDailyTx(t));
+  const nonDailyExpenses = Array.isArray(dayData.non_daily_expenses)
+    ? dayData.non_daily_expenses
+    : (dayData.expenses || []).filter((t) => isNonDailyTx(t));
+
+  const renderExpenseRow = (tx, showNonDailyBadge = false) => `
+    <div class="list-row" style="padding:10px 12px;">
+      <div class="list-row-main">
+        <div class="list-row-title">
+          <span>${escapeHtml(tx.description || tx.category_name)}</span>
+          ${showNonDailyBadge ? '<span class="badge badge-terracotta">Non-Harian</span>' : ""}
+          ${tx.split_bill_id ? '<span class="badge badge-teal">Split Bill</span>' : ""}
+        </div>
+        <div class="list-row-sub">${escapeHtml(tx.category_name)} | ${escapeHtml(tx.account_name)}</div>
+      </div>
+      <div class="list-row-right">
+        <span class="tx-amount num">${escapeHtml(tx.amount_formatted)}</span>
+        ${
+          dayData.period_closed
+            ? ""
+            : `<div class="row-actions">
+                <button type="button" class="btn btn-subtle btn-xs" data-edit-tx="${tx.id}" aria-label="Edit pengeluaran ${escapeHtml(tx.description || tx.category_name)}">Edit</button>
+                <button type="button" class="btn btn-danger-soft btn-xs" data-del-tx="${tx.id}" aria-label="Hapus pengeluaran ${escapeHtml(tx.description || tx.category_name)}">Hapus</button>
+              </div>`
+        }
+      </div>
+    </div>
+  `;
+
+  const dailyExpensesHtml = dailyExpenses.length
+    ? dailyExpenses.map((tx) => renderExpenseRow(tx, false)).join("")
+    : `<p class="text-muted" style="font-size:0.84rem;">Belum ada belanja Harian di tanggal ini.</p>`;
+
+  const nonDailyExpensesHtml = nonDailyExpenses.length
+    ? `
+      <div style="margin-top:14px;">
+        <h3 style="margin-bottom:8px;">Non-Harian (${nonDailyExpenses.length})</h3>
+        <div class="list-stack" id="drawer-day-nondaily-list">
+          ${nonDailyExpenses.map((tx) => renderExpenseRow(tx, true)).join("")}
+        </div>
+      </div>
+    `
+    : "";
 
   const incomesHtml = dayData.incomes.length
     ? `
@@ -586,7 +621,7 @@ async function openCalendarDayDrawer(dateStr, calContainer, app, embeddedInBudge
 
   openDrawer({
     title: dayData.date_label,
-    subtitle: dayData.is_today ? "Hari Ini (Tanggal Acuan)" : dayData.period_closed ? "Periode Tertutup" : "",
+    subtitle: dayData.is_today ? "Hari Ini (Tanggal Acuan)" : dayData.period_closed ? "Periode Terkunci" : "",
     html: `
       <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:14px;">
         <span class="${badgeClass(tone)}">${escapeHtml(ds.status_label)}</span>
@@ -606,17 +641,17 @@ async function openCalendarDayDrawer(dateStr, calContainer, app, embeddedInBudge
               <div class="metric-card" style="padding:10px 12px;">
                 <div class="metric-label">Terpakai</div>
                 <div class="num" style="font-weight:800;font-size:0.96rem;">${escapeHtml(ds.actual_formatted)}</div>
-                <div class="metric-sub">Dari budget harian</div>
+                <div class="metric-sub">Dari jatah harian</div>
               </div>
               <div class="metric-card" style="padding:10px 12px;">
-                <div class="metric-label">Rollover Kemarin</div>
+                <div class="metric-label">Sisa Kemarin</div>
                 <div class="num ${ds.usable_opening_rollover < 0 ? "text-neg" : ds.usable_opening_rollover > 0 ? "text-pos" : ""}" style="font-weight:800;font-size:0.96rem;">${escapeHtml(ds.usable_opening_formatted)}</div>
                 <div class="metric-sub">Sisa hari sebelumnya</div>
               </div>
               <div class="metric-card" style="padding:10px 12px;">
                 <div class="metric-label">Sisa ke Besok</div>
                 <div class="num ${ds.closing_rollover < 0 ? "text-neg" : ds.closing_rollover > 0 ? "text-pos" : ""}" style="font-weight:800;font-size:0.96rem;">${escapeHtml(ds.closing_rollover_formatted)}</div>
-                <div class="metric-sub">Budget Khusus: ${escapeHtml(ds.special_budget_spending_formatted || ds.reward_formatted)}</div>
+                <div class="metric-sub">Non-Harian: ${escapeHtml(ds.non_daily_spent_formatted || ds.special_budget_spending_formatted || ds.reward_formatted || "Rp0")}</div>
               </div>
             </div>`
           : `<div class="grid-2-fixed" style="margin-bottom:14px;">
@@ -627,8 +662,8 @@ async function openCalendarDayDrawer(dateStr, calContainer, app, embeddedInBudge
               </div>
               <div class="metric-card" style="padding:10px 12px;">
                 <div class="metric-label">Status</div>
-                <div style="font-weight:800;font-size:0.96rem;">${ds.is_after_cutoff ? "Setelah Selesai / Di-cutoff" : ds.is_before_cutoff ? "Sebelum Mulai / Di-cutoff" : "Belum jalan"}</div>
-                <div class="metric-sub">${ds.is_before_cutoff || ds.is_after_cutoff ? "Dikecualikan dari rollover & burn rate" : "Tanggal belum dimulai"}</div>
+                <div style="font-weight:800;font-size:0.96rem;">${ds.is_after_cutoff || ds.is_before_cutoff ? "Di luar rentang periode" : "Belum jalan"}</div>
+                <div class="metric-sub">${ds.is_before_cutoff || ds.is_after_cutoff ? "Tidak dihitung dalam jatah harian periode ini" : "Tanggal belum dimulai"}</div>
               </div>
             </div>`
       }
@@ -651,8 +686,9 @@ async function openCalendarDayDrawer(dateStr, calContainer, app, embeddedInBudge
       }
 
       <div style="margin-bottom:18px;">
-        <h3 style="margin-bottom:8px;">Pengeluaran Tanggal Ini (${dayData.expenses.length})</h3>
-        <div class="list-stack" id="drawer-day-tx-list">${expensesHtml}</div>
+        <h3 style="margin-bottom:8px;">Belanja Harian (${dailyExpenses.length})</h3>
+        <div class="list-stack" id="drawer-day-tx-list">${dailyExpensesHtml}</div>
+        ${nonDailyExpensesHtml}
         ${incomesHtml}
       </div>
 
@@ -660,7 +696,7 @@ async function openCalendarDayDrawer(dateStr, calContainer, app, embeddedInBudge
         <h3 style="margin-bottom:10px;">Tambah Pengeluaran di Tanggal Ini</h3>
         ${
           dayData.period_closed
-            ? '<div class="callout">Bulan ini sudah ditutup. Buka kembali periode di Dashboard (Analitik) jika ingin menambah transaksi.</div>'
+            ? '<div class="callout">Periode ini sudah dikunci. Buka kembali periode di Ringkasan (Analitik) jika ingin menambah transaksi.</div>'
             : `
           <form id="drawer-cal-add-form">
             <div class="form-grid">
@@ -688,7 +724,7 @@ async function openCalendarDayDrawer(dateStr, calContainer, app, embeddedInBudge
               <div class="field field-full">
                 <label class="checkbox-row">
                   <input type="checkbox" name="is_reward" />
-                  <span>Budget Khusus (di luar jatah harian)</span>
+                  <span>Jangan potong jatah hari ini</span>
                 </label>
               </div>
             </div>

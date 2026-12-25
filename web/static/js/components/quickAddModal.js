@@ -201,7 +201,7 @@ export function openQuickAddModal(
             </div>
             <label class="inline-check">
               <input type="checkbox" id="qa-exp-reward" />
-              <span>Budget Khusus (di luar jatah harian)</span>
+              <span>Jangan potong jatah hari ini</span>
             </label>
           </div>
 
@@ -1493,7 +1493,7 @@ export function openQuickAddModal(
             : parsed.kind === "transfer"
               ? "Transfer"
               : parsed.is_reward
-                ? "Budget Khusus"
+                ? "Non-Harian"
                 : "Pengeluaran";
         const catOrSrc =
           parsed.kind === "income"

@@ -140,7 +140,7 @@ export function openTransactionEditor(tx, { state, onSaved }) {
           <div class="field field-full">
             <label class="checkbox-row">
               <input type="checkbox" name="is_reward" ${tx.is_reward ? "checked" : ""} />
-              <span>Budget Khusus (di luar jatah harian)</span>
+              <span>Jangan potong jatah hari ini</span>
             </label>
           </div>
         </div>
@@ -161,16 +161,22 @@ export function openTransactionEditor(tx, { state, onSaved }) {
           showToast("Isi nominal lebih dari Rp0 dulu ya.", { type: "error" });
           return;
         }
+        const selectedCatId = fd.get("category_id") ? Number(fd.get("category_id")) : null;
+        const selectedCat = categories.find((c) => Number(c.id) === selectedCatId);
+        const isRewardChecked = fd.get("is_reward") === "on";
+        const shouldClearLockedPocket =
+          txPocketId !== null && selectedCat?.budget_scope !== "special" && !isRewardChecked;
         btn.disabled = true;
         try {
           const res = await api.updateTransaction(tx.id, {
             transaction_date: String(fd.get("transaction_date") || ""),
             amount: parsedAmount,
-            category_id: fd.get("category_id") ? Number(fd.get("category_id")) : null,
+            category_id: selectedCatId,
             account_id: fd.get("account_id") ? Number(fd.get("account_id")) : null,
-            locked_pocket_id: txPocketId,
+            locked_pocket_id: shouldClearLockedPocket ? null : txPocketId,
+            clear_locked_pocket: shouldClearLockedPocket,
             description: String(fd.get("description") || ""),
-            is_reward: fd.get("is_reward") === "on",
+            is_reward: isRewardChecked,
             is_complete: true,
           });
           showToast(res.message, { type: "success" });
@@ -288,7 +294,7 @@ export function openBudgetPeriodEditor(period, { onSaved }) {
   const maxDate = `${period.year}-${mm}-${String(lastDay).padStart(2, "0")}`;
   openDrawer({
     title: `Atur Target Budget ${period.label}`,
-    subtitle: "Menentukan jatah harian, rentang periode bebas tanggal, rollover, dan pembagian sisa akhir periode.",
+    subtitle: "Menentukan jatah harian, rentang periode bebas tanggal, sisa hari sebelumnya, dan pembagian sisa akhir periode.",
     html: `
       <form id="drawer-period-form">
         <div class="form-grid">
@@ -328,7 +334,7 @@ export function openBudgetPeriodEditor(period, { onSaved }) {
             <input id="bp-maxrew" name="maximum_reward" type="text" class="input num" value="${isExisting ? formatNominalInputValue(period.maximum_reward) : ""}" placeholder="Contoh: 100.000" inputmode="decimal" data-nominal />
           </div>
           <div class="field">
-            <label for="bp-roll-pct">Pelepasan Rollover (%)</label>
+            <label for="bp-roll-pct">Porsi Sisa Kemarin Dibawa (%)</label>
             <input id="bp-roll-pct" name="rollover_release_percentage" type="number" class="input num" value="${period.rollover_release_percentage ?? 100}" min="0" max="100" required />
           </div>
           <div class="field">
@@ -615,9 +621,9 @@ export function openCategoryEditor(category, { onSaved }) {
             <label for="cat-scope-select">Tipe Budget</label>
             <select id="cat-scope-select" name="budget_scope" class="select">
               <option value="daily" ${category.budget_scope !== "special" ? "selected" : ""}>Harian (memotong jatah harian Kalender)</option>
-              <option value="special" ${category.budget_scope === "special" ? "selected" : ""}>Budget Khusus (di luar jatah harian Kalender)</option>
+              <option value="special" ${category.budget_scope === "special" ? "selected" : ""}>Non-Harian (tidak memotong jatah harian Kalender)</option>
             </select>
-            <div class="form-hint">Pengeluaran Budget Khusus tetap memotong saldo dompet dan dihitung pada alokasi kategorinya.</div>
+            <div class="form-hint">Pengeluaran Non-Harian tetap memotong saldo dompet dan dicatat di rencana kategorinya.</div>
           </div>
           <div class="field field-full">
             <label class="checkbox-row">

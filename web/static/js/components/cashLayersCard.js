@@ -92,7 +92,7 @@ export function renderCashThreeLayersCard(
       ${
         cl.is_cash_deficit
           ? `<div class="callout callout-danger" style="margin-bottom:12px;">
-              <strong>Peringatan Defisit Kas:</strong> Sisa alokasi budget operasional ditambah pos terkunci melebihi total saldo dompet sebesar <strong class="num">${escapeHtml(cl.deficit_amount_formatted)}</strong>. Kurangi target budget atau lepas sebagian Pos Terkunci agar kas aman.
+              <strong>Peringatan Defisit Kas:</strong> Sisa rencana budget harian ditambah pos terkunci melebihi total saldo dompet sebesar <strong class="num">${escapeHtml(cl.deficit_amount_formatted)}</strong>. Kurangi target budget atau lepas sebagian Pos Terkunci agar kas aman.
             </div>`
           : ""
       }
@@ -157,7 +157,7 @@ export function renderCashThreeLayersCard(
           </div>
           <div class="cash-layer-sub">${
             cl.is_cash_deficit
-              ? "Komitmen alokasi melebihi kas likuid saat ini"
+              ? "Komitmen rencana melebihi kas likuid saat ini"
               : "Dana bebas penuh siap dikunci ke Pos atau ditabung"
           }</div>
         </div>

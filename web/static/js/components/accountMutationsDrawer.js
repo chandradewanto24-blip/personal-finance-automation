@@ -31,7 +31,7 @@ const MUTATION_TYPE_LABELS = [
   { value: "locked", label: "Pos Terkunci" },
   { value: "settlement", label: "Utang & Piutang" },
   { value: "wealth", label: "Kekayaan & Target" },
-  { value: "reconciliation", label: "Cocokkan Saldo" },
+  { value: "reconciliation", label: "Samakan dengan Bank" },
   { value: "automation", label: "Bunga / Admin" },
 ];
 
@@ -364,7 +364,7 @@ export async function openAccountMutationsDrawer({
           <div class="mutasi-quick-actions">
             <button type="button" class="btn btn-primary btn-xs" id="mut-qa-income">+ Pemasukan</button>
             <button type="button" class="btn btn-subtle btn-xs" id="mut-qa-transfer">Transfer</button>
-            <button type="button" class="btn btn-subtle btn-xs" id="mut-qa-reconcile">Cek Saldo</button>
+            <button type="button" class="btn btn-subtle btn-xs" id="mut-qa-reconcile">Samakan dengan Bank</button>
             <button type="button" class="btn btn-subtle btn-xs" id="mut-qa-auto">Atur Bunga/Admin</button>
           </div>
         </div>

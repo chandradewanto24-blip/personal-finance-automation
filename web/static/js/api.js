@@ -161,6 +161,9 @@ export const api = {
   restoreTransaction(id) {
     return request("POST", `/api/transactions/${id}/restore`, {});
   },
+  markTransactionNonDaily(id) {
+    return request("POST", `/api/transactions/${id}/mark-non-daily`, {});
+  },
   previewCsv(formData) {
     return request("POST", "/api/transactions/csv/preview", formData);
   },
