@@ -8,9 +8,11 @@ from decimal import Decimal
 from typing import Any
 
 from models.domain import Category, Transaction
+from services.stats_engine import build_rich_analytics, is_non_daily_expense
 from utils.date_utils import (
     get_days_in_month,
     get_month_date_range,
+    get_period_dates,
     get_period_weeks,
     get_today_wib,
     resolve_effective_end_date,
@@ -20,6 +22,7 @@ from utils.date_utils import (
     shift_year_month,
 )
 from utils.formatting import (
+    format_indonesian_date,
     format_month_year,
     format_period_range_short,
     format_rupiah,
@@ -526,3 +529,447 @@ class AnalyticsMixin:
             "weekly_trends": weekly_trends,
             "monthly_trends": monthly_trends,
         }
+
+    def _collect_period_active_expenses(
+        self,
+        year: int,
+        month: int,
+        as_of_date: date,
+        *,
+        effective_start_date: date | None = None,
+        effective_end_date: date | None = None,
+    ) -> tuple[list[Transaction], date, date, str]:
+        p_start, p_end = resolve_period_date_range(
+            year, month, effective_start_date, effective_end_date
+        )
+        _, period_status = resolve_elapsed_days(
+            year,
+            month,
+            as_of_date,
+            effective_start_date=p_start,
+            effective_end_date=p_end,
+        )
+        if period_status == "future":
+            return [], p_start, p_end, period_status
+        txs = self.list_period_transactions(year, month, include_deleted=False)
+        active_expenses = [
+            tx
+            for tx in txs
+            if tx.deleted_at is None
+            and tx.transaction_type == "expense"
+            and p_start <= tx.transaction_date <= p_end
+            and (period_status == "past" or tx.transaction_date <= as_of_date)
+        ]
+        return active_expenses, p_start, p_end, period_status
+
+    def get_rich_analytics(
+        self,
+        year: int,
+        month: int,
+        as_of_date: date | None = None,
+    ) -> dict[str, Any]:
+        """Menghitung analitik statistika lengkap (harian, non-harian, proyeksi, pola hari, dan tren)."""
+        ref_date = as_of_date or get_today_wib()
+        period, _ = self.get_or_default_budget_period(year, month)
+        all_categories = self.list_categories(active_only=False)
+        cat_scope_map: dict[int, str] = {
+            int(c.id): ("special" if getattr(c, "budget_scope", "daily") == "special" else "daily")
+            for c in all_categories
+            if c.id is not None
+        }
+        allocations = self.list_budget_allocations(year, month)
+        cur_expenses, p_start, p_end, period_status = self._collect_period_active_expenses(
+            year,
+            month,
+            ref_date,
+            effective_start_date=period.effective_start_date,
+            effective_end_date=period.effective_end_date,
+        )
+
+        # Data periode sebelumnya untuk delta MoM kategori harian
+        prev_y, prev_m = shift_year_month(year, month, -1)
+        prev_period = self.get_budget_period(prev_y, prev_m)
+        prev_start, prev_end = resolve_period_date_range(
+            prev_y,
+            prev_m,
+            prev_period.effective_start_date if prev_period is not None else None,
+            prev_period.effective_end_date if prev_period is not None else None,
+        )
+        prev_expenses, _, _, _ = self._collect_period_active_expenses(
+            prev_y,
+            prev_m,
+            min(ref_date, prev_end) if prev_start <= ref_date <= prev_end else prev_end,
+            effective_start_date=prev_period.effective_start_date if prev_period is not None else None,
+            effective_end_date=prev_period.effective_end_date if prev_period is not None else None,
+        )
+
+        # Hitung hari berjalan pada periode aktif
+        elapsed_dates = [
+            d
+            for d in get_period_dates(p_start, p_end)
+            if period_status != "future" and (period_status == "past" or d <= ref_date)
+        ]
+
+        # Kumpulkan sampel harian untuk pola Senin sampai Minggu (gabung hingga 2 periode lalu bila < 14 hari)
+        weekday_sample_map: dict[date, Decimal] = {}
+        if len(elapsed_dates) < 14:
+            for offset in (-2, -1):
+                ty, tm = shift_year_month(year, month, offset)
+                t_period = self.get_budget_period(ty, tm)
+                t_eff_s = t_period.effective_start_date if t_period is not None else None
+                t_eff_e = t_period.effective_end_date if t_period is not None else None
+                t_start, t_end = resolve_period_date_range(ty, tm, t_eff_s, t_eff_e)
+                if t_start > ref_date:
+                    continue
+                t_ref = min(ref_date, t_end) if t_start <= ref_date <= t_end else t_end
+                t_exps, t_ps, t_pe, t_st = self._collect_period_active_expenses(
+                    ty,
+                    tm,
+                    t_ref,
+                    effective_start_date=t_eff_s,
+                    effective_end_date=t_eff_e,
+                )
+                if not t_exps:
+                    continue
+                t_daily: dict[date, Decimal] = defaultdict(lambda: Decimal("0.00"))
+                for tx in t_exps:
+                    if not is_non_daily_expense(tx, cat_scope_map):
+                        t_daily[tx.transaction_date] += to_money_decimal(tx.amount)
+                for d in get_period_dates(t_ps, t_pe):
+                    if t_st != "future" and (t_st == "past" or d <= t_ref):
+                        weekday_sample_map[d] = t_daily.get(d, Decimal("0.00"))
+
+        cur_daily: dict[date, Decimal] = defaultdict(lambda: Decimal("0.00"))
+        for tx in cur_expenses:
+            if not is_non_daily_expense(tx, cat_scope_map):
+                cur_daily[tx.transaction_date] += to_money_decimal(tx.amount)
+        for d in elapsed_dates:
+            weekday_sample_map[d] = cur_daily.get(d, Decimal("0.00"))
+        weekday_samples = sorted(weekday_sample_map.items(), key=lambda item: item[0])
+
+        # Tren multi-periode (hingga 4 periode terakhir urut kronologis)
+        period_inputs: list[dict[str, Any]] = []
+        for offset in (-3, -2, -1, 0):
+            ty, tm = shift_year_month(year, month, offset)
+            if offset == 0:
+                t_exps = cur_expenses
+                t_ps, t_pe, t_st = p_start, p_end, period_status
+                t_ref = ref_date
+                t_saved: Any = period
+            else:
+                t_saved = self.get_budget_period(ty, tm)
+                t_eff_s = t_saved.effective_start_date if t_saved is not None else None
+                t_eff_e = t_saved.effective_end_date if t_saved is not None else None
+                t_start, t_end = resolve_period_date_range(ty, tm, t_eff_s, t_eff_e)
+                if t_start > ref_date:
+                    continue
+                t_ref = min(ref_date, t_end) if t_start <= ref_date <= t_end else t_end
+                t_exps, t_ps, t_pe, t_st = self._collect_period_active_expenses(
+                    ty,
+                    tm,
+                    t_ref,
+                    effective_start_date=t_eff_s,
+                    effective_end_date=t_eff_e,
+                )
+
+            t_incomes = self.list_period_incomes(ty, tm, include_deleted=False)
+            t_income_d = Decimal("0.00")
+            if t_st != "future":
+                for inc in t_incomes:
+                    if inc.is_deleted:
+                        continue
+                    if not (t_ps <= inc.entry_date <= t_pe):
+                        continue
+                    if t_st == "current" and inc.entry_date > t_ref:
+                        continue
+                    t_income_d += to_money_decimal(inc.amount)
+
+            t_daily_d = Decimal("0.00")
+            t_non_daily_d = Decimal("0.00")
+            for tx in t_exps:
+                amt_d = to_money_decimal(tx.amount)
+                if is_non_daily_expense(tx, cat_scope_map):
+                    t_non_daily_d += amt_d
+                else:
+                    t_daily_d += amt_d
+
+            if (
+                offset == 0
+                or t_saved is not None
+                or t_income_d > Decimal("0.00")
+                or t_daily_d > Decimal("0.00")
+                or t_non_daily_d > Decimal("0.00")
+            ):
+                period_inputs.append(
+                    {
+                        "year": ty,
+                        "month": tm,
+                        "period_label": format_period_range_short(t_ps, t_pe),
+                        "income_total": to_money_number(t_income_d),
+                        "daily_spent": to_money_number(t_daily_d),
+                        "non_daily_spent": to_money_number(t_non_daily_d),
+                    }
+                )
+
+        active_days = max(1, (p_end - p_start).days + 1)
+        monthly_budget_d = max(Decimal("0.00"), to_money_decimal(period.monthly_budget))
+        daily_base_d = max(Decimal("0.00"), to_money_decimal(period.default_daily_budget))
+        if daily_base_d <= Decimal("0.00") and monthly_budget_d > Decimal("0.00"):
+            daily_base_d = monthly_budget_d / Decimal(active_days)
+
+        return build_rich_analytics(
+            period_start=p_start,
+            period_end=p_end,
+            period_status=period_status,
+            as_of_date=ref_date,
+            daily_base_budget=to_money_number(daily_base_d),
+            total_daily_budget=to_money_number(monthly_budget_d),
+            active_expenses=cur_expenses,
+            prev_expenses=prev_expenses,
+            categories=all_categories,
+            allocations=allocations,
+            weekday_samples=weekday_samples,
+            period_inputs=period_inputs,
+        )
+
+    def get_data_check_hints(
+        self,
+        year: int,
+        month: int,
+        as_of_date: date | None = None,
+        *,
+        rich_analytics: dict[str, Any] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Menghasilkan maksimal 4 kartu Perlu Dicek 1-klik dalam bahasa sehari-hari."""
+        ref_date = as_of_date or get_today_wib()
+        period, _ = self.get_or_default_budget_period(year, month)
+        analytics = (
+            rich_analytics
+            if rich_analytics is not None
+            else self.get_rich_analytics(year, month, as_of_date=ref_date)
+        )
+        all_categories = self.list_categories(active_only=False)
+        cat_lookup: dict[int, Category] = {
+            int(c.id): c for c in all_categories if c.id is not None
+        }
+        cat_scope_map: dict[int, str] = {
+            cid: ("special" if getattr(c, "budget_scope", "daily") == "special" else "daily")
+            for cid, c in cat_lookup.items()
+        }
+        active_expenses, _, _, _ = self._collect_period_active_expenses(
+            year,
+            month,
+            ref_date,
+            effective_start_date=period.effective_start_date,
+            effective_end_date=period.effective_end_date,
+        )
+
+        hints: list[dict[str, Any]] = []
+        daily_stats = analytics.get("daily_stats") or {}
+        elapsed_days = int(daily_stats.get("elapsed_days", 0))
+        monthly_budget_d = max(Decimal("0.00"), to_money_decimal(period.monthly_budget))
+
+        # 1. Indikasi salah masuk Harian
+        if elapsed_days >= 4 and monthly_budget_d > Decimal("0.00"):
+            upper_fence_d = to_money_decimal(daily_stats.get("upper_fence", 0))
+            median_d = to_money_decimal(daily_stats.get("median_daily", 0))
+            spike_threshold = max(upper_fence_d, median_d * Decimal("3"))
+            budget_share_min = monthly_budget_d * Decimal("0.20")
+            spike_candidates = [
+                tx
+                for tx in active_expenses
+                if tx.id is not None
+                and not is_non_daily_expense(tx, cat_scope_map)
+                and to_money_decimal(tx.amount) > spike_threshold
+                and to_money_decimal(tx.amount) >= budget_share_min
+            ]
+            if spike_candidates:
+                best = max(
+                    spike_candidates,
+                    key=lambda tx: (to_money_decimal(tx.amount), tx.transaction_date.toordinal()),
+                )
+                desc = (best.description or "").strip() or (
+                    cat_lookup[int(best.category_id)].name
+                    if best.category_id is not None and int(best.category_id) in cat_lookup
+                    else (best.category_name or "Pengeluaran")
+                )
+                amt_d = to_money_decimal(best.amount)
+                hints.append(
+                    {
+                        "code": "daily_spike_candidate",
+                        "section_title": "Perlu Dicek",
+                        "title": "Pengeluaran besar masuk Harian",
+                        "message": (
+                            f"{desc} ({format_rupiah(amt_d)} pada "
+                            f"{format_indonesian_date(best.transaction_date)}) jauh di atas "
+                            "belanja harian normal. Pindahkan ke Non-Harian?"
+                        ),
+                        "action_type": "mark_non_daily",
+                        "action_label": "Pindahkan ke Non-Harian",
+                        "transaction_id": int(best.id),
+                        "amount": to_money_number(amt_d),
+                        "date": best.transaction_date.isoformat(),
+                    }
+                )
+
+        # 2. Indikasi transaksi ganda (kecuali split bill & template rutin)
+        recurring_tx_ids: set[int] = set()
+        if self.recurring_repo is not None:
+            for occ in self.list_recurring_occurrences():
+                if occ.status == "recorded" and occ.linked_transaction_id is not None:
+                    recurring_tx_ids.add(int(occ.linked_transaction_id))
+
+        dup_groups: dict[tuple[date, Decimal, int | None], list[Transaction]] = defaultdict(list)
+        for tx in active_expenses:
+            if tx.id is None:
+                continue
+            if getattr(tx, "split_bill_id", None) is not None:
+                continue
+            if int(tx.id) in recurring_tx_ids:
+                continue
+            key = (tx.transaction_date, to_money_decimal(tx.amount), tx.account_id)
+            dup_groups[key].append(tx)
+
+        dup_candidates = [
+            (key, grp) for key, grp in dup_groups.items() if len(grp) >= 2
+        ]
+        if dup_candidates:
+            (dup_date, dup_amt_d, _), grp = max(
+                dup_candidates,
+                key=lambda item: (item[0][1] * Decimal(len(item[1])), item[0][0].toordinal()),
+            )
+            hints.append(
+                {
+                    "code": "possible_duplicate",
+                    "section_title": "Perlu Dicek",
+                    "title": "Ada catatan yang terlihat kembar",
+                    "message": (
+                        f"Ditemukan {len(grp)} pengeluaran sebesar {format_rupiah(dup_amt_d)} "
+                        f"pada {format_indonesian_date(dup_date)} dari dompet yang sama. "
+                        "Pastikan bukan dobel catat."
+                    ),
+                    "action_type": "review_duplicate",
+                    "action_label": "Cek Transaksi",
+                    "transaction_ids": sorted(int(t.id) for t in grp if t.id is not None),
+                    "date": dup_date.isoformat(),
+                    "amount": to_money_number(dup_amt_d),
+                }
+            )
+
+        # 3. Kategori "Lainnya" atau tanpa kategori terlalu besar (> 25% dan >= 2 transaksi)
+        total_spent_d = sum(
+            (to_money_decimal(tx.amount) for tx in active_expenses), Decimal("0.00")
+        )
+        uncat_names = {"lainnya", "lain-lain", "tanpa kategori", "uncategorized"}
+        uncat_txs: list[Transaction] = []
+        for tx in active_expenses:
+            if tx.category_id is None:
+                uncat_txs.append(tx)
+                continue
+            cname = (
+                cat_lookup[int(tx.category_id)].name
+                if int(tx.category_id) in cat_lookup
+                else (tx.category_name or "")
+            )
+            if cname.strip().lower() in uncat_names:
+                uncat_txs.append(tx)
+
+        uncat_spent_d = sum(
+            (to_money_decimal(tx.amount) for tx in uncat_txs), Decimal("0.00")
+        )
+        if (
+            len(uncat_txs) >= 2
+            and total_spent_d > Decimal("0.00")
+            and uncat_spent_d * Decimal("100") > total_spent_d * Decimal("25")
+        ):
+            pct_val = round(float((uncat_spent_d * Decimal("100")) / total_spent_d))
+            cat_id_hint = next(
+                (int(tx.category_id) for tx in uncat_txs if tx.category_id is not None),
+                None,
+            )
+            hints.append(
+                {
+                    "code": "uncategorized_heavy",
+                    "section_title": "Perlu Dicek",
+                    "title": "Kategori Lainnya terlalu besar",
+                    "message": (
+                        f"{len(uncat_txs)} transaksi ({pct_val}% pengeluaran) masih masuk "
+                        "kategori Lainnya atau tanpa kategori. Rapikan agar ringkasan lebih jelas."
+                    ),
+                    "action_type": "filter_category",
+                    "action_label": "Rapikan Kategori",
+                    "category_id": cat_id_hint,
+                    "tx_count": len(uncat_txs),
+                }
+            )
+
+        # 4. Dompet lama belum disamakan dengan bank (> 14 hari)
+        if self.account_repo is not None:
+            active_accounts = self.list_accounts(active_only=True)
+            earliest_activity: dict[int, date] = {}
+            all_hist_txs = self.transaction_repo.list_by_date_range(
+                date(2000, 1, 1), ref_date, include_deleted=False
+            )
+            for tx in all_hist_txs:
+                if tx.account_id is not None:
+                    aid = int(tx.account_id)
+                    if aid not in earliest_activity or tx.transaction_date < earliest_activity[aid]:
+                        earliest_activity[aid] = tx.transaction_date
+            if self.income_repo is not None:
+                all_hist_incs = self.income_repo.list_by_date_range(
+                    date(2000, 1, 1), ref_date, include_deleted=False
+                )
+                for inc in all_hist_incs:
+                    if not inc.is_deleted and inc.account_id is not None:
+                        aid = int(inc.account_id)
+                        if aid not in earliest_activity or inc.entry_date < earliest_activity[aid]:
+                            earliest_activity[aid] = inc.entry_date
+
+            stale_candidates: list[tuple[int, Any, str]] = []
+            for acc in active_accounts:
+                if acc.id is None:
+                    continue
+                aid = int(acc.id)
+                if aid not in earliest_activity:
+                    continue
+                recons = [
+                    r
+                    for r in self.list_reconciliations(account_id=aid)
+                    if r.reconciliation_date <= ref_date
+                ]
+                if recons:
+                    last_recon = max(recons, key=lambda r: r.reconciliation_date)
+                    days_since = (ref_date - last_recon.reconciliation_date).days
+                    reason_txt = f"terakhir dicocokkan {days_since} hari lalu"
+                else:
+                    earliest_dt = earliest_activity[aid]
+                    days_since = (ref_date - earliest_dt).days
+                    reason_txt = (
+                        f"belum pernah dicocokkan sejak {format_indonesian_date(earliest_dt)}"
+                    )
+                if days_since > 14:
+                    stale_candidates.append((days_since, acc, reason_txt))
+
+            if stale_candidates:
+                days_since, acc, reason_txt = max(
+                    stale_candidates, key=lambda item: (item[0], item[1].name)
+                )
+                hints.append(
+                    {
+                        "code": "stale_reconcile",
+                        "section_title": "Perlu Dicek",
+                        "title": "Saldo dompet lama belum dicek",
+                        "message": (
+                            f"Dompet {acc.name} {reason_txt}. "
+                            "Cocokkan dengan saldo bank supaya catatan tetap akurat."
+                        ),
+                        "action_type": "open_reconcile",
+                        "action_label": "Samakan dengan Bank",
+                        "account_id": int(acc.id),
+                        "account_name": acc.name,
+                        "days_since_reconcile": days_since,
+                    }
+                )
+
+        return hints[:4]
+

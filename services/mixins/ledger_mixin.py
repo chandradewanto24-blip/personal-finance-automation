@@ -176,6 +176,7 @@ class TransactionLedgerMixin:
         account_id: int | None = _KEEP_EXISTING,
         locked_pocket_id: int | None = _KEEP_EXISTING,
         split_bill_id: int | None = _KEEP_EXISTING,
+        clear_locked_pocket: bool = False,
     ) -> Transaction:
         """Memperbarui transaksi pengeluaran aktif.
 
@@ -192,9 +193,12 @@ class TransactionLedgerMixin:
         resolved_account_id = (
             existing.account_id if account_id is _KEEP_EXISTING else account_id
         )
-        resolved_pocket_id = (
-            existing.locked_pocket_id if locked_pocket_id is _KEEP_EXISTING else locked_pocket_id
-        )
+        if clear_locked_pocket:
+            resolved_pocket_id = None
+        else:
+            resolved_pocket_id = (
+                existing.locked_pocket_id if locked_pocket_id is _KEEP_EXISTING else locked_pocket_id
+            )
         resolved_split_id = (
             existing.split_bill_id if split_bill_id is _KEEP_EXISTING else split_bill_id
         )
@@ -432,6 +436,27 @@ class TransactionLedgerMixin:
 
         self._recalculate_accounts(*touched_acc_ids)
         return saved
+
+    def mark_transaction_non_daily(self, transaction_id: int) -> Transaction:
+        """Menandai transaksi pengeluaran aktif sebagai Non-Harian (is_reward=True)."""
+        existing = self.transaction_repo.get_by_id(transaction_id, include_deleted=False)
+        if existing is None:
+            raise LookupError("Transaksi tidak ditemukan atau sudah dihapus.")
+        if existing.transaction_type != "expense":
+            raise ValidationError("Hanya pengeluaran yang dapat dipindahkan ke Non-Harian.")
+        return self.update_expense(
+            transaction_id,
+            transaction_date=existing.transaction_date,
+            amount=existing.amount,
+            category_id=existing.category_id,
+            description=existing.description,
+            is_reward=True,
+            is_complete=existing.is_complete,
+            require_category=False,
+            account_id=_KEEP_EXISTING,
+            locked_pocket_id=_KEEP_EXISTING,
+            split_bill_id=_KEEP_EXISTING,
+        )
 
     def soft_delete_transaction(self, transaction_id: int) -> bool:
         """Menghapus transaksi secara lembut beserta entitas tertaut (Split Bill/Talangan/Biaya Admin)."""
