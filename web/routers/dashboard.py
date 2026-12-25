@@ -665,6 +665,10 @@ def get_dashboard(
     cash_layers = service.get_cash_three_layers_summary(y, m, ref_date)
     ledger_payload = serialize_ledger_summary(snapshot.ledger_summary)
     ledger_payload["accounts"] = attach_account_cash_breakdown(ledger_payload["accounts"], cash_layers)
+    rich_analytics = service.get_rich_analytics(y, m, as_of_date=ref_date)
+    data_check_hints = service.get_data_check_hints(
+        y, m, as_of_date=ref_date, rich_analytics=rich_analytics
+    )
 
     return sanitize_payload(
         {
@@ -714,6 +718,8 @@ def get_dashboard(
             "ledger_summary": ledger_payload,
             "cash_three_layers": cash_layers,
             "category_analytics": service.get_category_analytics(y, m, as_of_date=ref_date),
+            "rich_analytics": rich_analytics,
+            "data_check_hints": data_check_hints,
             "charts": {
                 "daily": daily_rows,
                 "weekly": weekly_rows,
@@ -827,6 +833,12 @@ def get_category_analytics_endpoint(
         as_of_date=ref_date,
         months_back=months_back,
     )
+    rich_analytics = service.get_rich_analytics(y, m, as_of_date=ref_date)
+    data_check_hints = service.get_data_check_hints(
+        y, m, as_of_date=ref_date, rich_analytics=rich_analytics
+    )
+    analytics["rich_analytics"] = rich_analytics
+    analytics["data_check_hints"] = data_check_hints
     return sanitize_payload(analytics)
 
 

@@ -230,12 +230,68 @@ def quick_input_commit(
     raise ValidationError("Jenis catatan cepat harus pengeluaran, pemasukan, atau transfer.")
 
 
+_AUTO_BANK_EXPENSE_KEYWORDS: tuple[str, ...] = (
+    "biaya admin bulanan",
+    "biaya admin bank",
+    "biaya administrasi bank",
+    "biaya administrasi bulanan",
+    "biaya admin rekening",
+    "biaya admin otomatis",
+    "pajak bunga",
+    "pph bunga",
+)
+_AUTO_BANK_INCOME_SOURCES: frozenset[str] = frozenset(
+    {
+        "bunga",
+        "bunga bank",
+        "bunga tabungan",
+        "bunga harian",
+        "bunga bulanan",
+        "bunga rekening",
+        "pajak bunga",
+        "interest",
+        "bank interest",
+    }
+)
+_AUTO_BANK_INCOME_KEYWORDS: tuple[str, ...] = (
+    "bunga bank",
+    "bunga tabungan",
+    "bunga harian",
+    "bunga bulanan",
+    "bunga rekening",
+    "bunga otomatis",
+    "pajak bunga",
+    "pph bunga",
+    "interest credit",
+    "bank interest",
+)
+
+
+def _is_auto_bank_expense(tx, auto_linked_tx_ids: set[int]) -> bool:
+    if tx.id is not None and int(tx.id) in auto_linked_tx_ids:
+        return True
+    desc_l = (tx.description or "").strip().lower()
+    if "transfer" in desc_l:
+        return False
+    return any(kw in desc_l for kw in _AUTO_BANK_EXPENSE_KEYWORDS)
+
+
+def _is_auto_bank_income(inc) -> bool:
+    src_l = (inc.source or "").strip().lower()
+    if src_l in _AUTO_BANK_INCOME_SOURCES:
+        return True
+    hay = f"{inc.source or ''} {inc.notes or ''}".lower()
+    return any(kw in hay for kw in _AUTO_BANK_INCOME_KEYWORDS)
+
+
 @router.get("/transactions")
 def list_transactions(
     year: int | None = Query(default=None),
     month: int | None = Query(default=None),
     as_of_date: str | None = Query(default=None),
     category_id: int | None = Query(default=None),
+    account_id: int | None = Query(default=None),
+    hide_auto_bank: bool = Query(default=True),
     kind: str = Query(default="all"),
     search: str = Query(default=""),
     include_deleted: bool = Query(default=False),
@@ -249,37 +305,59 @@ def list_transactions(
     clean_kind = (kind or "all").strip().lower()
     q = search.strip().lower()
 
-    timeline_items: list[dict] = []
+    auto_linked_tx_ids: set[int] = set()
+    for lg in service.list_account_automation_logs(include_skipped=False):
+        if (
+            lg.status == "applied"
+            and lg.linked_transaction_id is not None
+            and month_start <= lg.effective_date <= month_end
+        ):
+            auto_linked_tx_ids.add(int(lg.linked_transaction_id))
 
-    # 1. Pengeluaran (`transactions`: budget harian, pos terkunci, reward)
+    timeline_items: list[dict] = []
+    hidden_auto_bank_count = 0
+
+    # 1. Pengeluaran (`transactions`: Harian & Non-Harian)
     txs = service.list_period_transactions(y, m, include_deleted=include_deleted)
     active_expense_rows = []
     for tx in txs:
+        if account_id is not None and tx.account_id != account_id:
+            continue
         if tx.deleted_at is None:
             active_expense_rows.append(tx)
         is_locked = getattr(tx, "locked_pocket_id", None) is not None
         is_special = getattr(tx, "category_budget_scope", "daily") == "special"
+        is_non_daily = bool(is_locked or tx.is_reward or is_special)
         if is_locked:
             entry_kind = "locked"
-            badge_label = f"Pos: {getattr(tx, 'locked_pocket_name', '') or 'Terkunci'}"
-            badge_tone = "blue"
+            badge_label = "Non-Harian"
+            badge_tone = "amber"
         elif tx.is_reward:
             entry_kind = "reward"
-            badge_label = "Di luar jatah harian"
+            badge_label = "Non-Harian"
             badge_tone = "amber"
         elif is_special:
             entry_kind = "special"
-            badge_label = "Budget Khusus"
+            badge_label = "Non-Harian"
             badge_tone = "amber"
         else:
             entry_kind = "budget"
-            badge_label = "Budget Harian"
+            badge_label = "Harian"
             badge_tone = "red"
 
         if category_id is not None and tx.category_id != category_id:
             continue
         if clean_kind == "expense":
             pass
+        elif clean_kind in ("non_daily", "special", "reward"):
+            if not is_non_daily:
+                continue
+        elif clean_kind in ("daily", "budget"):
+            if is_non_daily:
+                continue
+        elif clean_kind == "locked":
+            if not is_locked:
+                continue
         elif clean_kind != "all" and entry_kind != clean_kind:
             continue
 
@@ -298,10 +376,18 @@ def list_transactions(
             if q not in haystack:
                 continue
 
+        is_auto_bank = _is_auto_bank_expense(tx, auto_linked_tx_ids)
+        if hide_auto_bank and is_auto_bank:
+            hidden_auto_bank_count += 1
+            continue
+
         timeline_items.append(
             {
                 **ser,
                 "entry_kind": entry_kind,
+                "is_non_daily": is_non_daily,
+                "scope_label": "Non-Harian" if is_non_daily else "Harian",
+                "is_auto_bank": is_auto_bank,
                 "entity_type": "transaction",
                 "entity_id": tx.id,
                 "timeline_key": f"tx-{tx.id}",
@@ -319,6 +405,12 @@ def list_transactions(
     transfer_sum_d = []
     if category_id is None:
         for tr in transfers:
+            if (
+                account_id is not None
+                and tr.from_account_id != account_id
+                and tr.to_account_id != account_id
+            ):
+                continue
             amt = to_money_number(tr.amount)
             transfer_sum_d.append(amt)
             if clean_kind not in ("all", "transfer"):
@@ -357,6 +449,9 @@ def list_transactions(
                     "split_bill_id": None,
                     "description": desc,
                     "is_reward": False,
+                    "is_non_daily": False,
+                    "scope_label": "Transfer",
+                    "is_auto_bank": False,
                     "is_complete": True,
                     "is_deleted": False,
                     "deleted_at": None,
@@ -376,9 +471,12 @@ def list_transactions(
 
     # 3. Pemasukan (`income_entries`)
     incomes = service.list_period_incomes(y, m, include_deleted=include_deleted)
-    income_sum_d = [to_money_number(i.amount) for i in incomes if not i.is_deleted]
+    filtered_incomes = [
+        inc for inc in incomes if account_id is None or inc.account_id == account_id
+    ]
+    income_sum_d = [to_money_number(i.amount) for i in filtered_incomes if not i.is_deleted]
     if category_id is None:
-        for inc in incomes:
+        for inc in filtered_incomes:
             if clean_kind not in ("all", "income"):
                 continue
             inc_ser = serialize_income(inc)
@@ -395,6 +493,10 @@ def list_transactions(
                 ).lower()
                 if q not in haystack:
                     continue
+            is_auto_bank = _is_auto_bank_income(inc)
+            if hide_auto_bank and is_auto_bank:
+                hidden_auto_bank_count += 1
+                continue
             timeline_items.append(
                 {
                     **inc_ser,
@@ -406,6 +508,9 @@ def list_transactions(
                     "split_bill_id": None,
                     "description": desc,
                     "is_reward": False,
+                    "is_non_daily": False,
+                    "scope_label": "Pemasukan",
+                    "is_auto_bank": is_auto_bank,
                     "is_complete": True,
                     "deleted_at": None,
                     "entry_kind": "income",
@@ -427,6 +532,8 @@ def list_transactions(
         for r in service.list_reimbursements(include_deleted=False):
             for pay in getattr(r, "payments", []) or []:
                 if pay.account_id is None:
+                    continue
+                if account_id is not None and pay.account_id != account_id:
                     continue
                 if pay.payment_date < month_start or pay.payment_date > month_end:
                     continue
@@ -467,6 +574,9 @@ def list_transactions(
                         "split_bill_id": None,
                         "description": f"{cp_name}: {desc}",
                         "is_reward": False,
+                        "is_non_daily": False,
+                        "scope_label": "Pelunasan",
+                        "is_auto_bank": False,
                         "is_complete": True,
                         "is_deleted": False,
                         "deleted_at": None,
@@ -492,7 +602,7 @@ def list_transactions(
         reverse=True,
     )
 
-    # Total pengeluaran harian TIDAK pernah tercemar pokok Transfer, Pemasukan, atau Pelunasan
+    # Total pengeluaran harian TIDAK pernah tercemar pokok Transfer, Pemasukan, Pelunasan, atau penyaringan tampilan
     core_sum = sum_money(
         t.amount
         for t in active_expense_rows
@@ -501,6 +611,24 @@ def list_transactions(
     reward_sum = sum_money(t.amount for t in active_expense_rows if t.is_reward)
     locked_sum = sum_money(
         t.amount for t in active_expense_rows if getattr(t, "locked_pocket_id", None) is not None
+    )
+    daily_sum = sum_money(
+        t.amount
+        for t in active_expense_rows
+        if not (
+            t.is_reward
+            or getattr(t, "locked_pocket_id", None) is not None
+            or getattr(t, "category_budget_scope", "daily") == "special"
+        )
+    )
+    non_daily_sum = sum_money(
+        t.amount
+        for t in active_expense_rows
+        if (
+            t.is_reward
+            or getattr(t, "locked_pocket_id", None) is not None
+            or getattr(t, "category_budget_scope", "daily") == "special"
+        )
     )
     total_sum = sum_money((core_sum, reward_sum, locked_sum))
     transfer_total = sum_money(transfer_sum_d)
@@ -514,11 +642,16 @@ def list_transactions(
             "year": y,
             "month": m,
             "period_closed": period_closed,
+            "hidden_auto_bank_count": hidden_auto_bank_count,
             "totals": {
                 "count": active_timeline_count,
                 "expense_count": len(active_expense_rows),
                 "core_budget_expense": core_sum,
                 "core_budget_expense_formatted": format_rupiah(core_sum),
+                "daily_expense": daily_sum,
+                "daily_expense_formatted": format_rupiah(daily_sum),
+                "non_daily_expense": non_daily_sum,
+                "non_daily_expense_formatted": format_rupiah(non_daily_sum),
                 "reward_expense": reward_sum,
                 "reward_expense_formatted": format_rupiah(reward_sum),
                 "locked_pocket_expense": locked_sum,
@@ -602,9 +735,13 @@ def update_transaction(
         service, tx_id, action="update", default_reason="update_transaction"
     )
     locked_pocket_arg = (
-        body.locked_pocket_id
-        if "locked_pocket_id" in body.model_fields_set
-        else _KEEP_EXISTING
+        None
+        if body.clear_locked_pocket
+        else (
+            body.locked_pocket_id
+            if "locked_pocket_id" in body.model_fields_set
+            else _KEEP_EXISTING
+        )
     )
     updated = service.update_expense(
         tx_id,
@@ -616,6 +753,7 @@ def update_transaction(
         is_complete=bool(body.is_complete),
         account_id=body.account_id,
         locked_pocket_id=locked_pocket_arg,
+        clear_locked_pocket=bool(body.clear_locked_pocket),
     )
     trigger_sheets_sync_after_write(service, reason=sync_reason)
     msg = (
@@ -627,6 +765,27 @@ def update_transaction(
         {
             "transaction": serialize_transaction(updated),
             "message": msg,
+        }
+    )
+
+
+@router.post("/transactions/{transaction_id}/mark-non-daily")
+def mark_transaction_non_daily_endpoint(
+    transaction_id: int,
+    service: BudgetControlService = Depends(get_service),
+) -> dict:
+    sync_reason, _ = _resolve_tx_sync_reason(
+        service, transaction_id, action="update", default_reason="update_transaction"
+    )
+    try:
+        updated = service.mark_transaction_non_daily(transaction_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    trigger_sheets_sync_after_write(service, reason=sync_reason)
+    return sanitize_payload(
+        {
+            "transaction": serialize_transaction(updated),
+            "message": "Dipindahkan ke Non-Harian. Jatah hari ini diperbarui.",
         }
     )
 

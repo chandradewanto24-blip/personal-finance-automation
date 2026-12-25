@@ -55,6 +55,7 @@ class TransactionUpdateRequest(BaseModel):
     category_id: int | None = None
     account_id: int | None = None
     locked_pocket_id: int | None = None
+    clear_locked_pocket: bool = False
     description: str = ""
     is_reward: bool = False
     is_complete: bool = True

@@ -121,6 +121,9 @@ def _serialize_calendar_weeks(
                     tooltip = f"{iso} | Belum berjalan | Jatah dasar {format_rupiah(base_val)}"
 
             locked_val = to_money_number(getattr(cell, "locked_pocket_spending_today", 0))
+            non_daily_val = to_money_number(
+                to_money_decimal(rew_val) + to_money_decimal(locked_val)
+            )
             is_after_cutoff = bool(getattr(cell, "is_after_cutoff", False))
             show_month_badge = bool(
                 is_cross_month and (cell.target_date == period_start or cell.target_date.day == 1)
@@ -153,6 +156,9 @@ def _serialize_calendar_weeks(
                     "closing_rollover": roll_val if period_exists else 0,
                     "reward_spending_today": rew_val,
                     "locked_pocket_spending_today": locked_val,
+                    "non_daily_spent": non_daily_val,
+                    "non_daily_spent_formatted": format_rupiah(non_daily_val),
+                    "has_non_daily": bool(non_daily_val > 0),
                     "has_reward": bool(rew_val > 0),
                     "tx_count": tx_counts.get(iso, 0),
                     "income_count": inc_counts.get(iso, 0),
@@ -356,19 +362,33 @@ def get_calendar_day(
             source_incomes = []
 
     day_expenses = []
+    daily_expenses = []
+    non_daily_expenses = []
     special_day_total_d = Decimal("0.00")
+    non_daily_day_total_d = Decimal("0.00")
     for tx in source_txs:
         if tx.transaction_date != picked:
             continue
         is_special_tx = bool(
             tx.is_reward or getattr(tx, "category_budget_scope", "daily") == "special"
         )
+        is_non_daily_tx = bool(
+            is_special_tx or getattr(tx, "locked_pocket_id", None) is not None
+        )
         if is_special_tx and tx.transaction_type == "expense":
             special_day_total_d += to_money_decimal(tx.amount)
+        if is_non_daily_tx and tx.transaction_type == "expense":
+            non_daily_day_total_d += to_money_decimal(tx.amount)
         item = serialize_transaction(tx)
         item["is_special_budget"] = is_special_tx
         item["special_budget_label"] = "Budget Khusus" if is_special_tx else ""
+        item["is_non_daily"] = is_non_daily_tx
+        item["scope_label"] = "Non-Harian" if is_non_daily_tx else "Harian"
         day_expenses.append(item)
+        if is_non_daily_tx:
+            non_daily_expenses.append(item)
+        else:
+            daily_expenses.append(item)
     day_incomes = [
         serialize_income(inc)
         for inc in source_incomes
@@ -414,6 +434,8 @@ def get_calendar_day(
                 "reward_formatted": format_rupiah(rew_v),
                 "special_budget_spending_today": to_money_number(special_day_total_d),
                 "special_budget_spending_formatted": format_rupiah(special_day_total_d),
+                "non_daily_spent": to_money_number(non_daily_day_total_d),
+                "non_daily_spent_formatted": format_rupiah(non_daily_day_total_d),
                 "locked_pocket_spending_today": locked_v,
                 "locked_pocket_formatted": format_rupiah(locked_v),
                 "closing_rollover": close_roll_v,
@@ -423,6 +445,8 @@ def get_calendar_day(
                 "guardrail_message": sanitize_copy(day.guardrail_message) if day.guardrail_message else None,
             },
             "expenses": day_expenses,
+            "daily_expenses": daily_expenses,
+            "non_daily_expenses": non_daily_expenses,
             "incomes": day_incomes,
         }
     )
