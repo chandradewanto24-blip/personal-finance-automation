@@ -6,7 +6,8 @@ from collections.abc import Sequence
 from datetime import date
 
 from models.domain import BudgetPeriod
-from utils.formatting import format_month_year
+from utils.date_utils import resolve_period_date_range
+from utils.formatting import format_month_year, format_period_range_short
 
 
 def resolve_default_active_period(
@@ -16,10 +17,24 @@ def resolve_default_active_period(
     """Memilih periode default saat aplikasi dibuka.
 
     Prioritas:
-    1. Periode `open` (belum ditutup) terbaru berdasarkan (tahun, bulan).
-    2. Periode tersimpan terbaru (jika semuanya sudah ditutup).
-    3. Bulan berjalan dari `today` (jika belum ada periode sama sekali).
+    1. Periode tersimpan yang rentang tanggal [start_date, end_date]-nya mengandung `today`
+       (prioritaskan yang masih terbuka, lalu (tahun, bulan) terbaru bila ada lebih dari satu).
+    2. Periode `open` (belum ditutup) terbaru berdasarkan (tahun, bulan).
+    3. Periode tersimpan terbaru (jika semuanya sudah ditutup).
+    4. Bulan berjalan dari `today` (jika belum ada periode sama sekali).
     """
+    matching: list[BudgetPeriod] = []
+    for p in periods:
+        p_start, p_end = resolve_period_date_range(
+            p.year, p.month, p.effective_start_date, p.effective_end_date
+        )
+        if p_start <= today <= p_end:
+            matching.append(p)
+    if matching:
+        matching_open = [p for p in matching if not p.period_closed]
+        chosen = max(matching_open or matching, key=lambda p: (p.year, p.month))
+        return chosen.year, chosen.month
+
     open_periods = sorted(
         (p for p in periods if not p.period_closed),
         key=lambda p: (p.year, p.month),
@@ -51,17 +66,21 @@ def format_period_option(
     periods: Sequence[BudgetPeriod],
     today: date,
 ) -> str:
-    """Label dropdown, contoh: `November 2026 (Aktif)`, `Oktober 2026 (Tertutup)`."""
+    """Label dropdown, contoh: `November 2026 (Aktif)`, `26 Des - 24 Jan 2027 (Aktif)`."""
     year, month = year_month
     by_ym = {(p.year, p.month): p for p in periods}
     active_ym = resolve_default_active_period(periods, today)
     period = by_ym.get(year_month)
     if period is None:
-        status = "Belum Diatur"
-    elif period.period_closed:
+        return f"{format_month_year(year, month)} (Belum Diatur)"
+    p_start, p_end = resolve_period_date_range(
+        period.year, period.month, period.effective_start_date, period.effective_end_date
+    )
+    label_base = format_period_range_short(p_start, p_end)
+    if period.period_closed:
         status = "Tertutup"
     elif year_month == active_ym:
         status = "Aktif"
     else:
         status = "Terbuka"
-    return f"{format_month_year(year, month)} ({status})"
+    return f"{label_base} ({status})"

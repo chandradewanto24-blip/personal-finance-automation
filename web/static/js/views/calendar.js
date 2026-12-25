@@ -59,7 +59,26 @@ export async function renderCalendarView(container, app, { embeddedInBudget = fa
     .map((wd) => `<div class="cal-weekday">${escapeHtml(wd)}</div>`)
     .join("");
 
-  const cellsHtml = data.weeks
+  const activeWeeksRaw =
+    Array.isArray(data.active_weeks) && data.active_weeks.length ? data.active_weeks : data.weeks;
+  const activeWeeks = activeWeeksRaw
+    .map((week) =>
+      week.map((cell) => {
+        if (!cell) return null;
+        if (cell.is_before_cutoff || cell.is_after_cutoff || cell.status_code === "cutoff") {
+          return null;
+        }
+        return cell;
+      })
+    )
+    .filter((week) => week.some((cell) => cell !== null));
+
+  const activeDaysTotal = Number(data.active_days_count || dyn.active_days_count || 0);
+  const rangeHeading = data.period_range_label
+    ? `${data.period_range_label}${activeDaysTotal > 0 ? ` (${activeDaysTotal} hari aktif)` : ""}`
+    : data.month_label;
+
+  const cellsHtml = activeWeeks
     .flat()
     .map((cell) => {
       if (!cell) return '<div class="cal-empty" aria-hidden="true"></div>';
@@ -68,19 +87,26 @@ export async function renderCalendarView(container, app, { embeddedInBudget = fa
       if (cell.is_custom_override) classes.push("is-custom-override");
       if (multiSelectMode && selectedSet.has(cell.date)) classes.push("is-multi-selected");
       else if (!multiSelectMode && state.selectedCalDate === cell.date) classes.push("is-selected");
+      const monthShortLabel = cell.month_short || "";
+      const cellYear = cell.year || data.year;
+      const monthBadge =
+        cell.show_month_badge && monthShortLabel
+          ? `<span class="cal-month-badge">${escapeHtml(monthShortLabel)}</span>`
+          : "";
 
       return `
         <button
           type="button"
           class="${classes.join(" ")}"
           data-date="${escapeHtml(cell.date)}"
-          data-cutoff="${cell.is_before_cutoff || cell.is_after_cutoff ? "1" : "0"}"
+          data-cutoff="0"
           title="${escapeHtml(cell.tooltip)}"
-          aria-label="Tanggal ${cell.day} ${escapeHtml(data.month_label)}, ${escapeHtml(cell.status_label)}, ${escapeHtml(cell.primary_text)}${cell.is_custom_override ? ", jatah custom" : ""}"
+          aria-label="Tanggal ${cell.day} ${escapeHtml(monthShortLabel)} ${escapeHtml(cellYear)}, ${escapeHtml(cell.status_label)}, ${escapeHtml(cell.primary_text)}${cell.is_custom_override ? ", jatah custom" : ""}"
         >
           <div class="cal-cell-top">
             <span class="cal-day-num">
               ${cell.day}
+              ${monthBadge}
               ${cell.is_custom_override ? '<span class="cal-custom-dot" title="Jatah harian custom">Custom</span>' : ""}
               ${cell.has_reward ? '<span class="cal-star" title="Ada pengeluaran Reward">★</span>' : ""}
             </span>
@@ -102,7 +128,7 @@ export async function renderCalendarView(container, app, { embeddedInBudget = fa
         ? ""
         : `<div class="page-header">
             <div>
-              <h1>Kalender Budget ${escapeHtml(data.month_label)}</h1>
+              <h1>Kalender Budget ${escapeHtml(rangeHeading)}</h1>
               <p class="page-header-sub">Ketuk tanggal untuk melihat detail, rollover, dan jatah harian custom.</p>
             </div>
             <span class="${badgeClass(!data.period_exists ? "yellow" : stats.over_days === 0 ? "green" : "yellow")}">
@@ -124,7 +150,8 @@ export async function renderCalendarView(container, app, { embeddedInBudget = fa
       <div class="card-title-row" style="margin-bottom:10px;">
         <div>
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-            <h2>Jatah Harian Dinamis (${escapeHtml(data.month_label)})</h2>
+            <h2>Kalender & Jatah Harian</h2>
+            <span class="badge badge-neutral">${escapeHtml(rangeHeading)}</span>
             <span class="${badgeClass(!data.period_exists ? "yellow" : stats.over_days === 0 ? "green" : "yellow")}">${escapeHtml(adherenceText)}</span>
             ${
               dyn.override_count > 0
@@ -133,7 +160,7 @@ export async function renderCalendarView(container, app, { embeddedInBudget = fa
             }
           </div>
           <p class="text-muted" style="font-size:0.78rem;margin:2px 0 0;">
-            Ubah jatah pada tanggal tertentu atau aktifkan pilih banyak tanggal. Sisa target bulanan otomatis dibagi rata ke hari lain.
+            Ubah jatah pada tanggal tertentu atau aktifkan pilih banyak tanggal. Sisa target periode otomatis dibagi rata ke hari lain.
           </p>
         </div>
         <div class="cal-dynamic-actions">
@@ -337,7 +364,11 @@ export async function renderCalendarView(container, app, { embeddedInBudget = fa
 function openWeekdayWeekendPresetDrawer(calData, calContainer, app, embeddedInBudget) {
   const { state } = app;
   const dyn = calData.dynamic_plan || {};
-  const allCells = calData.weeks.flat().filter((c) => c && !c.is_before_cutoff && !c.is_after_cutoff);
+  const sourceWeeks =
+    Array.isArray(calData.active_weeks) && calData.active_weeks.length
+      ? calData.active_weeks
+      : calData.weeks;
+  const allCells = sourceWeeks.flat().filter((c) => c && !c.is_before_cutoff && !c.is_after_cutoff && c.status_code !== "cutoff");
   let wdCount = 0;
   let weCount = 0;
   for (const c of allCells) {

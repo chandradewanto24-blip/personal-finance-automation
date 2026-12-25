@@ -433,6 +433,10 @@ class SQLiteCategoryRepository(CategoryRepository):
                 "UPDATE transactions SET category_id = NULL WHERE category_id = ? AND deleted_at IS NOT NULL;",
                 (category_id,),
             )
+            conn.execute(
+                "DELETE FROM budget_allocations WHERE category_id = ?;",
+                (category_id,),
+            )
             cursor = conn.execute(
                 "DELETE FROM categories WHERE id = ?;", (category_id,)
             )

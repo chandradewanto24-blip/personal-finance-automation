@@ -12,12 +12,19 @@ from utils.budget_calendar import (
     format_rupiah_short,
     format_signed_compact,
 )
-from utils.date_utils import resolve_effective_end_date, resolve_effective_start_date
+from utils.date_utils import (
+    get_month_date_range,
+    resolve_effective_end_date,
+    resolve_effective_start_date,
+    resolve_period_date_range,
+)
 from utils.formatting import (
     format_indonesian_date,
     format_month_year,
     format_pacing_index,
     format_percentage,
+    format_period_range_full,
+    format_period_range_short,
     format_rupiah,
     format_signed_rupiah,
     to_money_decimal,
@@ -163,11 +170,18 @@ def get_dashboard(
     locked_exp_v = to_money_number(getattr(ms, "locked_pocket_expense", 0))
     eff_start_dt = getattr(bp, "effective_start_date", None)
     eff_end_dt = getattr(bp, "effective_end_date", None)
+    p_start_dt, p_end_dt = resolve_period_date_range(ms.year, ms.month, eff_start_dt, eff_end_dt)
+    m_start_dt, m_end_dt = get_month_date_range(ms.year, ms.month)
+    is_cross_month = p_start_dt < m_start_dt or p_end_dt > m_end_dt
     active_days_val = int(getattr(ms, "active_days_in_month", 0) or ms.total_days_in_month)
     monthly_summary_payload = {
         "year": ms.year,
         "month": ms.month,
-        "month_label": format_month_year(ms.year, ms.month),
+        "month_label": format_period_range_short(p_start_dt, p_end_dt),
+        "period_start": p_start_dt.isoformat(),
+        "period_end": p_end_dt.isoformat(),
+        "period_range_label": format_period_range_full(p_start_dt, p_end_dt),
+        "is_cross_month": is_cross_month,
         "period_status": ms.period_status,
         "effective_start_date": eff_start_dt.isoformat() if eff_start_dt else None,
         "effective_start_date_label": format_indonesian_date(eff_start_dt) if eff_start_dt else "",
@@ -296,7 +310,11 @@ def get_dashboard(
             {
                 "week_number": int(w.week_number),
                 "label": f"Minggu {w.week_number}",
-                "date_range": f"{w.start_date.day} - {w.end_date.day} {format_month_year(w.end_date.year, w.end_date.month)}",
+                "date_range": (
+                    format_period_range_short(w.start_date, w.end_date)
+                    if (w.start_date.year, w.start_date.month) != (w.end_date.year, w.end_date.month)
+                    else f"{w.start_date.day} - {w.end_date.day} {format_month_year(w.end_date.year, w.end_date.month)}"
+                ),
                 "start_date": w.start_date.isoformat(),
                 "end_date": w.end_date.isoformat(),
                 "days_in_week": int(w.days_in_week),

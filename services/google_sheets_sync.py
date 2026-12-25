@@ -364,6 +364,7 @@ REASON_TABS_MAP: dict[str, tuple[str, ...]] = {
     "close_period": (TAB_SUMMARY, TAB_CALENDAR, TAB_SETTINGS),
     "reopen_period": (TAB_SUMMARY, TAB_CALENDAR, TAB_SETTINGS),
     "save_budget_planner": (TAB_SUMMARY, TAB_CALENDAR, TAB_SETTINGS, TAB_BUDGET_ALLOC),
+    "start_new_period": (TAB_SETTINGS, TAB_BUDGET_ALLOC, TAB_SUMMARY, TAB_CALENDAR),
     "save_daily_overrides": (TAB_SUMMARY, TAB_CALENDAR, TAB_BUDGET_ALLOC),
     "save_defaults": (TAB_SETTINGS,),
     "ai_config": (TAB_SETTINGS,),
@@ -373,7 +374,7 @@ REASON_TABS_MAP: dict[str, tuple[str, ...]] = {
     "recurring_record": (TAB_SUMMARY, TAB_CALENDAR, TAB_TRANSACTIONS, TAB_ACCOUNTS, TAB_SETTINGS, TAB_LOCKED_POCKETS),
     "create_category": (TAB_SETTINGS,),
     "update_category": (TAB_SETTINGS, TAB_TRANSACTIONS),
-    "delete_category": (TAB_SETTINGS,),
+    "delete_category": (TAB_SETTINGS, TAB_BUDGET_ALLOC),
     "category_keywords": (TAB_SETTINGS,),
     "update_transaction_category": (TAB_SUMMARY, TAB_CALENDAR, TAB_TRANSACTIONS, TAB_ACCOUNTS),
     "locked_pocket": (TAB_LOCKED_POCKETS, TAB_SUMMARY),
@@ -1762,11 +1763,7 @@ def _parse_settings_sheet(rows: list[list[str]]) -> tuple[list[dict[str, Any]], 
             funding_mode = "accounts" if fmode_raw == "accounts" else "manual"
             eff_start = _parse_date_cell(row[13] if len(row) > 13 else "")
             eff_end = _parse_date_cell(row[14] if len(row) > 14 else "")
-            if eff_end is not None and (
-                eff_end.year != year
-                or eff_end.month != month
-                or (eff_start is not None and eff_end < eff_start)
-            ):
+            if eff_start is not None and eff_end is not None and eff_end < eff_start:
                 eff_end = None
             periods.append(
                 {
@@ -3008,6 +3005,12 @@ def pull_from_sheets(
                         for default_name, _ in DEFAULT_CATEGORIES:
                             svc.create_category(default_name)
 
+                    synced_cats_by_lower: dict[str, int] = {
+                        c.name.lower(): int(c.id)
+                        for c in svc.list_categories(active_only=False)
+                        if c.id is not None
+                    }
+
                     # 1b. Sinkronisasi Kamus Keyword
                     if svc.keyword_repo is not None and parsed_keywords:
                         kw_cat_map = {
@@ -3048,6 +3051,7 @@ def pull_from_sheets(
                             funding_mode=p_info.get("funding_mode", "manual"),
                             effective_start_date=p_info.get("effective_start_date"),
                             effective_end_date=p_info.get("effective_end_date"),
+                            skip_overlap_check=True,
                         )
                         if p_info["period_closed"]:
                             closed_periods.append((p_info["year"], p_info["month"]))
@@ -3228,7 +3232,14 @@ def pull_from_sheets(
                     if svc.planner_repo is not None:
                         allocs_by_ym: dict[tuple[int, int], list[BudgetAllocation]] = {}
                         for al in parsed_allocs:
-                            cat_id = _ensure_category_id(al["category"])
+                            if parsed_categories:
+                                al_key = _clean_text(al["category"]).lower()
+                                cat_id_opt = synced_cats_by_lower.get(al_key)
+                                if cat_id_opt is None:
+                                    continue
+                                cat_id = cat_id_opt
+                            else:
+                                cat_id = _ensure_category_id(al["category"])
                             allocs_by_ym.setdefault((al["year"], al["month"]), []).append(
                                 BudgetAllocation(
                                     id=None,

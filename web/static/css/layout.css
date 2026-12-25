@@ -345,6 +345,24 @@
   min-width: 0;
 }
 
+.period-picker-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.period-new-btn {
+  white-space: nowrap;
+  flex-shrink: 0;
+  height: 36px;
+}
+
+.period-new-label-mobile {
+  display: none;
+}
+
 .control-select,
 .control-date {
   height: 36px;
@@ -631,6 +649,33 @@
     grid-template-columns: minmax(0, 1fr) auto;
     gap: 8px;
     align-items: center;
+  }
+
+  .period-picker-group {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 44px;
+    gap: 6px;
+    width: 100%;
+    min-width: 0;
+  }
+
+  .period-new-btn {
+    width: 44px;
+    min-width: 44px;
+    height: 44px;
+    min-height: 44px;
+    padding: 0;
+    justify-content: center;
+    font-size: 1.15rem;
+    font-weight: 700;
+  }
+
+  .period-new-label-desktop {
+    display: none;
+  }
+
+  .period-new-label-mobile {
+    display: inline;
   }
 
   .control-select {

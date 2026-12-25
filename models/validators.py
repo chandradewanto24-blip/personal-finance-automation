@@ -8,7 +8,7 @@ Aturan utama:
 from __future__ import annotations
 
 from decimal import Decimal
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 import re
 from typing import Any
 
@@ -20,7 +20,7 @@ from config.settings import (
     ALLOWED_REIMBURSEMENT_DIRECTIONS,
     VALIDATION_LIMITS,
 )
-from utils.date_utils import get_today_wib
+from utils.date_utils import get_month_date_range, get_today_wib
 from utils.formatting import (
     MoneyAmount,
     parse_nominal_decimal,
@@ -221,22 +221,51 @@ def validate_budget_period_input(
 
     clean_eff_start: date | None = None
     if effective_start_date is not None and str(effective_start_date).strip():
-        clean_eff_start = validate_date_value(effective_start_date, "Tanggal mulai efektif")
-        if clean_eff_start.year != year or clean_eff_start.month != month:
+        clean_eff_start = validate_date_value(effective_start_date, "Tanggal mulai periode")
+        if (
+            clean_eff_start.year < VALIDATION_LIMITS.min_year
+            or clean_eff_start.year > VALIDATION_LIMITS.max_year
+        ):
             raise ValidationError(
-                "Tanggal mulai efektif (cutoff) harus berada di dalam bulan dan tahun periode ini."
+                f"Tahun tanggal mulai periode harus antara {VALIDATION_LIMITS.min_year} dan {VALIDATION_LIMITS.max_year}."
             )
 
     clean_eff_end: date | None = None
     if effective_end_date is not None and str(effective_end_date).strip():
-        clean_eff_end = validate_date_value(effective_end_date, "Tanggal akhir efektif")
-        if clean_eff_end.year != year or clean_eff_end.month != month:
+        clean_eff_end = validate_date_value(effective_end_date, "Tanggal akhir periode")
+        if (
+            clean_eff_end.year < VALIDATION_LIMITS.min_year
+            or clean_eff_end.year > VALIDATION_LIMITS.max_year
+        ):
             raise ValidationError(
-                "Tanggal akhir efektif (cutoff) harus berada di dalam bulan dan tahun periode ini."
+                f"Tahun tanggal akhir periode harus antara {VALIDATION_LIMITS.min_year} dan {VALIDATION_LIMITS.max_year}."
             )
-        if clean_eff_start is not None and clean_eff_end < clean_eff_start:
+
+    month_start, month_end = get_month_date_range(year, month)
+    resolved_start = clean_eff_start if clean_eff_start is not None else month_start
+    resolved_end = clean_eff_end if clean_eff_end is not None else month_end
+    if resolved_end < resolved_start:
+        raise ValidationError(
+            "Tanggal akhir periode tidak boleh lebih awal dari tanggal mulai periode."
+        )
+    duration_days = (resolved_end - resolved_start).days + 1
+    if duration_days < 1 or duration_days > 62:
+        raise ValidationError(
+            f"Durasi periode harus antara 1 sampai 62 hari (saat ini {duration_days} hari)."
+        )
+    if clean_eff_start is not None or clean_eff_end is not None:
+        target_ym = year * 12 + (month - 1)
+        start_ym = resolved_start.year * 12 + (resolved_start.month - 1)
+        end_ym = resolved_end.year * 12 + (resolved_end.month - 1)
+        mid_date = resolved_start + timedelta(days=(resolved_end - resolved_start).days // 2)
+        mid_ym = mid_date.year * 12 + (mid_date.month - 1)
+        if not (
+            abs(start_ym - target_ym) <= 1
+            or abs(end_ym - target_ym) <= 1
+            or abs(mid_ym - target_ym) <= 1
+        ):
             raise ValidationError(
-                "Tanggal akhir efektif (cutoff) tidak boleh lebih awal dari tanggal mulai efektif."
+                "Rentang tanggal periode terlalu jauh dari bulan slot yang dipilih (maksimal selisih 1 bulan)."
             )
 
     return {

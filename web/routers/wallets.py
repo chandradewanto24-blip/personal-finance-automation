@@ -77,10 +77,10 @@ def get_wallets(
     ledger_payload = serialize_ledger_summary(ledger)
     ledger_payload["accounts"] = attach_account_cash_breakdown(ledger_payload["accounts"], cash_layers)
 
-    incomes = service.list_month_incomes(y, m, include_deleted=False)
+    incomes = service.list_period_incomes(y, m, include_deleted=False)
     incomes.sort(key=lambda i: (i.entry_date, i.id or 0), reverse=True)
 
-    start_d, end_d = get_month_date_range(y, m)
+    start_d, end_d = service.get_period_date_range(y, m)
     month_transfers = service.list_transfers(start_date=start_d, end_date=end_d)
     all_transfers = service.list_transfers()
     transfers = month_transfers if month_transfers else all_transfers[:20]

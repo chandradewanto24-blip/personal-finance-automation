@@ -244,7 +244,7 @@ def list_transactions(
     y, m, _ = resolve_period_and_date(service, year=year, month=month, as_of_date=as_of_date)
     period = service.get_budget_period(y, m)
     period_closed = bool(period is not None and period.period_closed)
-    month_start, month_end = get_month_date_range(y, m)
+    month_start, month_end = service.get_period_date_range(y, m)
 
     clean_kind = (kind or "all").strip().lower()
     q = search.strip().lower()
@@ -252,7 +252,7 @@ def list_transactions(
     timeline_items: list[dict] = []
 
     # 1. Pengeluaran (`transactions`: budget harian, pos terkunci, reward)
-    txs = service.list_month_transactions(y, m, include_deleted=include_deleted)
+    txs = service.list_period_transactions(y, m, include_deleted=include_deleted)
     active_expense_rows = []
     for tx in txs:
         if tx.deleted_at is None:
@@ -375,7 +375,7 @@ def list_transactions(
             )
 
     # 3. Pemasukan (`income_entries`)
-    incomes = service.list_month_incomes(y, m, include_deleted=include_deleted)
+    incomes = service.list_period_incomes(y, m, include_deleted=include_deleted)
     income_sum_d = [to_money_number(i.amount) for i in incomes if not i.is_deleted]
     if category_id is None:
         for inc in incomes:

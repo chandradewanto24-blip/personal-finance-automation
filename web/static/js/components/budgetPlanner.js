@@ -41,10 +41,12 @@ export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = 
     : Object.entries(rawPresets || {}).map(([key, val]) => ({ key, ...(val || {}) }));
 
   function calcActiveDays() {
-    const totalDays = Number(data.days_in_month || 30);
-    const startDay = effStartDate ? Number(effStartDate.split("-")[2] || 1) : 1;
-    const endDay = effEndDate ? Number(effEndDate.split("-")[2] || totalDays) : totalDays;
-    return Math.max(1, endDay - startDay + 1);
+    const sIso = effStartDate || minDate;
+    const eIso = effEndDate || maxDate;
+    const sMs = Date.parse(`${sIso}T12:00:00Z`);
+    const eMs = Date.parse(`${eIso}T12:00:00Z`);
+    if (!Number.isFinite(sMs) || !Number.isFinite(eMs) || eMs < sMs) return 1;
+    return Math.max(1, Math.floor((eMs - sMs) / 86400000) + 1);
   }
 
   function freeBaseOfSource(s) {
@@ -92,28 +94,31 @@ export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = 
         <div>
           <h2>Atur Budget (${escapeHtml(data.month_label)})</h2>
           <p class="text-muted" style="font-size:0.8rem;margin:2px 0 0;">
-            Atur target Budget Harian bulanan dan nominal opsional Budget Khusus yang tidak memotong jatah harian.
+            Atur target Budget Harian, rentang periode bebas lintas bulan, dan nominal opsional Budget Khusus.
           </p>
         </div>
-        <span class="badge ${isClosed ? "badge-neutral" : data.period_exists ? "badge-green" : "badge-yellow"}">
-          ${isClosed ? "Periode Tertutup" : data.period_exists ? "Aktif" : "Belum Diatur"}
-        </span>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <button type="button" class="btn btn-subtle btn-sm" id="${idPrefix}-start-new-period">+ Mulai Periode Baru</button>
+          <span class="badge ${isClosed ? "badge-neutral" : data.period_exists ? "badge-green" : "badge-yellow"}">
+            ${isClosed ? "Periode Tertutup" : data.period_exists ? "Aktif" : "Belum Diatur"}
+          </span>
+        </div>
       </div>
 
       ${isClosed ? '<div class="callout" style="margin-bottom:12px;">Periode ini sudah ditutup. Buka kembali periode di tab Analitik untuk mengubah alokasi.</div>' : ""}
 
       <div class="form-grid" style="margin-bottom:14px;">
         <div class="field">
-          <label for="${idPrefix}-eff-start">Cutoff Mulai (Opsional)</label>
-          <input id="${idPrefix}-eff-start" type="date" class="input" min="${minDate}" max="${maxDate}" value="${escapeHtml(effStartDate)}" ${isClosed ? "disabled" : ""} />
+          <label for="${idPrefix}-eff-start">Mulai Periode (Opsional)</label>
+          <input id="${idPrefix}-eff-start" type="date" class="input" value="${escapeHtml(effStartDate)}" ${isClosed ? "disabled" : ""} />
         </div>
         <div class="field">
-          <label for="${idPrefix}-eff-end">Cutoff Akhir (Opsional)</label>
-          <input id="${idPrefix}-eff-end" type="date" class="input" min="${escapeHtml(effStartDate || minDate)}" max="${maxDate}" value="${escapeHtml(effEndDate)}" ${isClosed ? "disabled" : ""} />
+          <label for="${idPrefix}-eff-end">Akhir Periode (Opsional)</label>
+          <input id="${idPrefix}-eff-end" type="date" class="input" ${effStartDate ? `min="${escapeHtml(effStartDate)}"` : ""} value="${escapeHtml(effEndDate)}" ${isClosed ? "disabled" : ""} />
         </div>
         <div class="field field-full" style="margin-top:-6px;">
           <div class="form-hint" id="${idPrefix}-active-days-note">
-            ${calcActiveDays()} hari aktif dari ${data.days_in_month} hari (kosong = tanggal 1 sampai akhir bulan).
+            ${calcActiveDays()} hari aktif (kosong = tanggal 1 sampai akhir bulan; bebas lintas bulan).
           </div>
         </div>
         <div class="field field-full">
@@ -241,7 +246,7 @@ export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = 
   function updateSummaryAndCatRows() {
     const activeDays = calcActiveDays();
     if (activeDaysNote) {
-      activeDaysNote.textContent = `${activeDays} hari aktif dari ${data.days_in_month} hari (kosong = tanggal 1 sampai akhir bulan).`;
+      activeDaysNote.textContent = `${activeDays} hari aktif (kosong = tanggal 1 sampai akhir bulan; bebas lintas bulan).`;
     }
     const monthlyTot = Math.round(currentMonthlyTotal() * 100) / 100;
     const specialTot = Math.round(calcSpecialAllocated() * 100) / 100;
@@ -464,10 +469,15 @@ export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = 
     });
   });
 
+  container.querySelector(`#${idPrefix}-start-new-period`)?.addEventListener("click", () => {
+    app.openStartNewPeriod?.();
+  });
+
   effInput?.addEventListener("change", () => {
     effStartDate = effInput.value || "";
     if (effEndInput) {
-      effEndInput.min = effStartDate || minDate;
+      if (effStartDate) effEndInput.min = effStartDate;
+      else effEndInput.removeAttribute("min");
     }
     syncAutoDailyInput();
     updateSummaryAndCatRows();
@@ -584,7 +594,7 @@ export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = 
       return;
     }
     if (effStartDate && effEndDate && effEndDate < effStartDate) {
-      showToast("Cutoff Akhir tidak boleh lebih awal dari Cutoff Mulai.", { type: "error" });
+      showToast("Akhir Periode tidak boleh lebih awal dari Mulai Periode.", { type: "error" });
       return;
     }
     const dailyTotalPct = catList.reduce(

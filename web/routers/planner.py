@@ -10,7 +10,15 @@ from fastapi import APIRouter, Depends, Query
 from config.settings import ACCOUNT_TYPE_LABELS
 from services.budget_service import BudgetControlService, _KEEP_EXISTING
 from utils.date_utils import get_today_wib
-from utils.formatting import format_month_year, format_rupiah, format_signed_rupiah, sum_money, to_money_number
+from utils.formatting import (
+    format_month_year,
+    format_period_range_full,
+    format_period_range_short,
+    format_rupiah,
+    format_signed_rupiah,
+    sum_money,
+    to_money_number,
+)
 from web.deps import (
     get_service,
     parse_rupiah_input,
@@ -21,9 +29,9 @@ from web.deps import (
     serialize_projection,
     trigger_sheets_sync_after_write,
 )
-from web.schemas import BudgetPlannerSaveRequest
+from web.schemas import BudgetPlannerSaveRequest, StartNewPeriodRequest
 
-router = APIRouter(prefix="/api/budget-planner", tags=["budget-planner"])
+router = APIRouter(prefix="/api", tags=["budget-planner"])
 
 
 def _serialize_planner_payload(
@@ -99,15 +107,34 @@ def _serialize_planner_payload(
     free_after = to_money_number(state.get("free_after_operational_and_locked", 0))
     eff_start = state.get("effective_start_date")
     eff_end = state.get("effective_end_date")
+    p_start = state.get("period_start") or eff_start
+    p_end = state.get("period_end") or eff_end
     special_alloc_total = to_money_number(state.get("special_allocated_total", 0))
     special_spent_total = to_money_number(state.get("special_spent_total", 0))
     daily_pool_amount = to_money_number(state.get("daily_pool_amount", period.monthly_budget))
+    period_label = (
+        format_period_range_short(p_start, p_end)
+        if p_start is not None and p_end is not None
+        else format_month_year(year, month)
+    )
+    period_range_label = (
+        state.get("period_range_label")
+        or (
+            format_period_range_full(p_start, p_end)
+            if p_start is not None and p_end is not None
+            else format_month_year(year, month)
+        )
+    )
 
     return sanitize_payload(
         {
             "year": year,
             "month": month,
-            "month_label": format_month_year(year, month),
+            "month_label": period_label,
+            "period_start": p_start.isoformat() if p_start else None,
+            "period_end": p_end.isoformat() if p_end else None,
+            "period_range_label": period_range_label,
+            "is_cross_month": bool(state.get("is_cross_month", False)),
             "days_in_month": int(state["days_in_month"]),
             "active_days_in_month": int(state.get("active_days_in_month", state["days_in_month"])),
             "effective_start_date": eff_start.isoformat() if eff_start else None,
@@ -138,7 +165,7 @@ def _serialize_planner_payload(
     )
 
 
-@router.get("")
+@router.get("/budget-planner")
 def get_budget_planner(
     year: int | None = Query(default=None),
     month: int | None = Query(default=None),
@@ -150,7 +177,48 @@ def get_budget_planner(
     return _serialize_planner_payload(service, state, ref_date)
 
 
-@router.put("/{year}/{month}")
+@router.post("/periods/start-new")
+def start_new_period(
+    body: StartNewPeriodRequest,
+    service: BudgetControlService = Depends(get_service),
+) -> dict:
+    monthly_val = (
+        parse_rupiah_input(body.monthly_budget, "Budget harian periode", allow_zero=False)
+        if body.monthly_budget is not None and str(body.monthly_budget).strip() != ""
+        else None
+    )
+    result = service.start_new_period(
+        start_date=body.start_date,
+        end_date=body.end_date,
+        monthly_budget=monthly_val,
+        copy_previous_plan=bool(body.copy_previous_plan),
+    )
+    trigger_sheets_sync_after_write(service, reason="start_new_period")
+    msg = (
+        f"Periode baru {result['range_label']} ({result['active_days']} hari aktif) berhasil dibuat."
+    )
+    if result.get("trimmed_previous_period"):
+        tp = result["trimmed_previous_period"]
+        msg += f" Periode sebelumnya otomatis disesuaikan berakhir pada {tp['end_date']}."
+    return sanitize_payload(
+        {
+            "ok": True,
+            "year": result["year"],
+            "month": result["month"],
+            "value": result["value"],
+            "label": result["label"],
+            "range_label": result["range_label"],
+            "start_date": result["start_date"],
+            "end_date": result["end_date"],
+            "active_days": result["active_days"],
+            "trimmed_previous_period": result["trimmed_previous_period"],
+            "period": serialize_period(result["period"], exists=True),
+            "message": msg,
+        }
+    )
+
+
+@router.put("/budget-planner/{year}/{month}")
 def save_budget_planner(
     year: int,
     month: int,

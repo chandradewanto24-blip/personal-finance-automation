@@ -87,6 +87,9 @@ export const api = {
   disbursePeriod(year, month, body) {
     return request("POST", `/api/periods/${year}/${month}/disburse`, body);
   },
+  startNewPeriod(body) {
+    return request("POST", "/api/periods/start-new", body);
+  },
 
   /* Visual Budget Planner & Pos Terkunci */
   getBudgetPlanner(params) {

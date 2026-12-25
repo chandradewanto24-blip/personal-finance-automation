@@ -776,6 +776,17 @@
   gap: 3px;
 }
 
+.cal-month-badge {
+  font-size: 0.62rem;
+  font-weight: 700;
+  line-height: 1.2;
+  padding: 1px 5px;
+  border-radius: var(--radius-pill);
+  background: var(--brand-accent-soft);
+  color: var(--brand-accent-soft-text);
+  white-space: nowrap;
+}
+
 .cal-star {
   color: var(--tone-amber-bar);
   font-size: 0.8rem;

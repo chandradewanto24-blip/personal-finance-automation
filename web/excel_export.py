@@ -409,7 +409,7 @@ def build_excel_workbook_bytes(
     if normalized_scope == "all":
         transfers = service.list_transfers()
     else:
-        start_d, end_d = get_month_date_range(year, month)
+        start_d, end_d = service.get_period_date_range(year, month)
         transfers = service.list_transfers(start_date=start_d, end_date=end_d)
 
     tr_row = 2

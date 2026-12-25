@@ -1,6 +1,7 @@
 /* Orkestrator SPA Catatan Keuangan: Mode Harian vs Kekayaan, PIN Lock, Navigasi & Tema */
 
 import { api } from "./api.js";
+import { openStartNewPeriodDrawer } from "./components/editors.js";
 import { hidePinLockOverlay, showPinLockOverlay } from "./components/pinLock.js";
 import { openQuickAddModal } from "./components/quickAddModal.js";
 import {
@@ -307,7 +308,7 @@ function updateShellChrome() {
       });
     }
     periodSelect.innerHTML = options
-      .map((p) => `<option value="${p.value}" ${p.value === currentValue ? "selected" : ""}>${p.label}</option>`)
+      .map((p) => `<option value="${escapeHtml(p.value)}" ${p.value === currentValue ? "selected" : ""}>${escapeHtml(p.label)}</option>`)
       .join("");
   }
 
@@ -485,6 +486,18 @@ const app = {
     });
   },
 
+  openStartNewPeriod() {
+    openStartNewPeriodDrawer({
+      app,
+      onCreated: async (res) => {
+        state.year = res.year;
+        state.month = res.month;
+        state.selectedCalDate = null;
+        await app.refreshAll({ resetPeriodToDefault: false });
+      },
+    });
+  },
+
   openQuickAdd(options = {}) {
     openQuickAddModal(app, options);
   },
@@ -569,6 +582,10 @@ function bindGlobalEvents() {
     state.month = Number(mStr);
     state.selectedCalDate = null;
     renderCurrentView();
+  });
+
+  document.getElementById("btn-start-new-period")?.addEventListener("click", () => {
+    app.openStartNewPeriod();
   });
 
   // Simulasi Tanggal
