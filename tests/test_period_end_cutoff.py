@@ -177,7 +177,7 @@ def test_effective_end_date_validation(service: BudgetControlService, client: Te
             monthly_budget=2_000_000,
             default_daily_budget=100_000,
             effective_start_date=date(2026, 12, 1),
-            effective_end_date=date(2027, 1, 2),
+            effective_end_date=date(2027, 2, 15),
         )
 
     bad_order = client.put(

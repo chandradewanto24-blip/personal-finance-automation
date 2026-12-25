@@ -24,7 +24,7 @@ from models.domain import (
     RewardEvaluation,
     Transaction,
 )
-from utils.date_utils import get_month_date_range, resolve_elapsed_days
+from utils.date_utils import resolve_elapsed_days, resolve_period_date_range
 from utils.formatting import (
     MoneyAmount,
     format_percentage,
@@ -92,16 +92,27 @@ def evaluate_reward(
     reward_policy: RewardPolicyConfig = REWARD_POLICY,
 ) -> RewardEvaluation:
     """Mengevaluasi seluruh 7 syarat unlock reward dan menghitung alokasi rupiah."""
-    month_start, month_end = get_month_date_range(period.year, period.month)
-    _, period_status = resolve_elapsed_days(period.year, period.month, as_of_date)
+    period_start, period_end = resolve_period_date_range(
+        period.year,
+        period.month,
+        getattr(period, "effective_start_date", None),
+        getattr(period, "effective_end_date", None),
+    )
+    _, period_status = resolve_elapsed_days(
+        period.year,
+        period.month,
+        as_of_date,
+        effective_start_date=period.effective_start_date,
+        effective_end_date=period.effective_end_date,
+    )
 
-    # Filter transaksi aktif (non-deleted) dalam bulan periode ini
+    # Filter transaksi aktif (non-deleted) dalam rentang periode ini
     active_month_txs = [
         tx
         for tx in transactions
         if tx.deleted_at is None
         and tx.transaction_type == "expense"
-        and month_start <= tx.transaction_date <= month_end
+        and period_start <= tx.transaction_date <= period_end
     ]
 
     incomplete_count = sum(1 for tx in active_month_txs if not tx.is_complete)

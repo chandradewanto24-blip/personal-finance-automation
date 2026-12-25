@@ -459,6 +459,10 @@ class PostgresCategoryRepository(CategoryRepository):
                 "UPDATE public.transactions SET category_id = NULL WHERE category_id = %s AND deleted_at IS NOT NULL;",
                 (category_id,),
             )
+            cur.execute(
+                "DELETE FROM public.budget_allocations WHERE category_id = %s;",
+                (category_id,),
+            )
             cur.execute("DELETE FROM public.categories WHERE id = %s;", (category_id,))
             return cur.rowcount > 0
 

@@ -8,7 +8,12 @@ from datetime import date
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Any
 
-from utils.date_utils import INDONESIAN_MONTHS, INDONESIAN_WEEKDAYS
+from utils.date_utils import (
+    INDONESIAN_MONTHS,
+    INDONESIAN_MONTHS_SHORT,
+    INDONESIAN_WEEKDAYS,
+    get_days_in_month,
+)
 
 MoneyAmount = int | float
 MONEY_QUANT = Decimal("0.01")
@@ -369,3 +374,30 @@ def format_indonesian_date(target_date: date, include_weekday: bool = False) -> 
 def format_month_year(year: int, month: int) -> str:
     """Memformat bulan dan tahun, misalnya 'November 2026'."""
     return f"{INDONESIAN_MONTHS[month]} {year}"
+
+
+def format_period_range_short(start_date: date, end_date: date) -> str:
+    """Memformat rentang periode ringkas: 'Desember 2026' bila penuh 1 bulan, atau '26 Des - 24 Jan 2027'."""
+    if start_date == end_date:
+        return f"{start_date.day} {INDONESIAN_MONTHS_SHORT[start_date.month]} {start_date.year}"
+    if (
+        start_date.year == end_date.year
+        and start_date.month == end_date.month
+        and start_date.day == 1
+        and end_date.day == get_days_in_month(start_date.year, start_date.month)
+    ):
+        return format_month_year(start_date.year, start_date.month)
+    return (
+        f"{start_date.day} {INDONESIAN_MONTHS_SHORT[start_date.month]} - "
+        f"{end_date.day} {INDONESIAN_MONTHS_SHORT[end_date.month]} {end_date.year}"
+    )
+
+
+def format_period_range_full(start_date: date, end_date: date) -> str:
+    """Memformat rentang periode lengkap termasuk tahun di sisi awal bila lintas tahun."""
+    if start_date.year != end_date.year:
+        return (
+            f"{start_date.day} {INDONESIAN_MONTHS_SHORT[start_date.month]} {start_date.year} - "
+            f"{end_date.day} {INDONESIAN_MONTHS_SHORT[end_date.month]} {end_date.year}"
+        )
+    return format_period_range_short(start_date, end_date)

@@ -39,10 +39,13 @@ from utils.date_utils import (
     get_days_in_month,
     get_month_date_range,
     get_month_dates,
+    get_period_dates,
+    get_period_weeks,
     resolve_active_days_count,
     resolve_effective_end_date,
     resolve_effective_start_date,
     resolve_elapsed_days,
+    resolve_period_date_range,
 )
 from utils.formatting import (
     MoneyAmount,
@@ -118,9 +121,19 @@ def _filter_active_month_expenses(
     transactions: list[Transaction],
     year: int,
     month: int,
+    *,
+    effective_start_date: date | None = None,
+    effective_end_date: date | None = None,
 ) -> tuple[dict[date, Decimal], dict[date, Decimal], dict[date, Decimal], list[Transaction]]:
-    """Mengelompokkan transaksi aktif bulan berjalan menjadi eligible, reward, dan pos terkunci."""
+    """Mengelompokkan transaksi aktif periode berjalan menjadi eligible, reward, dan pos terkunci."""
     month_start, month_end = get_month_date_range(year, month)
+    period_start, period_end = resolve_period_date_range(
+        year, month, effective_start_date, effective_end_date
+    )
+    cross_month = period_start < month_start or period_end > month_end
+    range_start = period_start if cross_month else month_start
+    range_end = period_end if cross_month else month_end
+
     eligible_by_day: dict[date, Decimal] = defaultdict(lambda: Decimal("0.00"))
     reward_by_day: dict[date, Decimal] = defaultdict(lambda: Decimal("0.00"))
     locked_by_day: dict[date, Decimal] = defaultdict(lambda: Decimal("0.00"))
@@ -131,7 +144,7 @@ def _filter_active_month_expenses(
             continue
         if tx.transaction_type != "expense":
             continue
-        if tx.transaction_date < month_start or tx.transaction_date > month_end:
+        if tx.transaction_date < range_start or tx.transaction_date > range_end:
             continue
 
         active_month_txs.append(tx)
@@ -153,18 +166,14 @@ def resolve_dynamic_daily_budget_plan(
     period: BudgetPeriod,
     daily_overrides: list[DailyBudgetOverride] | None = None,
 ) -> dict[str, object]:
-    """Menghitung distribusi jatah harian dinamis dengan auto-rebalance agar total bulanan tetap 100% terjaga."""
-    cutoff_start = resolve_effective_start_date(
-        period.year, period.month, getattr(period, "effective_start_date", None)
-    )
-    cutoff_end = resolve_effective_end_date(
+    """Menghitung distribusi jatah harian dinamis dengan auto-rebalance agar total periode tetap 100% terjaga."""
+    cutoff_start, cutoff_end = resolve_period_date_range(
         period.year,
         period.month,
+        getattr(period, "effective_start_date", None),
         getattr(period, "effective_end_date", None),
-        effective_start_date=cutoff_start,
     )
-    all_dates = get_month_dates(period.year, period.month)
-    active_dates = [d for d in all_dates if cutoff_start <= d <= cutoff_end]
+    active_dates = get_period_dates(cutoff_start, cutoff_end)
     monthly_budget_d = max(Decimal("0.00"), to_money_decimal(period.monthly_budget))
     default_daily_d = max(Decimal("0.00"), to_money_decimal(period.default_daily_budget))
 
@@ -270,18 +279,22 @@ def calculate_daily_summaries(
     *,
     daily_overrides: list[DailyBudgetOverride] | None = None,
 ) -> list[DailyBudgetSummary]:
-    """Menghitung rangkaian rollover harian untuk seluruh hari kalender pada bulan aktif."""
-    eligible_by_day, reward_by_day, locked_by_day, _ = _filter_active_month_expenses(
-        transactions, period.year, period.month
-    )
-    cutoff_start = resolve_effective_start_date(
-        period.year, period.month, getattr(period, "effective_start_date", None)
-    )
-    cutoff_end = resolve_effective_end_date(
+    """Menghitung rangkaian rollover harian untuk periode aktif (termasuk lintas bulan)."""
+    month_start, month_end = get_month_date_range(period.year, period.month)
+    cutoff_start, cutoff_end = resolve_period_date_range(
         period.year,
         period.month,
+        getattr(period, "effective_start_date", None),
         getattr(period, "effective_end_date", None),
+    )
+    cross_month = cutoff_start < month_start or cutoff_end > month_end
+
+    eligible_by_day, reward_by_day, locked_by_day, _ = _filter_active_month_expenses(
+        transactions,
+        period.year,
+        period.month,
         effective_start_date=cutoff_start,
+        effective_end_date=cutoff_end,
     )
     _, period_status = resolve_elapsed_days(
         period.year,
@@ -313,7 +326,12 @@ def calculate_daily_summaries(
         to_money_decimal(getattr(period, "protected_savings_buffer", 0)),
     )
 
-    for day_date in get_month_dates(period.year, period.month):
+    iter_dates = (
+        get_period_dates(cutoff_start, cutoff_end)
+        if cross_month
+        else get_month_dates(period.year, period.month)
+    )
+    for day_date in iter_dates:
         is_before_cutoff = day_date < cutoff_start
         is_after_cutoff = day_date > cutoff_end
         actual_today_d = eligible_by_day.get(day_date, Decimal("0.00"))
@@ -485,9 +503,13 @@ def calculate_weekly_summaries(
     daily_summaries: list[DailyBudgetSummary],
     adherence_thresholds: AdherenceThresholds = ADHERENCE_THRESHOLDS,
 ) -> list[WeeklyBudgetSummary]:
-    """Mengagregasi ringkasan harian ke minggu kalender Senin sampai Minggu dalam bulan aktif."""
+    """Mengagregasi ringkasan harian ke minggu kalender Senin sampai Minggu dalam periode aktif."""
     by_date = {d.target_date: d for d in daily_summaries}
-    week_ranges = get_calendar_weeks_in_month(year, month)
+    month_start, month_end = get_month_date_range(year, month)
+    if by_date and (min(by_date.keys()) < month_start or max(by_date.keys()) > month_end):
+        week_ranges = get_period_weeks(min(by_date.keys()), max(by_date.keys()))
+    else:
+        week_ranges = get_calendar_weeks_in_month(year, month)
     weekly_results: list[WeeklyBudgetSummary] = []
 
     for idx, (week_start, week_end) in enumerate(week_ranges, start=1):
@@ -575,18 +597,17 @@ def calculate_forecast(
     daily_summaries: list[DailyBudgetSummary],
     as_of_date: date,
 ) -> ForecastSummary:
-    """Menghitung proyeksi pengeluaran akhir bulan secara deterministik dan aman."""
-    total_days = get_days_in_month(period.year, period.month)
-    cutoff_start = resolve_effective_start_date(
-        period.year, period.month, getattr(period, "effective_start_date", None)
-    )
-    cutoff_end = resolve_effective_end_date(
+    """Menghitung proyeksi pengeluaran akhir periode secara deterministik dan aman."""
+    month_start, month_end = get_month_date_range(period.year, period.month)
+    cutoff_start, cutoff_end = resolve_period_date_range(
         period.year,
         period.month,
+        getattr(period, "effective_start_date", None),
         getattr(period, "effective_end_date", None),
-        effective_start_date=cutoff_start,
     )
+    cross_month = cutoff_start < month_start or cutoff_end > month_end
     active_days = resolve_active_days_count(period.year, period.month, cutoff_start, cutoff_end)
+    total_days = active_days if cross_month else get_days_in_month(period.year, period.month)
     elapsed_days, period_status = resolve_elapsed_days(
         period.year,
         period.month,
@@ -702,18 +723,17 @@ def calculate_monthly_summary(
     adherence_thresholds: AdherenceThresholds = ADHERENCE_THRESHOLDS,
     total_cash_inflow: MoneyAmount = 0,
 ) -> MonthlyBudgetSummary:
-    """Menghitung seluruh agregasi bulanan, pacing index, required daily limit, dan adherence."""
-    total_days = get_days_in_month(period.year, period.month)
-    cutoff_start = resolve_effective_start_date(
-        period.year, period.month, getattr(period, "effective_start_date", None)
-    )
-    cutoff_end = resolve_effective_end_date(
+    """Menghitung seluruh agregasi periode, pacing index, required daily limit, dan adherence."""
+    month_start, month_end = get_month_date_range(period.year, period.month)
+    cutoff_start, cutoff_end = resolve_period_date_range(
         period.year,
         period.month,
+        getattr(period, "effective_start_date", None),
         getattr(period, "effective_end_date", None),
-        effective_start_date=cutoff_start,
     )
+    cross_month = cutoff_start < month_start or cutoff_end > month_end
     active_days = resolve_active_days_count(period.year, period.month, cutoff_start, cutoff_end)
+    total_days = active_days if cross_month else get_days_in_month(period.year, period.month)
     elapsed_days, period_status = resolve_elapsed_days(
         period.year,
         period.month,
@@ -1035,11 +1055,9 @@ def calculate_category_breakdown(
     effective_start_date: date | None = None,
     effective_end_date: date | None = None,
 ) -> list[CategoryBreakdownItem]:
-    """Menghitung distribusi pengeluaran eligible bulanan per kategori."""
-    month_start, month_end = get_month_date_range(year, month)
-    cutoff_start = resolve_effective_start_date(year, month, effective_start_date)
-    cutoff_end = resolve_effective_end_date(
-        year, month, effective_end_date, effective_start_date=cutoff_start
+    """Menghitung distribusi pengeluaran eligible periode (termasuk lintas bulan) per kategori."""
+    cutoff_start, cutoff_end = resolve_period_date_range(
+        year, month, effective_start_date, effective_end_date
     )
     _, period_status = resolve_elapsed_days(
         year,
@@ -1061,12 +1079,7 @@ def calculate_category_breakdown(
             or getattr(tx, "category_budget_scope", "daily") == "special"
         ):
             continue
-        if (
-            tx.transaction_date < cutoff_start
-            or tx.transaction_date > cutoff_end
-            or tx.transaction_date < month_start
-            or tx.transaction_date > month_end
-        ):
+        if tx.transaction_date < cutoff_start or tx.transaction_date > cutoff_end:
             continue
         if period_status == "current" and tx.transaction_date > as_of_date:
             continue

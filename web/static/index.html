@@ -137,8 +137,14 @@
             <span class="mobile-brand-title" id="topbar-page-title">Dashboard</span>
           </div>
           <div class="topbar-controls">
-            <label class="sr-only" for="period-select">Pilih Periode Bulan</label>
-            <select id="period-select" class="control-select" aria-label="Pilih Periode Bulan"></select>
+            <div class="period-picker-group">
+              <label class="sr-only" for="period-select">Pilih Periode</label>
+              <select id="period-select" class="control-select" aria-label="Pilih Periode"></select>
+              <button type="button" id="btn-start-new-period" class="btn btn-subtle btn-sm period-new-btn" title="Mulai periode baru berantai" aria-label="Mulai Periode Baru">
+                <span class="period-new-label-desktop">+ Periode Baru</span>
+                <span class="period-new-label-mobile" aria-hidden="true">+</span>
+              </button>
+            </div>
 
             <div class="date-sim-wrap" title="Simulasi tanggal acuan untuk uji coba harian">
               <label class="date-sim-label" for="as-of-date-input">Tanggal</label>

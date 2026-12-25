@@ -3,6 +3,68 @@
 import { api } from "../api.js";
 import { closeDrawer, escapeHtml, formatNominalInputValue, formatRupiah, openDrawer, parseNominal, showToast } from "../utils.js";
 
+const INDO_MONTHS_SHORT = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"];
+
+function parseIsoToUtcDate(iso) {
+  if (!iso || !/^\d{4}-\d{2}-\d{2}$/.test(String(iso))) return null;
+  const dt = new Date(`${iso}T12:00:00Z`);
+  return Number.isNaN(dt.getTime()) ? null : dt;
+}
+
+function formatUtcDateIso(dt) {
+  const y = dt.getUTCFullYear();
+  const m = String(dt.getUTCMonth() + 1).padStart(2, "0");
+  const d = String(dt.getUTCDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+function addDaysIso(iso, deltaDays) {
+  const dt = parseIsoToUtcDate(iso);
+  if (!dt) return "";
+  dt.setUTCDate(dt.getUTCDate() + deltaDays);
+  return formatUtcDateIso(dt);
+}
+
+function computeDefaultCycleEndIso(startIso) {
+  const dt = parseIsoToUtcDate(startIso);
+  if (!dt) return "";
+  const y = dt.getUTCFullYear();
+  const m = dt.getUTCMonth(); // 0..11
+  const d = dt.getUTCDate();
+  if (d === 1) {
+    const lastDay = new Date(Date.UTC(y, m + 1, 0, 12, 0, 0));
+    return formatUtcDateIso(lastDay);
+  }
+  const nextMonthLast = new Date(Date.UTC(y, m + 2, 0, 12, 0, 0)).getUTCDate();
+  const targetYear = m === 11 ? y + 1 : y;
+  const targetMonth = (m + 1) % 12;
+  const sameDayNext = new Date(Date.UTC(targetYear, targetMonth, Math.min(d, nextMonthLast), 12, 0, 0));
+  sameDayNext.setUTCDate(sameDayNext.getUTCDate() - 1);
+  return sameDayNext < dt ? startIso : formatUtcDateIso(sameDayNext);
+}
+
+function diffDaysInclusive(startIso, endIso) {
+  const s = parseIsoToUtcDate(startIso);
+  const e = parseIsoToUtcDate(endIso);
+  if (!s || !e || e < s) return 1;
+  return Math.max(1, Math.floor((e.getTime() - s.getTime()) / 86400000) + 1);
+}
+
+function formatShortIndoRange(startIso, endIso) {
+  const s = parseIsoToUtcDate(startIso);
+  const e = parseIsoToUtcDate(endIso);
+  if (!s || !e) return "";
+  const sd = s.getUTCDate();
+  const sm = INDO_MONTHS_SHORT[s.getUTCMonth()];
+  const sy = s.getUTCFullYear();
+  const ed = e.getUTCDate();
+  const em = INDO_MONTHS_SHORT[e.getUTCMonth()];
+  const ey = e.getUTCFullYear();
+  if (startIso === endIso) return `${sd} ${sm} ${sy}`;
+  if (sy !== ey) return `${sd} ${sm} ${sy} - ${ed} ${em} ${ey}`;
+  return `${sd} ${sm} - ${ed} ${em} ${ey}`;
+}
+
 export function openTransactionEditor(tx, { state, onSaved }) {
   const categories = state.meta?.categories || [];
   const accounts = state.meta?.accounts || [];
@@ -226,7 +288,7 @@ export function openBudgetPeriodEditor(period, { onSaved }) {
   const maxDate = `${period.year}-${mm}-${String(lastDay).padStart(2, "0")}`;
   openDrawer({
     title: `Atur Target Budget ${period.label}`,
-    subtitle: "Menentukan jatah harian, cutoff tanggal mulai, rollover, dan pembagian sisa akhir bulan.",
+    subtitle: "Menentukan jatah harian, rentang periode bebas tanggal, rollover, dan pembagian sisa akhir periode.",
     html: `
       <form id="drawer-period-form">
         <div class="form-grid">
@@ -239,15 +301,15 @@ export function openBudgetPeriodEditor(period, { onSaved }) {
             <input id="bp-daily" name="default_daily_budget" type="text" class="input num" value="${isExisting ? formatNominalInputValue(period.default_daily_budget, { keepZero: false }) : ""}" placeholder="Contoh: 100.000" inputmode="decimal" data-nominal required />
           </div>
           <div class="field">
-            <label for="bp-eff-start">Cutoff Mulai (Opsional)</label>
-            <input id="bp-eff-start" name="effective_start_date" type="date" class="input" min="${minDate}" max="${maxDate}" value="${escapeHtml(period.effective_start_date || "")}" />
+            <label for="bp-eff-start">Mulai Periode (Opsional)</label>
+            <input id="bp-eff-start" name="effective_start_date" type="date" class="input" value="${escapeHtml(period.effective_start_date || "")}" />
           </div>
           <div class="field">
-            <label for="bp-eff-end">Cutoff Akhir (Opsional)</label>
-            <input id="bp-eff-end" name="effective_end_date" type="date" class="input" min="${escapeHtml(period.effective_start_date || minDate)}" max="${maxDate}" value="${escapeHtml(period.effective_end_date || "")}" />
+            <label for="bp-eff-end">Akhir Periode (Opsional)</label>
+            <input id="bp-eff-end" name="effective_end_date" type="date" class="input" ${period.effective_start_date ? `min="${escapeHtml(period.effective_start_date)}"` : ""} value="${escapeHtml(period.effective_end_date || "")}" />
           </div>
           <div class="field field-full" style="margin-top:-6px;">
-            <div class="form-hint" id="bp-active-days-hint">Tanggal di luar rentang aktif tidak menghasilkan rollover semu dan tidak masuk burn rate.</div>
+            <div class="form-hint" id="bp-active-days-hint">Rentang tanggal bebas lintas bulan (1 sampai 62 hari) dan tidak boleh bertumpuk dengan periode lain.</div>
           </div>
           <div class="field">
             <label for="bp-sav">Porsi Tabungan (%)</label>
@@ -292,15 +354,16 @@ export function openBudgetPeriodEditor(period, { onSaved }) {
       const hintEl = bodyEl.querySelector("#bp-active-days-hint");
 
       function calcDays() {
-        const sDay = startEl?.value ? Number(startEl.value.split("-")[2] || 1) : 1;
-        const eDay = endEl?.value ? Number(endEl.value.split("-")[2] || lastDay) : lastDay;
-        return Math.max(1, eDay - sDay + 1);
+        const sIso = startEl?.value || minDate;
+        const eIso = endEl?.value || maxDate;
+        return diffDaysInclusive(sIso, eIso);
       }
 
-      function updateCutoffPreview({ recalcDaily = false } = {}) {
+      function updateRangePreview({ recalcDaily = false } = {}) {
         const sVal = startEl?.value || "";
         if (endEl) {
-          endEl.min = sVal || minDate;
+          if (sVal) endEl.min = sVal;
+          else endEl.removeAttribute("min");
         }
         const days = calcDays();
         const monthlyNum = parseNominal(monthlyEl?.value || "") || 0;
@@ -309,20 +372,21 @@ export function openBudgetPeriodEditor(period, { onSaved }) {
           dailyEl.value = formatNominalInputValue(autoDaily, { keepZero: false });
         }
         if (hintEl) {
+          const rangeText = formatShortIndoRange(startEl?.value || minDate, endEl?.value || maxDate);
           hintEl.textContent =
             autoDaily > 0
-              ? `${days} hari aktif dari ${lastDay} hari (rata-rata ${formatRupiah(autoDaily)}/hari). Kosong = tanggal 1 sampai akhir bulan.`
-              : `${days} hari aktif dari ${lastDay} hari. Kosong = tanggal 1 sampai akhir bulan.`;
+              ? `${days} hari aktif (${rangeText}, rata-rata ${formatRupiah(autoDaily)}/hari). Kosong = tanggal 1 sampai akhir bulan; bebas lintas bulan.`
+              : `${days} hari aktif (${rangeText}). Kosong = tanggal 1 sampai akhir bulan; bebas lintas bulan.`;
         }
       }
 
-      startEl?.addEventListener("change", () => updateCutoffPreview({ recalcDaily: true }));
-      endEl?.addEventListener("change", () => updateCutoffPreview({ recalcDaily: true }));
-      monthlyEl?.addEventListener("input", () => updateCutoffPreview({ recalcDaily: true }));
+      startEl?.addEventListener("change", () => updateRangePreview({ recalcDaily: true }));
+      endEl?.addEventListener("change", () => updateRangePreview({ recalcDaily: true }));
+      monthlyEl?.addEventListener("input", () => updateRangePreview({ recalcDaily: true }));
       dailyEl?.addEventListener("input", () => {
         dailyEl.dataset.touched = "1";
       });
-      updateCutoffPreview({ recalcDaily: false });
+      updateRangePreview({ recalcDaily: false });
 
       bodyEl.querySelector('[data-action="cancel"]').addEventListener("click", closeDrawer);
       bodyEl.querySelector("#drawer-period-form").addEventListener("submit", async (ev) => {
@@ -341,7 +405,7 @@ export function openBudgetPeriodEditor(period, { onSaved }) {
         const effStartRaw = String(fd.get("effective_start_date") || "").trim();
         const effEndRaw = String(fd.get("effective_end_date") || "").trim();
         if (effStartRaw && effEndRaw && effEndRaw < effStartRaw) {
-          showToast("Cutoff Akhir tidak boleh lebih awal dari Cutoff Mulai.", { type: "error" });
+          showToast("Akhir Periode tidak boleh lebih awal dari Mulai Periode.", { type: "error" });
           return;
         }
         btn.disabled = true;
@@ -364,6 +428,168 @@ export function openBudgetPeriodEditor(period, { onSaved }) {
           showToast(res.message, { type: "success" });
           closeDrawer();
           if (typeof onSaved === "function") await onSaved();
+        } catch (err) {
+          showToast(err.message, { type: "error" });
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    },
+  });
+}
+
+export function openStartNewPeriodDrawer({ app, onCreated } = {}) {
+  const periods = (app?.state?.meta?.periods || []).filter((p) => p.exists && p.end_date);
+  periods.sort((a, b) => String(a.end_date).localeCompare(String(b.end_date)));
+  const latestSaved = periods.length ? periods[periods.length - 1] : null;
+  const fallbackToday = app?.state?.asOfDate || app?.state?.meta?.today || formatUtcDateIso(new Date());
+  const defaultStart = latestSaved?.end_date ? addDaysIso(latestSaved.end_date, 1) : fallbackToday;
+  const defaultEnd = computeDefaultCycleEndIso(defaultStart);
+  const defaultBudget = latestSaved && Number(latestSaved.monthly_budget || 0) > 0
+    ? Number(latestSaved.monthly_budget)
+    : null;
+
+  openDrawer({
+    title: "Mulai Periode Baru",
+    subtitle: "Sambung periode bebas tanggal atau lintas bulan tanpa celah.",
+    html: `
+      <div class="live-free-banner" id="snp-preview" style="margin-bottom:14px;">
+        <div>
+          <div class="live-free-label">Ringkasan Periode Baru</div>
+          <div class="live-free-value" id="snp-preview-range">-</div>
+        </div>
+        <div class="live-free-hint num" id="snp-preview-meta">-</div>
+      </div>
+
+      <div id="snp-trim-note" class="callout callout-warn" style="margin-bottom:12px;" hidden></div>
+
+      <form id="drawer-start-new-period-form">
+        <div class="form-grid">
+          <div class="field">
+            <label for="snp-start">Tanggal Mulai</label>
+            <input id="snp-start" name="start_date" type="date" class="input" value="${escapeHtml(defaultStart)}" required />
+          </div>
+          <div class="field">
+            <label for="snp-end">Tanggal Selesai (Perkiraan)</label>
+            <input id="snp-end" name="end_date" type="date" class="input" min="${escapeHtml(defaultStart)}" value="${escapeHtml(defaultEnd)}" />
+            <div class="form-hint">Bisa digeser kapan saja (1 sampai 62 hari).</div>
+          </div>
+          <div class="field field-full">
+            <label for="snp-budget">Budget Harian Periode Ini (Rp)</label>
+            <input id="snp-budget" name="monthly_budget" type="text" class="input num" inputmode="decimal" data-nominal value="${defaultBudget ? escapeHtml(formatNominalInputValue(defaultBudget, { keepZero: false })) : ""}" placeholder="Contoh: 3.000.000" ${defaultBudget ? "" : "required"} />
+            <div class="form-hint">${defaultBudget ? "Otomatis terisi dari periode sebelumnya. Bisa diubah sesuai kebutuhan." : "Total budget operasional untuk periode baru ini."}</div>
+          </div>
+          <div class="field field-full">
+            <label class="checkbox-row" for="snp-copy-plan" style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+              <input id="snp-copy-plan" name="copy_previous_plan" type="checkbox" checked />
+              <span>Salin pembagian kategori dari periode sebelumnya</span>
+            </label>
+          </div>
+        </div>
+        <div class="form-actions">
+          <button type="button" class="btn btn-subtle" data-action="cancel">Batal</button>
+          <button type="submit" class="btn btn-primary">Mulai Periode Baru</button>
+        </div>
+      </form>
+    `,
+    onMount(bodyEl) {
+      const startEl = bodyEl.querySelector("#snp-start");
+      const endEl = bodyEl.querySelector("#snp-end");
+      const budgetEl = bodyEl.querySelector("#snp-budget");
+      const copyEl = bodyEl.querySelector("#snp-copy-plan");
+      const previewRange = bodyEl.querySelector("#snp-preview-range");
+      const previewMeta = bodyEl.querySelector("#snp-preview-meta");
+      const trimNote = bodyEl.querySelector("#snp-trim-note");
+
+      let endTouched = false;
+
+      function updatePreview() {
+        const sVal = startEl?.value || "";
+        if (!endTouched && sVal && endEl) {
+          endEl.value = computeDefaultCycleEndIso(sVal);
+        }
+        if (endEl) {
+          if (sVal) endEl.min = sVal;
+          else endEl.removeAttribute("min");
+        }
+        const eVal = endEl?.value || (sVal ? computeDefaultCycleEndIso(sVal) : "");
+        if (!sVal || !eVal) return;
+
+        const days = eVal < sVal ? 0 : diffDaysInclusive(sVal, eVal);
+        const budgetVal = parseNominal(budgetEl?.value || "") || 0;
+        const perDay = days > 0 && budgetVal > 0 ? Math.round((budgetVal / days) * 100) / 100 : 0;
+        if (previewRange) {
+          previewRange.textContent = days > 0 ? formatShortIndoRange(sVal, eVal) : "Rentang tidak valid";
+        }
+        if (previewMeta) {
+          previewMeta.textContent =
+            days > 0
+              ? perDay > 0
+                ? `${days} hari aktif | ${formatRupiah(perDay)}/hari`
+                : `${days} hari aktif`
+              : "Tanggal selesai harus sesudah tanggal mulai";
+        }
+        if (trimNote) {
+          if (latestSaved?.end_date && latestSaved?.start_date && sVal > latestSaved.start_date && sVal <= latestSaved.end_date) {
+            const newPrevEnd = addDaysIso(sVal, -1);
+            trimNote.hidden = false;
+            trimNote.textContent = `Periode sebelumnya (${latestSaved.range_label || latestSaved.month_label}) akan otomatis berakhir pada ${formatShortIndoRange(newPrevEnd, newPrevEnd)} agar tidak tumpang tindih.`;
+          } else {
+            trimNote.hidden = true;
+            trimNote.textContent = "";
+          }
+        }
+      }
+
+      startEl?.addEventListener("change", updatePreview);
+      endEl?.addEventListener("change", () => {
+        endTouched = true;
+        updatePreview();
+      });
+      budgetEl?.addEventListener("input", updatePreview);
+      updatePreview();
+
+      bodyEl.querySelector('[data-action="cancel"]').addEventListener("click", closeDrawer);
+      bodyEl.querySelector("#drawer-start-new-period-form").addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        const sVal = String(startEl?.value || "").trim();
+        const eVal = String(endEl?.value || "").trim();
+        const bRaw = String(budgetEl?.value || "").trim();
+        const bVal = bRaw ? parseNominal(bRaw) : null;
+        if (!sVal) {
+          showToast("Tanggal mulai periode wajib diisi.", { type: "error" });
+          return;
+        }
+        const effectiveEnd = eVal || computeDefaultCycleEndIso(sVal);
+        if (effectiveEnd < sVal) {
+          showToast("Tanggal selesai tidak boleh lebih awal dari tanggal mulai.", { type: "error" });
+          return;
+        }
+        const days = diffDaysInclusive(sVal, effectiveEnd);
+        if (days < 1 || days > 62) {
+          showToast(`Durasi periode harus antara 1 sampai 62 hari (saat ini ${days} hari).`, { type: "error" });
+          return;
+        }
+        if (bVal !== null && bVal <= 0) {
+          showToast("Budget harian periode wajib lebih dari Rp0.", { type: "error" });
+          return;
+        }
+        if (!defaultBudget && (!bVal || bVal <= 0)) {
+          showToast("Isi Budget Harian Periode Ini terlebih dahulu.", { type: "error" });
+          return;
+        }
+        const btn = ev.currentTarget.querySelector('button[type="submit"]');
+        btn.disabled = true;
+        try {
+          const res = await api.startNewPeriod({
+            start_date: sVal,
+            end_date: eVal || null,
+            monthly_budget: bVal,
+            copy_previous_plan: Boolean(copyEl?.checked),
+          });
+          showToast(res.message || "Periode baru berhasil dibuat.", { type: "success" });
+          closeDrawer();
+          if (typeof onCreated === "function") await onCreated(res);
         } catch (err) {
           showToast(err.message, { type: "error" });
         } finally {

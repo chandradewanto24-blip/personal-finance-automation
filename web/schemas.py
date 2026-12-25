@@ -247,6 +247,13 @@ class BudgetPlannerSaveRequest(BaseModel):
     update_effective_end_date: bool = False
 
 
+class StartNewPeriodRequest(BaseModel):
+    start_date: str
+    end_date: str | None = None
+    monthly_budget: int | float | str | None = None
+    copy_previous_plan: bool = True
+
+
 class ReimbursementCreateRequest(BaseModel):
     direction: str = "receivable"  # receivable | payable
     transaction_date: str

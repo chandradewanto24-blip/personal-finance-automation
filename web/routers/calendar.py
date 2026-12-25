@@ -12,6 +12,7 @@ from utils.budget_calendar import (
     STATUS_TOOLTIPS,
     WEEKDAY_SHORT_LABELS,
     build_calendar_weeks_grid,
+    build_period_calendar_weeks_grid,
     classify_calendar_day_status,
     compute_calendar_month_stats,
     format_rupiah_compact_sub,
@@ -20,9 +21,16 @@ from utils.budget_calendar import (
     format_signed_compact,
     resolve_default_calendar_date,
 )
+from utils.date_utils import (
+    INDONESIAN_MONTHS_SHORT,
+    get_month_date_range,
+    resolve_period_date_range,
+)
 from utils.formatting import (
     format_indonesian_date,
     format_month_year,
+    format_period_range_full,
+    format_period_range_short,
     format_rupiah,
     format_signed_rupiah,
     to_money_decimal,
@@ -44,32 +52,16 @@ from web.schemas import DailyOverridePresetRequest, DailyOverridesSaveRequest
 router = APIRouter(prefix="/api/calendar", tags=["calendar"])
 
 
-@router.get("")
-def get_calendar(
-    year: int | None = Query(default=None),
-    month: int | None = Query(default=None),
-    as_of_date: str | None = Query(default=None),
-    service: BudgetControlService = Depends(get_service),
-) -> dict:
-    y, m, ref_date = resolve_period_and_date(service, year=year, month=month, as_of_date=as_of_date)
-    period_exists = service.get_budget_period(y, m) is not None
-    snapshot = service.get_dashboard_snapshot(y, m, as_of_date=ref_date)
-    dynamic_plan = service.get_dynamic_daily_plan(y, m)
-    daily = list(snapshot.daily_summaries)
-
-    stats = compute_calendar_month_stats(daily)
-    weeks_raw = build_calendar_weeks_grid(y, m, daily)
-
-    tx_counts: dict[str, int] = {}
-    for tx in snapshot.transactions:
-        key = tx.transaction_date.isoformat()
-        tx_counts[key] = tx_counts.get(key, 0) + 1
-
-    inc_counts: dict[str, int] = {}
-    for inc in snapshot.incomes:
-        key = inc.entry_date.isoformat()
-        inc_counts[key] = inc_counts.get(key, 0) + 1
-
+def _serialize_calendar_weeks(
+    weeks_raw: list[list],
+    *,
+    period_exists: bool,
+    ref_date,
+    tx_counts: dict[str, int],
+    inc_counts: dict[str, int],
+    period_start,
+    is_cross_month: bool,
+) -> list[list]:
     weeks_serialized = []
     for week in weeks_raw:
         row = []
@@ -130,10 +122,17 @@ def get_calendar(
 
             locked_val = to_money_number(getattr(cell, "locked_pocket_spending_today", 0))
             is_after_cutoff = bool(getattr(cell, "is_after_cutoff", False))
+            show_month_badge = bool(
+                is_cross_month and (cell.target_date == period_start or cell.target_date.day == 1)
+            )
             row.append(
                 {
                     "date": iso,
                     "day": cell.target_date.day,
+                    "month": cell.target_date.month,
+                    "year": cell.target_date.year,
+                    "month_short": INDONESIAN_MONTHS_SHORT.get(cell.target_date.month, ""),
+                    "show_month_badge": show_month_badge,
                     "is_today": is_today,
                     "is_elapsed": bool(cell.is_elapsed),
                     "is_before_cutoff": bool(getattr(cell, "is_before_cutoff", False)),
@@ -160,17 +159,99 @@ def get_calendar(
                 }
             )
         weeks_serialized.append(row)
+    return weeks_serialized
 
-    focus_date = snapshot.focus_day.target_date if snapshot.focus_day is not None else None
-    default_date = resolve_default_calendar_date(y, m, ref_date, focus_date)
+
+@router.get("")
+def get_calendar(
+    year: int | None = Query(default=None),
+    month: int | None = Query(default=None),
+    as_of_date: str | None = Query(default=None),
+    service: BudgetControlService = Depends(get_service),
+) -> dict:
+    y, m, ref_date = resolve_period_and_date(service, year=year, month=month, as_of_date=as_of_date)
+    period_exists = service.get_budget_period(y, m) is not None
+    snapshot = service.get_dashboard_snapshot(y, m, as_of_date=ref_date)
+    dynamic_plan = service.get_dynamic_daily_plan(y, m)
+    daily = list(snapshot.daily_summaries)
+
     eff_start = getattr(snapshot.budget_period, "effective_start_date", None)
     eff_end = getattr(snapshot.budget_period, "effective_end_date", None)
+    period_start, period_end = resolve_period_date_range(y, m, eff_start, eff_end)
+    month_start, month_end = get_month_date_range(y, m)
+    is_cross_month = period_start < month_start or period_end > month_end
+    active_days_count = max(1, (period_end - period_start).days + 1)
+
+    stats = compute_calendar_month_stats(daily)
+    active_daily = [
+        d for d in daily if period_start <= d.target_date <= period_end
+    ]
+    active_weeks_raw = build_period_calendar_weeks_grid(period_start, period_end, active_daily)
+    weeks_raw = (
+        active_weeks_raw
+        if is_cross_month
+        else build_calendar_weeks_grid(y, m, daily)
+    )
+
+    tx_counts: dict[str, int] = {}
+    for tx in snapshot.transactions:
+        key = tx.transaction_date.isoformat()
+        tx_counts[key] = tx_counts.get(key, 0) + 1
+
+    inc_counts: dict[str, int] = {}
+    for inc in snapshot.incomes:
+        key = inc.entry_date.isoformat()
+        inc_counts[key] = inc_counts.get(key, 0) + 1
+
+    weeks_serialized = _serialize_calendar_weeks(
+        weeks_raw,
+        period_exists=period_exists,
+        ref_date=ref_date,
+        tx_counts=tx_counts,
+        inc_counts=inc_counts,
+        period_start=period_start,
+        is_cross_month=is_cross_month,
+    )
+    active_weeks_serialized = (
+        weeks_serialized
+        if is_cross_month
+        else _serialize_calendar_weeks(
+            active_weeks_raw,
+            period_exists=period_exists,
+            ref_date=ref_date,
+            tx_counts=tx_counts,
+            inc_counts=inc_counts,
+            period_start=period_start,
+            is_cross_month=False,
+        )
+    )
+    active_days_list = [
+        cell
+        for week in active_weeks_serialized
+        for cell in week
+        if cell is not None
+    ]
+
+    focus_date = snapshot.focus_day.target_date if snapshot.focus_day is not None else None
+    default_date = resolve_default_calendar_date(
+        y,
+        m,
+        ref_date,
+        focus_date,
+        start_date=period_start,
+        end_date=period_end,
+    )
 
     return sanitize_payload(
         {
             "year": y,
             "month": m,
-            "month_label": format_month_year(y, m),
+            "month_label": format_period_range_short(period_start, period_end),
+            "period_start": period_start.isoformat(),
+            "period_end": period_end.isoformat(),
+            "period_range_label": format_period_range_full(period_start, period_end),
+            "active_days_count": active_days_count,
+            "is_cross_month": is_cross_month,
             "reference_date": ref_date.isoformat(),
             "default_selected_date": default_date.isoformat(),
             "effective_start_date": eff_start.isoformat() if eff_start else None,
@@ -210,6 +291,8 @@ def get_calendar(
                 "elapsed_days": int(stats.elapsed_days),
             },
             "weeks": weeks_serialized,
+            "active_weeks": active_weeks_serialized,
+            "active_days_list": active_days_list,
         }
     )
 
@@ -223,8 +306,18 @@ def get_calendar_day(
     service: BudgetControlService = Depends(get_service),
 ) -> dict:
     picked = parse_iso_date(target_date, field_name="Tanggal")
-    y = year if year is not None else picked.year
-    m = month if month is not None else picked.month
+    if year is not None and month is not None:
+        y, m = year, month
+    elif year is None and month is None:
+        owner = service.find_period_for_date(picked)
+        if owner is not None:
+            y, m = owner.year, owner.month
+        else:
+            y, m = picked.year, picked.month
+    else:
+        y = year if year is not None else picked.year
+        m = month if month is not None else picked.month
+
     ref_date = parse_iso_date(as_of_date, fallback=None, field_name="Tanggal acuan") if as_of_date else None
     _, _, resolved_ref = resolve_period_and_date(service, year=y, month=m, as_of_date=ref_date.isoformat() if ref_date else None)
 
@@ -232,15 +325,39 @@ def get_calendar_day(
     snapshot = service.get_dashboard_snapshot(y, m, as_of_date=resolved_ref)
     day = next((d for d in snapshot.daily_summaries if d.target_date == picked), None)
     if day is None:
-        raise ValidationError(f"Tanggal {picked.isoformat()} tidak berada di bulan {format_month_year(y, m)}.")
+        p_start, p_end = service.get_period_date_range(y, m)
+        raise ValidationError(
+            f"Tanggal {picked.isoformat()} tidak berada di periode "
+            f"{format_period_range_short(p_start, p_end)}."
+        )
 
     status_label, status_code = classify_calendar_day_status(day)
     if not period_exists:
         status_label, status_code = "Belum Diatur", "future"
 
+    is_cutoff_day = bool(
+        getattr(day, "is_before_cutoff", False) or getattr(day, "is_after_cutoff", False)
+    )
+    source_txs = snapshot.transactions
+    source_incomes = snapshot.incomes
+    if is_cutoff_day:
+        other_owner = service.find_period_for_date(picked)
+        if other_owner is None or (other_owner.year == y and other_owner.month == m):
+            source_txs = service.transaction_repo.list_by_date_range(
+                picked, picked, include_deleted=False
+            )
+            source_incomes = (
+                service.income_repo.list_by_date_range(picked, picked, include_deleted=False)
+                if service.income_repo is not None
+                else []
+            )
+        else:
+            source_txs = []
+            source_incomes = []
+
     day_expenses = []
     special_day_total_d = Decimal("0.00")
-    for tx in snapshot.transactions:
+    for tx in source_txs:
         if tx.transaction_date != picked:
             continue
         is_special_tx = bool(
@@ -254,7 +371,7 @@ def get_calendar_day(
         day_expenses.append(item)
     day_incomes = [
         serialize_income(inc)
-        for inc in snapshot.incomes
+        for inc in source_incomes
         if inc.entry_date == picked
     ]
 
@@ -274,6 +391,8 @@ def get_calendar_day(
             "is_today": picked == resolved_ref,
             "period_exists": period_exists,
             "period_closed": bool(snapshot.budget_period.period_closed),
+            "year": y,
+            "month": m,
             "day_summary": {
                 "is_elapsed": bool(day.is_elapsed),
                 "is_before_cutoff": bool(getattr(day, "is_before_cutoff", False)),

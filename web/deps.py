@@ -69,11 +69,18 @@ from models.validators import ValidationError, validate_rupiah_amount
 from services.account_automation import estimate_daily_interest_summary
 from services.budget_service import BudgetControlService
 from services.receipt_scanner import MAX_IMAGE_BYTES, format_split_bill_share_text
-from utils.date_utils import get_today_wib
+from utils.date_utils import (
+    get_month_date_range,
+    get_today_wib,
+    resolve_active_days_count,
+    resolve_period_date_range,
+)
 from utils.formatting import (
     MoneyAmount,
     format_indonesian_date,
     format_month_year,
+    format_period_range_full,
+    format_period_range_short,
     format_rupiah,
     format_signed_rupiah,
     to_money_decimal,
@@ -432,11 +439,21 @@ def serialize_period(period: BudgetPeriod, *, exists: bool = True) -> dict[str, 
     psb = to_money_number(period.protected_savings_buffer)
     eff = getattr(period, "effective_start_date", None)
     eff_end = getattr(period, "effective_end_date", None)
+    p_start, p_end = resolve_period_date_range(period.year, period.month, eff, eff_end)
+    m_start, m_end = get_month_date_range(period.year, period.month)
+    active_days = resolve_active_days_count(period.year, period.month, eff, eff_end)
+    is_cross = p_start < m_start or p_end > m_end
     return {
         "id": period.id,
         "year": period.year,
         "month": period.month,
-        "label": format_month_year(period.year, period.month),
+        "label": format_period_range_short(p_start, p_end),
+        "range_label": format_period_range_full(p_start, p_end),
+        "month_label": format_month_year(period.year, period.month),
+        "start_date": p_start.isoformat(),
+        "end_date": p_end.isoformat(),
+        "active_days": active_days,
+        "is_cross_month": is_cross,
         "exists": exists,
         "monthly_budget": mb,
         "monthly_budget_formatted": format_rupiah(mb),
@@ -1291,6 +1308,11 @@ def build_meta_payload(service: BudgetControlService, *, as_of_date: date | None
     serialized_periods = []
     for y, m in period_options:
         p = by_ym.get((y, m))
+        eff_s = getattr(p, "effective_start_date", None) if p is not None else None
+        eff_e = getattr(p, "effective_end_date", None) if p is not None else None
+        p_start, p_end = resolve_period_date_range(y, m, eff_s, eff_e)
+        m_start, m_end = get_month_date_range(y, m)
+        is_cross = p_start < m_start or p_end > m_end
         serialized_periods.append(
             {
                 "year": y,
@@ -1298,10 +1320,25 @@ def build_meta_payload(service: BudgetControlService, *, as_of_date: date | None
                 "value": f"{y}-{m:02d}",
                 "label": format_period_option((y, m), periods, today),
                 "month_label": format_month_year(y, m),
+                "range_label": format_period_range_full(p_start, p_end),
+                "start_date": p_start.isoformat(),
+                "end_date": p_end.isoformat(),
+                "active_days": resolve_active_days_count(y, m, eff_s, eff_e),
+                "is_cross_month": is_cross,
+                "monthly_budget": to_money_number(p.monthly_budget) if p is not None else 0,
                 "exists": p is not None,
                 "period_closed": bool(p.period_closed) if p is not None else False,
             }
         )
+
+    def_p = by_ym.get((def_y, def_m))
+    def_s, def_e = resolve_period_date_range(
+        def_y,
+        def_m,
+        getattr(def_p, "effective_start_date", None) if def_p is not None else None,
+        getattr(def_p, "effective_end_date", None) if def_p is not None else None,
+    )
+    def_ms, def_me = get_month_date_range(def_y, def_m)
 
     categories_active = service.list_categories(active_only=True)
     accounts_active = service.list_accounts(active_only=True)
@@ -1322,7 +1359,17 @@ def build_meta_payload(service: BudgetControlService, *, as_of_date: date | None
                 "year": def_y,
                 "month": def_m,
                 "value": f"{def_y}-{def_m:02d}",
-                "label": format_month_year(def_y, def_m),
+                "label": format_period_range_short(def_s, def_e),
+                "range_label": format_period_range_full(def_s, def_e),
+                "start_date": def_s.isoformat(),
+                "end_date": def_e.isoformat(),
+                "active_days": resolve_active_days_count(
+                    def_y,
+                    def_m,
+                    getattr(def_p, "effective_start_date", None) if def_p is not None else None,
+                    getattr(def_p, "effective_end_date", None) if def_p is not None else None,
+                ),
+                "is_cross_month": def_s < def_ms or def_e > def_me,
             },
             "periods": serialized_periods,
             "categories": [serialize_category(c) for c in categories_active],

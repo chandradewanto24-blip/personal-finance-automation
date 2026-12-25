@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
@@ -162,20 +162,26 @@ from services.wealth_engine import (
     evaluate_financial_goals,
 )
 from utils.date_utils import (
+    compute_default_cycle_end_date,
     get_days_in_month,
     get_month_date_range,
     get_month_dates,
     get_now_wib,
+    get_period_dates,
+    get_period_weeks,
     get_today_wib,
     resolve_active_days_count,
     resolve_effective_end_date,
     resolve_effective_start_date,
     resolve_elapsed_days,
+    resolve_period_date_range,
     shift_year_month,
 )
 from utils.formatting import (
     format_indonesian_date,
     format_month_year,
+    format_period_range_full,
+    format_period_range_short,
     format_rupiah,
     format_signed_rupiah,
     parse_nominal_decimal,
@@ -618,14 +624,80 @@ class BudgetControlService:
         )
         return default_period, False
 
+    def get_period_date_range(self, year: int, month: int) -> tuple[date, date]:
+        """Mengembalikan rentang tanggal aktual (start, end) untuk slot periode (year, month)."""
+        period = self.period_repo.get_by_year_month(year, month)
+        if period is None:
+            return get_month_date_range(year, month)
+        return resolve_period_date_range(
+            year, month, period.effective_start_date, period.effective_end_date
+        )
+
+    def find_period_for_date(self, target_date: date) -> BudgetPeriod | None:
+        """Mencari periode tersimpan yang rentang tanggal aktualnya memuat target_date."""
+        matches: list[BudgetPeriod] = []
+        for p in self.period_repo.list_all():
+            start, end = resolve_period_date_range(
+                p.year, p.month, p.effective_start_date, p.effective_end_date
+            )
+            if start <= target_date <= end:
+                matches.append(p)
+        if not matches:
+            return None
+        matches.sort(key=lambda p: (not p.period_closed, p.year, p.month), reverse=True)
+        return matches[0]
+
     def _assert_period_is_open(self, year: int, month: int, action_label: str) -> None:
         """Menolak mutasi data apabila periode bulan terkait berstatus sudah ditutup."""
         period = self.period_repo.get_by_year_month(year, month)
         if period is not None and period.period_closed:
-            raise ValidationError(
-                f"Periode {format_month_year(year, month)} sudah ditutup dan dikonfirmasi. "
-                f"Buka kembali periode terlebih dahulu sebelum {action_label}."
+            p_start, p_end = resolve_period_date_range(
+                period.year, period.month, period.effective_start_date, period.effective_end_date
             )
+            raise ValidationError(
+                f"Periode {format_period_range_short(p_start, p_end)} "
+                f"sudah ditutup dan dikonfirmasi. Buka kembali periode terlebih dahulu sebelum {action_label}."
+            )
+
+    def _assert_date_period_is_open(self, target_date: date, action_label: str) -> None:
+        """Menolak mutasi apabila periode yang memuat target_date berstatus sudah ditutup."""
+        period = self.find_period_for_date(target_date)
+        if period is not None:
+            if period.period_closed:
+                p_start, p_end = resolve_period_date_range(
+                    period.year, period.month, period.effective_start_date, period.effective_end_date
+                )
+                raise ValidationError(
+                    f"Periode {format_period_range_short(p_start, p_end)} "
+                    f"sudah ditutup dan dikonfirmasi. Buka kembali periode terlebih dahulu sebelum {action_label}."
+                )
+            return
+        self._assert_period_is_open(target_date.year, target_date.month, action_label)
+
+    def _assert_no_period_overlap(
+        self,
+        year: int,
+        month: int,
+        start_date: date,
+        end_date: date,
+    ) -> None:
+        """Menolak rentang tanggal yang beririsan dengan periode tersimpan lainnya."""
+        for other in self.period_repo.list_all():
+            if other.year == year and other.month == month:
+                continue
+            other_start, other_end = resolve_period_date_range(
+                other.year,
+                other.month,
+                other.effective_start_date,
+                other.effective_end_date,
+            )
+            if start_date <= other_end and end_date >= other_start:
+                other_label = format_period_range_full(other_start, other_end)
+                raise ValidationError(
+                    f"Rentang tanggal {start_date.isoformat()} - {end_date.isoformat()} "
+                    f"bertumpuk dengan periode {other_label} ({other_start.isoformat()} - {other_end.isoformat()}). "
+                    "Geser tanggal mulai atau akhir agar tidak tumpang tindih."
+                )
 
     def save_budget_period(
         self,
@@ -644,8 +716,9 @@ class BudgetControlService:
         funding_mode: str = "manual",
         effective_start_date: date | str | None = _KEEP_EXISTING,
         effective_end_date: date | str | None = _KEEP_EXISTING,
+        skip_overlap_check: bool = False,
     ) -> BudgetPeriod:
-        """Memvalidasi dan menyimpan (insert/update) konfigurasi budget bulanan & cutoff periode."""
+        """Memvalidasi dan menyimpan (insert/update) konfigurasi budget periode & rentang tanggal."""
         existing = self.period_repo.get_by_year_month(year, month)
         resolved_effective_start: date | str | None
         if effective_start_date is _KEEP_EXISTING:
@@ -675,11 +748,320 @@ class BudgetControlService:
             effective_end_date=resolved_effective_end,
         )
         clean_mode = validate_funding_mode(funding_mode)
+        target_year = int(validated["year"])
+        target_month = int(validated["month"])
         self._assert_period_is_open(
-            int(validated["year"]), int(validated["month"]), "mengubah pengaturan budget periode"
+            target_year, target_month, "mengubah pengaturan budget periode"
         )
+        if not skip_overlap_check:
+            p_start, p_end = resolve_period_date_range(
+                target_year,
+                target_month,
+                validated.get("effective_start_date"),
+                validated.get("effective_end_date"),
+            )
+            self._assert_no_period_overlap(target_year, target_month, p_start, p_end)
         period = BudgetPeriod(id=None, funding_mode=clean_mode, **validated)
         return self.period_repo.upsert(period)
+
+    def start_new_period(
+        self,
+        *,
+        start_date: date | str,
+        end_date: date | str | None = None,
+        monthly_budget: MoneyAmount | None = None,
+        copy_previous_plan: bool = True,
+    ) -> dict[str, Any]:
+        """Membuat periode berantai baru, otomatis memotong akhir periode sebelumnya bila beririsan."""
+        clean_start = (
+            start_date
+            if isinstance(start_date, date)
+            else validate_date_value(start_date, "Tanggal mulai periode")
+        )
+        if end_date is None or (isinstance(end_date, str) and not end_date.strip()):
+            clean_end = compute_default_cycle_end_date(clean_start)
+        else:
+            clean_end = (
+                end_date
+                if isinstance(end_date, date)
+                else validate_date_value(end_date, "Tanggal selesai periode")
+            )
+
+        if clean_end < clean_start:
+            raise ValidationError(
+                "Tanggal selesai periode tidak boleh lebih awal dari tanggal mulai."
+            )
+        active_days = (clean_end - clean_start).days + 1
+        if active_days < 1 or active_days > 62:
+            raise ValidationError(
+                f"Durasi periode harus antara 1 sampai 62 hari (saat ini {active_days} hari)."
+            )
+
+        all_periods = self.period_repo.list_all()
+        used_slots = {(p.year, p.month) for p in all_periods}
+
+        prev_candidates: list[tuple[date, int, int, BudgetPeriod, date]] = []
+        for p in all_periods:
+            p_start, p_end = resolve_period_date_range(
+                p.year, p.month, p.effective_start_date, p.effective_end_date
+            )
+            if p_start < clean_start:
+                prev_candidates.append((p_start, p.year, p.month, p, p_end))
+        prev_candidates.sort(key=lambda item: (item[0], item[1], item[2]))
+        prev_entry = prev_candidates[-1] if prev_candidates else None
+        prev_period = prev_entry[3] if prev_entry is not None else None
+        prev_start = prev_entry[0] if prev_entry is not None else None
+        prev_end = prev_entry[4] if prev_entry is not None else None
+
+        trim_prev = False
+        prev_new_end: date | None = None
+        if prev_period is not None and prev_start is not None and prev_end is not None:
+            if prev_end >= clean_start:
+                if prev_period.period_closed:
+                    prev_label = format_period_range_short(prev_start, prev_end)
+                    raise ValidationError(
+                        f"Periode sebelumnya ({prev_label}) sudah ditutup sehingga tidak bisa dipotong otomatis. "
+                        "Pilih tanggal mulai setelah periode tersebut atau buka kembali periode lama."
+                    )
+                trim_prev = True
+                prev_new_end = clean_start - timedelta(days=1)
+
+        # Pastikan tidak bertumpuk dengan periode tersimpan lain selain periode sebelumnya yang akan dipotong
+        for other in all_periods:
+            if prev_period is not None and other.year == prev_period.year and other.month == prev_period.month:
+                continue
+            o_start, o_end = resolve_period_date_range(
+                other.year, other.month, other.effective_start_date, other.effective_end_date
+            )
+            if clean_start <= o_end and clean_end >= o_start:
+                o_label = format_period_range_full(o_start, o_end)
+                raise ValidationError(
+                    f"Rentang tanggal {clean_start.isoformat()} - {clean_end.isoformat()} "
+                    f"bertumpuk dengan periode {o_label} ({o_start.isoformat()} - {o_end.isoformat()})."
+                )
+
+        slot_candidates: list[tuple[int, int]] = [(clean_end.year, clean_end.month)]
+        if prev_period is not None:
+            slot_candidates.append(shift_year_month(prev_period.year, prev_period.month, 1))
+        slot_candidates.append((clean_start.year, clean_start.month))
+        slot_candidates.append(shift_year_month(clean_end.year, clean_end.month, 1))
+        slot_candidates.append(shift_year_month(clean_start.year, clean_start.month, -1))
+
+        chosen_slot: tuple[int, int] | None = None
+        for cand in slot_candidates:
+            if cand not in used_slots:
+                chosen_slot = cand
+                break
+        if chosen_slot is None:
+            raise ValidationError(
+                "Tidak ada slot bulan tersedia di sekitar rentang tanggal tersebut. "
+                "Sesuaikan tanggal mulai atau selesai periode."
+            )
+        target_year, target_month = chosen_slot
+
+        if monthly_budget is not None and str(monthly_budget).strip() != "":
+            resolved_monthly_d = to_money_decimal(
+                validate_rupiah_amount(monthly_budget, "Budget harian periode")
+            )
+        elif prev_period is not None:
+            resolved_monthly_d = to_money_decimal(prev_period.monthly_budget)
+        else:
+            default_p, _ = self.get_or_default_budget_period(target_year, target_month)
+            resolved_monthly_d = to_money_decimal(default_p.monthly_budget)
+
+        if resolved_monthly_d <= Decimal("0.00"):
+            raise ValidationError("Budget harian periode harus lebih besar dari 0.")
+
+        is_whole_monthly = resolved_monthly_d == resolved_monthly_d.to_integral_value()
+        if is_whole_monthly:
+            resolved_daily_d = Decimal(max(1, int(resolved_monthly_d) // max(1, active_days)))
+        else:
+            resolved_daily_d = max(
+                Decimal("0.01"),
+                to_money_decimal(resolved_monthly_d / Decimal(max(1, active_days))),
+            )
+        if resolved_daily_d > resolved_monthly_d:
+            resolved_daily_d = resolved_monthly_d
+
+        # Potong periode sebelumnya terlebih dahulu bila beririsan
+        trimmed_prev_payload: dict[str, Any] | None = None
+        if trim_prev and prev_period is not None and prev_start is not None and prev_new_end is not None:
+            prev_active_days = max(1, (prev_new_end - prev_start).days + 1)
+            prev_monthly_d = to_money_decimal(prev_period.monthly_budget)
+            prev_is_whole = prev_monthly_d == prev_monthly_d.to_integral_value()
+            if prev_is_whole:
+                prev_daily_d = Decimal(max(1, int(prev_monthly_d) // prev_active_days))
+            else:
+                prev_daily_d = max(
+                    Decimal("0.01"),
+                    to_money_decimal(prev_monthly_d / Decimal(prev_active_days)),
+                )
+            if prev_daily_d > prev_monthly_d:
+                prev_daily_d = prev_monthly_d
+
+            trimmed_prev = self.save_budget_period(
+                year=prev_period.year,
+                month=prev_period.month,
+                monthly_budget=to_money_number(prev_monthly_d),
+                default_daily_budget=to_money_number(prev_daily_d),
+                savings_percentage=prev_period.savings_percentage,
+                reward_percentage=prev_period.reward_percentage,
+                next_month_buffer_percentage=prev_period.next_month_buffer_percentage,
+                maximum_reward=to_money_number(prev_period.maximum_reward),
+                rollover_release_percentage=prev_period.rollover_release_percentage,
+                max_daily_rollover_cap=prev_period.max_daily_rollover_cap,
+                protected_savings_buffer=to_money_number(prev_period.protected_savings_buffer),
+                funding_mode=prev_period.funding_mode,
+                effective_start_date=prev_start,
+                effective_end_date=prev_new_end,
+                skip_overlap_check=True,
+            )
+            if self.planner_repo is not None:
+                stale_override_dates = [
+                    ov.target_date
+                    for ov in self.planner_repo.list_daily_overrides(
+                        prev_period.year, prev_period.month
+                    )
+                    if ov.target_date > prev_new_end
+                ]
+                if stale_override_dates:
+                    self.planner_repo.delete_daily_overrides(
+                        prev_period.year, prev_period.month, stale_override_dates
+                    )
+            trimmed_prev_payload = {
+                "year": trimmed_prev.year,
+                "month": trimmed_prev.month,
+                "value": f"{trimmed_prev.year:04d}-{trimmed_prev.month:02d}",
+                "start_date": prev_start.isoformat(),
+                "end_date": prev_new_end.isoformat(),
+                "active_days": prev_active_days,
+                "label": format_period_range_short(prev_start, prev_new_end),
+            }
+
+        base_cfg = prev_period if (copy_previous_plan and prev_period is not None) else None
+        new_period = self.save_budget_period(
+            year=target_year,
+            month=target_month,
+            monthly_budget=to_money_number(resolved_monthly_d),
+            default_daily_budget=to_money_number(resolved_daily_d),
+            savings_percentage=base_cfg.savings_percentage if base_cfg is not None else 80,
+            reward_percentage=base_cfg.reward_percentage if base_cfg is not None else 10,
+            next_month_buffer_percentage=(
+                base_cfg.next_month_buffer_percentage if base_cfg is not None else 10
+            ),
+            maximum_reward=(
+                to_money_number(base_cfg.maximum_reward) if base_cfg is not None else 100_000
+            ),
+            rollover_release_percentage=(
+                base_cfg.rollover_release_percentage if base_cfg is not None else 100
+            ),
+            max_daily_rollover_cap=(
+                base_cfg.max_daily_rollover_cap if base_cfg is not None else None
+            ),
+            protected_savings_buffer=(
+                to_money_number(base_cfg.protected_savings_buffer) if base_cfg is not None else 0
+            ),
+            funding_mode=base_cfg.funding_mode if base_cfg is not None else "manual",
+            effective_start_date=clean_start,
+            effective_end_date=clean_end,
+            skip_overlap_check=True,
+        )
+
+        if copy_previous_plan and prev_period is not None and self.planner_repo is not None:
+            prev_allocs = self.planner_repo.list_allocations(prev_period.year, prev_period.month)
+            new_allocs: list[BudgetAllocation] = []
+            daily_allocs: list[BudgetAllocation] = []
+            total_pct = 0
+            for al in prev_allocs:
+                cat = self.category_repo.get_by_id(al.category_id)
+                if cat is None or not cat.is_active:
+                    continue
+                cat_scope = "special" if getattr(cat, "budget_scope", "daily") == "special" else "daily"
+                if cat_scope == "special":
+                    amt_d = to_money_decimal(al.allocated_amount)
+                    if amt_d > Decimal("0.00"):
+                        new_allocs.append(
+                            BudgetAllocation(
+                                id=None,
+                                year=target_year,
+                                month=target_month,
+                                category_id=al.category_id,
+                                percentage=0,
+                                allocated_amount=to_money_number(amt_d),
+                            )
+                        )
+                else:
+                    pct = int(al.percentage)
+                    if pct <= 0:
+                        continue
+                    total_pct += pct
+                    if is_whole_monthly:
+                        alloc_amt: MoneyAmount = (int(resolved_monthly_d) * pct) // 100
+                    else:
+                        alloc_amt = to_money_number(
+                            (resolved_monthly_d * Decimal(pct)) / Decimal(100)
+                        )
+                    obj = BudgetAllocation(
+                        id=None,
+                        year=target_year,
+                        month=target_month,
+                        category_id=al.category_id,
+                        percentage=pct,
+                        allocated_amount=alloc_amt,
+                    )
+                    daily_allocs.append(obj)
+                    new_allocs.append(obj)
+
+            if total_pct == 100 and daily_allocs:
+                alloc_sum_d = sum(
+                    (to_money_decimal(a.allocated_amount) for a in daily_allocs),
+                    Decimal("0.00"),
+                )
+                diff_d = resolved_monthly_d - alloc_sum_d
+                if diff_d > Decimal("0.00"):
+                    largest = max(daily_allocs, key=lambda a: a.percentage)
+                    largest.allocated_amount = to_money_number(
+                        to_money_decimal(largest.allocated_amount) + diff_d
+                    )
+            if new_allocs:
+                self.planner_repo.replace_allocations(target_year, target_month, new_allocs)
+
+            prev_sources = self.planner_repo.list_funding_sources(
+                prev_period.year, prev_period.month
+            )
+            new_sources: list[BudgetFundingSource] = []
+            for src in prev_sources:
+                if src.percentage <= 0:
+                    continue
+                if self.account_repo is not None:
+                    acc = self.account_repo.get_by_id(src.account_id)
+                    if acc is None or not acc.is_active:
+                        continue
+                new_sources.append(
+                    BudgetFundingSource(
+                        id=None,
+                        year=target_year,
+                        month=target_month,
+                        account_id=src.account_id,
+                        percentage=src.percentage,
+                        drawn_amount=src.drawn_amount,
+                    )
+                )
+            if new_sources:
+                self.planner_repo.replace_funding_sources(target_year, target_month, new_sources)
+
+        return {
+            "period": new_period,
+            "trimmed_previous_period": trimmed_prev_payload,
+            "year": target_year,
+            "month": target_month,
+            "value": f"{target_year:04d}-{target_month:02d}",
+            "label": format_period_range_short(clean_start, clean_end),
+            "range_label": format_period_range_full(clean_start, clean_end),
+            "start_date": clean_start.isoformat(),
+            "end_date": clean_end.isoformat(),
+            "active_days": active_days,
+        }
 
     def close_budget_period(
         self,
@@ -692,8 +1074,8 @@ class BudgetControlService:
         """Menutup dan mengonfirmasi periode bulan yang sudah selesai melalui service layer.
 
         Aturan:
-        - Hanya bulan yang sudah selesai (`period_status == "past"`) yang boleh ditutup.
-        - Bulan berjalan dan bulan masa depan ditolak.
+        - Hanya periode yang sudah selesai (`period_status == "past"`) yang boleh ditutup.
+        - Periode berjalan dan masa depan ditolak.
         - Pengguna wajib memberikan konfirmasi eksplisit bahwa seluruh transaksi sudah dicatat.
         """
         if not confirmed:
@@ -701,8 +1083,15 @@ class BudgetControlService:
                 'Konfirmasi wajib dicentang: "Saya mengonfirmasi bahwa seluruh transaksi untuk periode ini sudah dicatat."'
             )
 
+        existing = self.period_repo.get_by_year_month(year, month)
         ref_date = as_of_date or get_today_wib()
-        _, period_status = resolve_elapsed_days(year, month, ref_date)
+        _, period_status = resolve_elapsed_days(
+            year,
+            month,
+            ref_date,
+            effective_start_date=existing.effective_start_date if existing is not None else None,
+            effective_end_date=existing.effective_end_date if existing is not None else None,
+        )
         if period_status == "current":
             raise ValidationError(
                 f"Periode {format_month_year(year, month)} masih berjalan dan belum dapat ditutup sebelum bulan berakhir."
@@ -712,7 +1101,6 @@ class BudgetControlService:
                 f"Periode {format_month_year(year, month)} berada di masa depan dan tidak dapat ditutup."
             )
 
-        existing = self.period_repo.get_by_year_month(year, month)
         if existing is None:
             default_period, _ = self.get_or_default_budget_period(year, month)
             existing = self.period_repo.upsert(default_period)
@@ -1044,9 +1432,7 @@ class BudgetControlService:
             split_bill_id=split_bill_id,
         )
         tx_date: date = validated["transaction_date"]
-        self._assert_period_is_open(
-            tx_date.year, tx_date.month, "menambahkan transaksi baru"
-        )
+        self._assert_date_period_is_open(tx_date, "menambahkan transaksi baru")
         if validated["category_id"] is not None:
             cat = self.category_repo.get_by_id(validated["category_id"])
             if cat is None or not cat.is_active:
@@ -1102,11 +1488,7 @@ class BudgetControlService:
         if existing is None:
             raise ValidationError("Transaksi tidak ditemukan atau sudah dihapus.")
 
-        self._assert_period_is_open(
-            existing.transaction_date.year,
-            existing.transaction_date.month,
-            "mengubah transaksi",
-        )
+        self._assert_date_period_is_open(existing.transaction_date, "mengubah transaksi")
 
         resolved_account_id = (
             existing.account_id if account_id is _KEEP_EXISTING else account_id
@@ -1137,10 +1519,8 @@ class BudgetControlService:
             existing.transaction_date.year,
             existing.transaction_date.month,
         ):
-            self._assert_period_is_open(
-                new_date.year,
-                new_date.month,
-                "memindahkan transaksi ke periode tersebut",
+            self._assert_date_period_is_open(
+                new_date, "memindahkan transaksi ke periode tersebut"
             )
 
         if validated["category_id"] is not None:
@@ -1359,11 +1739,7 @@ class BudgetControlService:
         existing = self.transaction_repo.get_by_id(transaction_id, include_deleted=False)
         if existing is None:
             return False
-        self._assert_period_is_open(
-            existing.transaction_date.year,
-            existing.transaction_date.month,
-            "menghapus transaksi",
-        )
+        self._assert_date_period_is_open(existing.transaction_date, "menghapus transaksi")
 
         # 1. Jika terhubung ke Split Bill aktif -> hapus tuntas satu kesatuan Split Bill
         linked_sb: SplitBill | None = None
@@ -1446,11 +1822,7 @@ class BudgetControlService:
         existing = self.transaction_repo.get_by_id(transaction_id, include_deleted=True)
         if existing is None or existing.deleted_at is None:
             return False
-        self._assert_period_is_open(
-            existing.transaction_date.year,
-            existing.transaction_date.month,
-            "memulihkan transaksi",
-        )
+        self._assert_date_period_is_open(existing.transaction_date, "memulihkan transaksi")
         restored = self.transaction_repo.restore(transaction_id)
         if not restored:
             return False
@@ -1502,6 +1874,19 @@ class BudgetControlService:
         include_deleted: bool = False,
     ) -> list[Transaction]:
         start_date, end_date = get_month_date_range(year, month)
+        return self.transaction_repo.list_by_date_range(
+            start_date, end_date, include_deleted=include_deleted
+        )
+
+    def list_period_transactions(
+        self,
+        year: int,
+        month: int,
+        *,
+        include_deleted: bool = False,
+    ) -> list[Transaction]:
+        """Mengambil transaksi dalam rentang aktual [period_start, period_end] slot (year, month)."""
+        start_date, end_date = self.get_period_date_range(year, month)
         return self.transaction_repo.list_by_date_range(
             start_date, end_date, include_deleted=include_deleted
         )
@@ -1704,7 +2089,7 @@ class BudgetControlService:
             _, p_status = resolve_elapsed_days(
                 y, m, ref_date, effective_start_date=cutoff, effective_end_date=cutoff_end
             )
-            txs = self.list_month_transactions(y, m, include_deleted=False)
+            txs = self.list_period_transactions(y, m, include_deleted=False)
             eligible_spent_d = Decimal("0.00")
             if p_status != "future":
                 for tx in txs:
@@ -2051,7 +2436,7 @@ class BudgetControlService:
             idempotency_hash=idempotency_hash,
         )
         inc_date: date = validated["entry_date"]
-        self._assert_period_is_open(inc_date.year, inc_date.month, "mencatat pemasukan baru")
+        self._assert_date_period_is_open(inc_date, "mencatat pemasukan baru")
 
         acc = account_repo.get_by_id(validated["account_id"])
         if acc is None or not acc.is_active:
@@ -2104,12 +2489,8 @@ class BudgetControlService:
             idempotency_hash=existing.idempotency_hash,
         )
         inc_date: date = validated["entry_date"]
-        self._assert_period_is_open(
-            existing.entry_date.year, existing.entry_date.month, "mengubah catatan pemasukan"
-        )
-        self._assert_period_is_open(
-            inc_date.year, inc_date.month, "mengubah catatan pemasukan"
-        )
+        self._assert_date_period_is_open(existing.entry_date, "mengubah catatan pemasukan")
+        self._assert_date_period_is_open(inc_date, "mengubah catatan pemasukan")
 
         acc = account_repo.get_by_id(validated["account_id"])
         if acc is None or (not acc.is_active and acc.id != existing.account_id):
@@ -2137,9 +2518,7 @@ class BudgetControlService:
         existing = income_repo.get_by_id(income_id, include_deleted=False)
         if existing is None:
             return False
-        self._assert_period_is_open(
-            existing.entry_date.year, existing.entry_date.month, "menghapus catatan pemasukan"
-        )
+        self._assert_date_period_is_open(existing.entry_date, "menghapus catatan pemasukan")
         deleted = income_repo.soft_delete(income_id)
         if deleted:
             self._recalculate_accounts(existing.account_id)
@@ -2150,9 +2529,7 @@ class BudgetControlService:
         existing = income_repo.get_by_id(income_id, include_deleted=True)
         if existing is None or not existing.is_deleted:
             return False
-        self._assert_period_is_open(
-            existing.entry_date.year, existing.entry_date.month, "memulihkan catatan pemasukan"
-        )
+        self._assert_date_period_is_open(existing.entry_date, "memulihkan catatan pemasukan")
         restored = income_repo.restore(income_id)
         if restored:
             self._recalculate_accounts(existing.account_id)
@@ -2168,6 +2545,21 @@ class BudgetControlService:
         if self.income_repo is None:
             return []
         start_date, end_date = get_month_date_range(year, month)
+        return self.income_repo.list_by_date_range(
+            start_date, end_date, include_deleted=include_deleted
+        )
+
+    def list_period_incomes(
+        self,
+        year: int,
+        month: int,
+        *,
+        include_deleted: bool = False,
+    ) -> list[IncomeEntry]:
+        """Mengambil pemasukan dalam rentang aktual [period_start, period_end] slot (year, month)."""
+        if self.income_repo is None:
+            return []
+        start_date, end_date = self.get_period_date_range(year, month)
         return self.income_repo.list_by_date_range(
             start_date, end_date, include_deleted=include_deleted
         )
@@ -2219,9 +2611,7 @@ class BudgetControlService:
         tr_date: date = validated["transfer_date"]
         fee_tx_id: int | None = None
         if validated["fee_amount"] > 0:
-            self._assert_period_is_open(
-                tr_date.year, tr_date.month, "mencatat biaya admin transfer"
-            )
+            self._assert_date_period_is_open(tr_date, "mencatat biaya admin transfer")
             fee_cat_id = self._resolve_transfer_fee_category_id()
             fee_desc = f"Biaya admin transfer {from_acc.name} ke {to_acc.name}"
             if validated["notes"]:
@@ -2324,10 +2714,8 @@ class BudgetControlService:
         if existing.fee_transaction_id is not None:
             fee_tx = self.transaction_repo.get_by_id(existing.fee_transaction_id, include_deleted=False)
             if fee_tx is not None:
-                self._assert_period_is_open(
-                    fee_tx.transaction_date.year,
-                    fee_tx.transaction_date.month,
-                    "menghapus biaya admin transfer",
+                self._assert_date_period_is_open(
+                    fee_tx.transaction_date, "menghapus biaya admin transfer"
                 )
                 fee_tx_acc_id = fee_tx.account_id
                 self.transaction_repo.soft_delete(existing.fee_transaction_id)
@@ -2378,18 +2766,14 @@ class BudgetControlService:
         old_fee_tx_acc_id = existing_fee_tx.account_id if existing_fee_tx is not None else None
 
         if validated["fee_amount"] > 0:
-            self._assert_period_is_open(
-                tr_date.year, tr_date.month, "mengubah biaya admin transfer"
-            )
+            self._assert_date_period_is_open(tr_date, "mengubah biaya admin transfer")
             fee_cat_id = self._resolve_transfer_fee_category_id()
             fee_desc = f"Biaya admin transfer {from_acc.name} ke {to_acc.name}"
             if validated["notes"]:
                 fee_desc = f"{fee_desc} ({validated['notes']})"
             if existing_fee_tx is not None and existing_fee_tx.id is not None:
-                self._assert_period_is_open(
-                    existing_fee_tx.transaction_date.year,
-                    existing_fee_tx.transaction_date.month,
-                    "mengubah biaya admin transfer",
+                self._assert_date_period_is_open(
+                    existing_fee_tx.transaction_date, "mengubah biaya admin transfer"
                 )
                 self.transaction_repo.update(
                     Transaction(
@@ -2420,10 +2804,8 @@ class BudgetControlService:
                 )
                 fee_tx_id = new_fee_tx.id
         elif existing_fee_tx is not None and existing_fee_tx.id is not None:
-            self._assert_period_is_open(
-                existing_fee_tx.transaction_date.year,
-                existing_fee_tx.transaction_date.month,
-                "menghapus biaya admin transfer",
+            self._assert_date_period_is_open(
+                existing_fee_tx.transaction_date, "menghapus biaya admin transfer"
             )
             self.transaction_repo.soft_delete(existing_fee_tx.id)
             fee_tx_id = None
@@ -3229,8 +3611,8 @@ class BudgetControlService:
         """Menghitung snapshot lengkap satu bulan secara deterministik dari source transactions & ledger."""
         ref_date = as_of_date or get_today_wib()
         period, _ = self.get_or_default_budget_period(year, month)
-        transactions = self.list_month_transactions(year, month, include_deleted=False)
-        incomes = self.list_month_incomes(year, month, include_deleted=False)
+        transactions = self.list_period_transactions(year, month, include_deleted=False)
+        incomes = self.list_period_incomes(year, month, include_deleted=False)
 
         _, period_status = resolve_elapsed_days(
             year,
@@ -3422,10 +3804,6 @@ class BudgetControlService:
         seen: set[date] = set()
         for raw_d in target_dates:
             d = raw_d if isinstance(raw_d, date) else validate_date_value(raw_d, "Tanggal target")
-            if d.year != year or d.month != month:
-                raise ValidationError(
-                    f"Tanggal {d.isoformat()} tidak berada di periode {format_month_year(year, month)}."
-                )
             if d < cutoff:
                 raise ValidationError(
                     f"Tanggal {d.isoformat()} berada sebelum tanggal mulai efektif ({cutoff.isoformat()})."
@@ -3482,7 +3860,7 @@ class BudgetControlService:
         cutoff_end = resolve_effective_end_date(
             year, month, period.effective_end_date, effective_start_date=cutoff
         )
-        active_dates = [d for d in get_month_dates(year, month) if cutoff <= d <= cutoff_end]
+        active_dates = get_period_dates(cutoff, cutoff_end)
 
         if weekday_amount is None and weekend_amount is None:
             raise ValidationError("Isi minimal nominal jatah Weekday atau Weekend.")
@@ -3557,7 +3935,7 @@ class BudgetControlService:
         source_by_acc = {s.account_id: s for s in saved_sources}
 
         # Realisasi pengeluaran kategori bulan aktif (abaikan di luar jendela cutoff; is_reward tetap masuk kategori)
-        curr_txs = self.list_month_transactions(year, month, include_deleted=False)
+        curr_txs = self.list_period_transactions(year, month, include_deleted=False)
         operational_spent_by_cat: dict[int, Decimal] = {}
         locked_spent_by_cat: dict[int, Decimal] = {}
         reward_spent_by_cat: dict[int, Decimal] = {}
@@ -3588,7 +3966,7 @@ class BudgetControlService:
         # Riwayat 3 bulan ke belakang (plus bulan aktif) untuk preset rekomendasi otomatis
         hist_start_y, hist_start_m = shift_year_month(year, month, -3)
         hist_start, _ = get_month_date_range(hist_start_y, hist_start_m)
-        _, hist_end = get_month_date_range(year, month)
+        _, hist_end = self.get_period_date_range(year, month)
         hist_txs = self.transaction_repo.list_by_date_range(hist_start, hist_end, include_deleted=False)
         hist_totals: dict[int, MoneyAmount] = {}
         hist_totals_dec: dict[int, Decimal] = {}
@@ -3726,6 +4104,13 @@ class BudgetControlService:
             "active_days_in_month": active_days_in_month,
             "effective_start_date": period.effective_start_date,
             "effective_end_date": period.effective_end_date,
+            "period_start": cutoff_date,
+            "period_end": cutoff_end,
+            "period_range_label": format_period_range_full(cutoff_date, cutoff_end),
+            "is_cross_month": (
+                cutoff_date < get_month_date_range(year, month)[0]
+                or cutoff_end > get_month_date_range(year, month)[1]
+            ),
             "period": period,
             "period_exists": period_exists,
             "funding_mode": period.funding_mode if period_exists else "manual",
@@ -3773,34 +4158,23 @@ class BudgetControlService:
         if effective_start_date is _KEEP_EXISTING:
             resolved_eff_start = existing_period.effective_start_date
         elif effective_start_date is not None and str(effective_start_date).strip():
-            parsed_eff = validate_date_value(effective_start_date, "Tanggal mulai efektif")
-            if parsed_eff.year != year or parsed_eff.month != month:
-                raise ValidationError(
-                    "Tanggal mulai efektif (cutoff) harus berada di dalam bulan dan tahun periode ini."
-                )
-            resolved_eff_start = parsed_eff
+            resolved_eff_start = validate_date_value(effective_start_date, "Tanggal mulai periode")
         else:
             resolved_eff_start = None
 
         if effective_end_date is _KEEP_EXISTING:
             resolved_eff_end = existing_period.effective_end_date
         elif effective_end_date is not None and str(effective_end_date).strip():
-            parsed_end = validate_date_value(effective_end_date, "Tanggal akhir efektif")
-            if parsed_end.year != year or parsed_end.month != month:
-                raise ValidationError(
-                    "Tanggal akhir efektif (cutoff) harus berada di dalam bulan dan tahun periode ini."
-                )
-            resolved_eff_end = parsed_end
+            resolved_eff_end = validate_date_value(effective_end_date, "Tanggal akhir periode")
         else:
             resolved_eff_end = None
 
-        if (
-            resolved_eff_start is not None
-            and resolved_eff_end is not None
-            and resolved_eff_end < resolved_eff_start
-        ):
+        m_start, m_end = get_month_date_range(year, month)
+        check_start = resolved_eff_start if resolved_eff_start is not None else m_start
+        check_end = resolved_eff_end if resolved_eff_end is not None else m_end
+        if check_end < check_start:
             raise ValidationError(
-                "Tanggal akhir efektif (cutoff) tidak boleh lebih awal dari tanggal mulai efektif."
+                "Tanggal akhir periode tidak boleh lebih awal dari tanggal mulai periode."
             )
         active_days = resolve_active_days_count(year, month, resolved_eff_start, resolved_eff_end)
 
@@ -4324,8 +4698,8 @@ class BudgetControlService:
         validated["counterparty"] = self._resolve_canonical_person_name(validated["counterparty"])
         tx_date: date = validated["transaction_date"]
         if validated["personal_share"] > 0:
-            self._assert_period_is_open(
-                tx_date.year, tx_date.month, "mencatat porsi pribadi transaksi split bill"
+            self._assert_date_period_is_open(
+                tx_date, "mencatat porsi pribadi transaksi split bill"
             )
 
         if validated["category_id"] is not None:
@@ -4476,7 +4850,7 @@ class BudgetControlService:
         old_linked_tx_acc_id: int | None = None
         if existing.split_bill_id is None:
             if validated["personal_share"] > 0 or existing.linked_transaction_id is not None:
-                self._assert_period_is_open(tx_date.year, tx_date.month, "mengubah transaksi split bill")
+                self._assert_date_period_is_open(tx_date, "mengubah transaksi split bill")
 
             if validated["personal_share"] > 0:
                 tx_cat_id = validated["category_id"] or self._resolve_default_expense_category_id()
@@ -5080,10 +5454,8 @@ class BudgetControlService:
         if existing.linked_transaction_id is not None and existing.split_bill_id is None:
             linked = self.transaction_repo.get_by_id(existing.linked_transaction_id)
             if linked is not None:
-                self._assert_period_is_open(
-                    linked.transaction_date.year,
-                    linked.transaction_date.month,
-                    "menghapus transaksi split bill",
+                self._assert_date_period_is_open(
+                    linked.transaction_date, "menghapus transaksi split bill"
                 )
                 linked_tx_acc_id = linked.account_id
                 self.transaction_repo.soft_delete(existing.linked_transaction_id)
@@ -5408,8 +5780,8 @@ class BudgetControlService:
         personal_share = prep["personal_share"]
 
         if to_money_decimal(personal_share) > Decimal("0.00"):
-            self._assert_period_is_open(
-                tx_date.year, tx_date.month, "mencatat porsi pribadi Split Bill"
+            self._assert_date_period_is_open(
+                tx_date, "mencatat porsi pribadi Split Bill"
             )
 
         linked_tx_id: int | None = None
@@ -5616,16 +5988,12 @@ class BudgetControlService:
 
         # Pastikan periode lama & baru masih terbuka
         for old_tx in linked_txs:
-            self._assert_period_is_open(
-                old_tx.transaction_date.year,
-                old_tx.transaction_date.month,
-                "mengubah transaksi Split Bill",
+            self._assert_date_period_is_open(
+                old_tx.transaction_date, "mengubah transaksi Split Bill"
             )
         if to_money_decimal(personal_share) > Decimal("0.00"):
-            self._assert_period_is_open(
-                tx_date.year,
-                tx_date.month,
-                "mengubah porsi pribadi Split Bill",
+            self._assert_date_period_is_open(
+                tx_date, "mengubah porsi pribadi Split Bill"
             )
 
         # Susun target daftar utang/piutang baru & validasi keamanan cicilan sebelum mutasi apa pun
@@ -5862,10 +6230,8 @@ class BudgetControlService:
         for tx_id in linked_tx_ids:
             tx = self.transaction_repo.get_by_id(tx_id)
             if tx is not None:
-                self._assert_period_is_open(
-                    tx.transaction_date.year,
-                    tx.transaction_date.month,
-                    "menghapus transaksi Split Bill",
+                self._assert_date_period_is_open(
+                    tx.transaction_date, "menghapus transaksi Split Bill"
                 )
                 touched_acc_ids.append(tx.account_id)
 
@@ -6795,10 +7161,10 @@ class BudgetControlService:
         dash_snap = self.get_dashboard_snapshot(year, month, as_of_date=ref_date)
         ms = dash_snap.monthly_summary
 
-        # Hitung transfer menuju akun bertipe 'savings' di bulan aktif
-        month_start, month_end = get_month_date_range(year, month)
+        # Hitung transfer menuju akun bertipe 'savings' di periode aktif
+        period_start, period_end = self.get_period_date_range(year, month)
         savings_acc_ids = {a.id for a in ledger.accounts if a.account_type == "savings" and a.id is not None}
-        month_transfers = self.list_transfers(start_date=month_start, end_date=month_end)
+        month_transfers = self.list_transfers(start_date=period_start, end_date=period_end)
         saving_transfers = sum_money(
             tr.amount for tr in month_transfers if tr.to_account_id in savings_acc_ids
         )
@@ -7355,10 +7721,8 @@ class BudgetControlService:
         if existing is None:
             raise ValidationError("Transaksi tidak ditemukan atau sudah dihapus.")
 
-        self._assert_period_is_open(
-            existing.transaction_date.year,
-            existing.transaction_date.month,
-            "mengubah kategori transaksi",
+        self._assert_date_period_is_open(
+            existing.transaction_date, "mengubah kategori transaksi"
         )
         cat = self.category_repo.get_by_id(int(category_id))
         if cat is None:
@@ -7471,7 +7835,6 @@ class BudgetControlService:
         effective_start_date: date | None = None,
         effective_end_date: date | None = None,
     ) -> list[Transaction]:
-        month_start, month_end = get_month_date_range(year, month)
         cutoff_date = resolve_effective_start_date(year, month, effective_start_date)
         cutoff_end = resolve_effective_end_date(
             year, month, effective_end_date, effective_start_date=cutoff_date
@@ -7495,12 +7858,7 @@ class BudgetControlService:
                 or getattr(tx, "locked_pocket_id", None) is not None
             ):
                 continue
-            if (
-                tx.transaction_date < cutoff_date
-                or tx.transaction_date > cutoff_end
-                or tx.transaction_date < month_start
-                or tx.transaction_date > month_end
-            ):
+            if tx.transaction_date < cutoff_date or tx.transaction_date > cutoff_end:
                 continue
             if period_status == "current" and tx.transaction_date > as_of_date:
                 continue
@@ -7521,7 +7879,7 @@ class BudgetControlService:
             raise LookupError("Kategori tidak ditemukan.")
 
         period, _ = self.get_or_default_budget_period(year, month)
-        month_txs = self.list_month_transactions(year, month, include_deleted=False)
+        month_txs = self.list_period_transactions(year, month, include_deleted=False)
         allocations = self.list_budget_allocations(year, month)
         monthly_budget_d = max(Decimal("0.00"), to_money_decimal(period.monthly_budget))
 
@@ -7667,7 +8025,7 @@ class BudgetControlService:
             if a.category_id is not None and float(a.percentage) > 0
         }
 
-        cur_txs_all = self.list_month_transactions(year, month, include_deleted=False)
+        cur_txs_all = self.list_period_transactions(year, month, include_deleted=False)
         cur_op_txs = self._filter_operational_month_expenses(
             cur_txs_all,
             year,
@@ -7681,8 +8039,8 @@ class BudgetControlService:
         prev_period = self.get_budget_period(prev_y, prev_m)
         prev_cutoff = prev_period.effective_start_date if prev_period is not None else None
         prev_cutoff_end = prev_period.effective_end_date if prev_period is not None else None
-        prev_txs_all = self.list_month_transactions(prev_y, prev_m, include_deleted=False)
-        _, prev_end = get_month_date_range(prev_y, prev_m)
+        prev_txs_all = self.list_period_transactions(prev_y, prev_m, include_deleted=False)
+        _, prev_end = self.get_period_date_range(prev_y, prev_m)
         prev_op_txs = self._filter_operational_month_expenses(
             prev_txs_all,
             prev_y,
@@ -7836,35 +8194,61 @@ class BudgetControlService:
         top_gainer = max(gainers, key=lambda r: r["mom_delta"]) if gainers else None
         top_saver = min(savers, key=lambda r: r["mom_delta"]) if savers else None
 
-        # Tren Mingguan per Kategori di bulan aktif (Minggu 1..5)
-        days_in_month = get_days_in_month(year, month)
-        week_ranges = [(1, 7), (8, 14), (15, 21), (22, 28)]
-        if days_in_month >= 29:
-            week_ranges.append((29, days_in_month))
-
+        # Tren Mingguan per Kategori di periode aktif
+        m_start, m_end = get_month_date_range(year, month)
+        p_start, p_end = resolve_period_date_range(
+            year, month, period.effective_start_date, period.effective_end_date
+        )
         weekly_trends: list[dict[str, Any]] = []
-        for idx, (start_day, end_day) in enumerate(week_ranges, start=1):
-            w_start = date(year, month, start_day)
-            w_end = date(year, month, min(end_day, days_in_month))
-            w_by_cat: dict[str, Decimal] = defaultdict(lambda: Decimal("0.00"))
-            w_total_d = Decimal("0.00")
-            for tx in cur_op_txs:
-                if w_start <= tx.transaction_date <= w_end:
-                    key = str(tx.category_id) if tx.category_id is not None else "none"
-                    amt_d = to_money_decimal(tx.amount)
-                    w_by_cat[key] += amt_d
-                    w_total_d += amt_d
-            weekly_trends.append(
-                {
-                    "week_index": idx,
-                    "label": f"M{idx} ({start_day}-{min(end_day, days_in_month)})",
-                    "start_date": w_start.isoformat(),
-                    "end_date": w_end.isoformat(),
-                    "total": to_money_number(w_total_d),
-                    "total_formatted": format_rupiah(w_total_d),
-                    "by_category": {k: to_money_number(v) for k, v in w_by_cat.items()},
-                }
-            )
+        if p_start < m_start or p_end > m_end:
+            for idx, (w_start, w_end) in enumerate(get_period_weeks(p_start, p_end), start=1):
+                w_by_cat: dict[str, Decimal] = defaultdict(lambda: Decimal("0.00"))
+                w_total_d = Decimal("0.00")
+                for tx in cur_op_txs:
+                    if w_start <= tx.transaction_date <= w_end:
+                        key = str(tx.category_id) if tx.category_id is not None else "none"
+                        amt_d = to_money_decimal(tx.amount)
+                        w_by_cat[key] += amt_d
+                        w_total_d += amt_d
+                w_label_range = format_period_range_short(w_start, w_end)
+                weekly_trends.append(
+                    {
+                        "week_index": idx,
+                        "label": f"M{idx} ({w_label_range})",
+                        "start_date": w_start.isoformat(),
+                        "end_date": w_end.isoformat(),
+                        "total": to_money_number(w_total_d),
+                        "total_formatted": format_rupiah(w_total_d),
+                        "by_category": {k: to_money_number(v) for k, v in w_by_cat.items()},
+                    }
+                )
+        else:
+            days_in_month = get_days_in_month(year, month)
+            week_ranges = [(1, 7), (8, 14), (15, 21), (22, 28)]
+            if days_in_month >= 29:
+                week_ranges.append((29, days_in_month))
+            for idx, (start_day, end_day) in enumerate(week_ranges, start=1):
+                w_start = date(year, month, start_day)
+                w_end = date(year, month, min(end_day, days_in_month))
+                w_by_cat = defaultdict(lambda: Decimal("0.00"))
+                w_total_d = Decimal("0.00")
+                for tx in cur_op_txs:
+                    if w_start <= tx.transaction_date <= w_end:
+                        key = str(tx.category_id) if tx.category_id is not None else "none"
+                        amt_d = to_money_decimal(tx.amount)
+                        w_by_cat[key] += amt_d
+                        w_total_d += amt_d
+                weekly_trends.append(
+                    {
+                        "week_index": idx,
+                        "label": f"M{idx} ({start_day}-{min(end_day, days_in_month)})",
+                        "start_date": w_start.isoformat(),
+                        "end_date": w_end.isoformat(),
+                        "total": to_money_number(w_total_d),
+                        "total_formatted": format_rupiah(w_total_d),
+                        "by_category": {k: to_money_number(v) for k, v in w_by_cat.items()},
+                    }
+                )
 
         # Tren Antar Bulan (multi-month) per Kategori
         monthly_trends: list[dict[str, Any]] = []
@@ -7877,8 +8261,8 @@ class BudgetControlService:
                 t_period = self.get_budget_period(ty, tm)
                 t_cutoff = t_period.effective_start_date if t_period is not None else None
                 t_cutoff_end = t_period.effective_end_date if t_period is not None else None
-                _, t_end = get_month_date_range(ty, tm)
-                t_all = self.list_month_transactions(ty, tm, include_deleted=False)
+                _, t_end = self.get_period_date_range(ty, tm)
+                t_all = self.list_period_transactions(ty, tm, include_deleted=False)
                 m_op_txs = self._filter_operational_month_expenses(
                     t_all,
                     ty,

@@ -10,10 +10,10 @@ import calendar
 import html
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 
 from models.domain import DailyBudgetSummary
-from utils.date_utils import get_month_date_range
+from utils.date_utils import get_month_date_range, get_period_weeks
 from utils.formatting import format_month_year, format_rupiah
 
 WEEKDAY_SHORT_LABELS: tuple[str, ...] = ("Sen", "Sel", "Rab", "Kam", "Jum", "Sab", "Min")
@@ -118,6 +118,27 @@ def build_calendar_weeks_grid(
             row.append(by_date.get(day_date) if day_date.month == month else None)
         weeks.append(row)
     return [w for w in weeks if any(cell is not None for cell in w)]
+
+
+def build_period_calendar_weeks_grid(
+    start_date: date,
+    end_date: date,
+    daily_summaries: Sequence[DailyBudgetSummary],
+) -> list[list[DailyBudgetSummary | None]]:
+    """Menyusun grid kalender 7 kolom (Senin sampai Minggu) hanya untuk hari aktif [start_date, end_date]."""
+    if end_date < start_date:
+        return []
+    by_date = {d.target_date: d for d in daily_summaries}
+    weeks: list[list[DailyBudgetSummary | None]] = []
+    for w_start, w_end in get_period_weeks(start_date, end_date):
+        row: list[DailyBudgetSummary | None] = [None] * 7
+        cur = w_start
+        while cur <= w_end:
+            row[cur.weekday()] = by_date.get(cur)
+            cur = cur + timedelta(days=1)
+        if any(cell is not None for cell in row):
+            weeks.append(row)
+    return weeks
 
 
 def format_rupiah_short(amount: int | float) -> str:
@@ -309,9 +330,15 @@ def resolve_default_calendar_date(
     month: int,
     reference_date: date,
     focus_date: date | None = None,
+    *,
+    start_date: date | None = None,
+    end_date: date | None = None,
 ) -> date:
-    """Tanggal awal Panel Detail: Hari Ini (tanggal acuan) bila di dalam bulan, lalu hari fokus."""
-    start, end = get_month_date_range(year, month)
+    """Tanggal awal Panel Detail: Hari Ini (tanggal acuan) bila di dalam rentang periode, lalu hari fokus."""
+    if start_date is not None and end_date is not None:
+        start, end = start_date, end_date
+    else:
+        start, end = get_month_date_range(year, month)
     if start <= reference_date <= end:
         return reference_date
     if focus_date is not None and start <= focus_date <= end:
