@@ -15,6 +15,7 @@ menghindari ketidakkonsistenan data turunan saat transaksi masa lalu diubah.
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
@@ -1479,8 +1480,24 @@ def initialize_database(
             ).fetchone()
             cat_count = int(cat_count_row["cnt"]) if cat_count_row is not None else 0
 
+            deleted_cats_row = conn.execute(
+                "SELECT value FROM application_settings WHERE key = 'deleted_categories';"
+            ).fetchone()
+            deleted_cats: set[str] = set()
+            if deleted_cats_row is not None and str(deleted_cats_row["value"] or "").strip():
+                try:
+                    parsed_del = json.loads(str(deleted_cats_row["value"]))
+                    if isinstance(parsed_del, list):
+                        deleted_cats = {
+                            str(item).strip().lower() for item in parsed_del if str(item).strip()
+                        }
+                except (ValueError, TypeError):
+                    deleted_cats = set()
+
             if cat_count == 0 and not categories_seeded:
                 for category_name, tx_type in DEFAULT_CATEGORIES:
+                    if category_name.strip().lower() in deleted_cats:
+                        continue
                     conn.execute(
                         """
                         INSERT OR IGNORE INTO categories (name, transaction_type, is_active, created_at, updated_at)

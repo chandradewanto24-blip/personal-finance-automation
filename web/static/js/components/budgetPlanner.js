@@ -80,14 +80,6 @@ export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = 
       : Math.round((safePool / Math.max(1, activeDays)) * 100) / 100;
   }
 
-  const totalSpentThisMonth = catList.reduce((acc, c) => {
-    const sp =
-      c.budget_scope === "special"
-        ? Number(c.spent_amount || 0)
-        : Number(c.operational_spent_amount ?? c.spent_amount ?? 0);
-    return acc + sp;
-  }, 0);
-
   container.innerHTML = `
     <div class="card">
       <div class="card-title-row">
@@ -211,6 +203,7 @@ export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = 
               Isi nominal Rupiah langsung (boleh 0 untuk tanpa batas kaku). Tidak memotong jatah harian Kalender dan tidak masuk hitungan 100% slider harian.
             </p>
           </div>
+          <span id="${idPrefix}-free-cash-badge" class="badge badge-teal num nowrap-val">Uang Bebas: Rp0</span>
         </div>
         <div class="list-stack" id="${idPrefix}-special-cats"></div>
       </div>
@@ -231,6 +224,7 @@ export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = 
   const summaryStrip = container.querySelector(`#${idPrefix}-summary-strip`);
   const catBadge = container.querySelector(`#${idPrefix}-cat-total-badge`);
   const specialBadge = container.querySelector(`#${idPrefix}-special-total-badge`);
+  const freeCashBadge = container.querySelector(`#${idPrefix}-free-cash-badge`);
   const catSlidersEl = container.querySelector(`#${idPrefix}-cat-sliders`);
   const specialCatsEl = container.querySelector(`#${idPrefix}-special-cats`);
 
@@ -253,11 +247,27 @@ export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = 
     const specialCount = catList.filter((c) => c.budget_scope === "special").length;
     const dailyPool = Math.max(0, monthlyTot);
     const dailyBase = currentDailyBase(dailyPool, activeDays);
-    const totalWallet = Number(
-      app.state.meta?.accounts?.reduce((a, x) => a + Number(x.current_balance || 0), 0) || 0
-    );
-    const remainingBudgetMonth = Math.max(0, monthlyTot - totalSpentThisMonth);
-    const freeMoney = Math.round((totalWallet - remainingBudgetMonth) * 100) / 100;
+    const liquidFromCash = Number(data.cash_three_layers?.cash_runway?.liquid_cash);
+    const totalWallet = Number.isFinite(liquidFromCash)
+      ? liquidFromCash
+      : Number(
+          (app.state.meta?.accounts || [])
+            .filter((x) => x.is_active !== false && ["bank", "ewallet", "cash"].includes(x.account_type))
+            .reduce((a, x) => a + Number(x.current_balance || 0), 0)
+        );
+    const dailySpentThisMonth = catList.reduce((acc, c) => {
+      if (c.budget_scope === "special") return acc;
+      return acc + Number(c.operational_spent_amount ?? c.spent_amount ?? 0);
+    }, 0);
+    const nonDailyRemaining = catList.reduce((acc, c) => {
+      if (c.budget_scope !== "special") return acc;
+      const alloc = Math.max(0, Number(c.allocated_amount || 0));
+      if (alloc <= 0) return acc;
+      const spent = Math.max(0, Number(c.spent_amount || 0));
+      return acc + Math.max(0, alloc - spent);
+    }, 0);
+    const remainingBudgetMonth = Math.max(0, monthlyTot - dailySpentThisMonth);
+    const freeMoney = Math.round((totalWallet - remainingBudgetMonth - nonDailyRemaining) * 100) / 100;
 
     if (summaryStrip) {
       summaryStrip.innerHTML = `
@@ -277,9 +287,9 @@ export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = 
           <div class="compact-stat-sub">${specialCount} kategori Non-Harian</div>
         </div>
         <div class="compact-stat-box">
-          <div class="compact-stat-label">Sisa Uang Bebas</div>
+          <div class="compact-stat-label">Uang Bebas</div>
           <div class="compact-stat-value num nowrap-val ${freeMoney < 0 ? "text-neg" : "text-pos"}">${escapeHtml(formatRupiah(freeMoney))}</div>
-          <div class="compact-stat-sub">Total Dompet - Sisa Harian</div>
+          <div class="compact-stat-sub">Dompet dikurangi sisa Harian & Non-Harian</div>
         </div>
       `;
     }
@@ -294,6 +304,10 @@ export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = 
     }
     if (specialBadge) {
       specialBadge.textContent = specialTot > 0 ? formatRupiah(specialTot) : "Tanpa batas";
+    }
+    if (freeCashBadge) {
+      freeCashBadge.textContent = `Uang Bebas: ${formatRupiah(freeMoney)}`;
+      freeCashBadge.className = `badge ${freeMoney < 0 ? "badge-red" : "badge-teal"} num nowrap-val`;
     }
 
     catSlidersEl.querySelectorAll("[data-bp-cat-idx]").forEach((slider) => {

@@ -5,14 +5,18 @@ import { openStartNewPeriodDrawer } from "./components/editors.js";
 import { hidePinLockOverlay, showPinLockOverlay } from "./components/pinLock.js";
 import { openQuickAddModal } from "./components/quickAddModal.js";
 import {
+  applyPrivacyMask,
   applyTheme,
   closeDrawer,
   confirmDialog,
   escapeHtml,
   initGlobalNominalFormatter,
+  initPrivacyMode,
   initTheme,
   isDrawerOpen,
+  isPrivacyMode,
   showToast,
+  togglePrivacyMode,
   toggleTheme,
 } from "./utils.js";
 import { renderBudgetView } from "./views/budget.js";
@@ -43,6 +47,7 @@ const state = {
   activeMenu: "dashboard",
   wealthTab: "networth", // "networth" | "cashflow" | "progress"
   dashboardTab: "summary",
+  dashboardLens: "expense", // "expense" | "income" | "daily" | "non_daily"
   budgetSubTab: "calendar", // "calendar" | "planner"
   walletFilter: "all", // "all" | "liquid" | "savings"
   txSubTab: "history", // "history" | "talangan" | "split_bills"
@@ -341,6 +346,10 @@ async function renderCurrentView() {
       </div>
     `;
     mainEl.querySelector("#btn-retry-view")?.addEventListener("click", () => app.refreshAll());
+  } finally {
+    if (isPrivacyMode()) {
+      applyPrivacyMask(mainEl);
+    }
   }
 }
 
@@ -558,6 +567,19 @@ function bindGlobalEvents() {
     app.openStartNewPeriod();
   });
 
+  document.getElementById("btn-privacy-toggle")?.addEventListener("click", async () => {
+    const enabled = togglePrivacyMode();
+    await renderCurrentView();
+    const drawerPanel = document.getElementById("drawer-panel");
+    if (drawerPanel && !drawerPanel.hidden) {
+      applyPrivacyMask(drawerPanel);
+    }
+    showToast(
+      enabled ? "Mode Privasi aktif. Nominal saldo disembunyikan." : "Nominal saldo ditampilkan kembali.",
+      { type: "success", duration: 2000 }
+    );
+  });
+
   document.getElementById("btn-theme-toggle")?.addEventListener("click", () => {
     const next = toggleTheme();
     showToast(next === "dark" ? "Tema Gelap aktif." : "Tema Terang aktif.", {
@@ -634,8 +656,35 @@ function bindGlobalEvents() {
   });
 }
 
+let privacyObserver = null;
+function initPrivacyObserver() {
+  if (privacyObserver || typeof MutationObserver === "undefined") return;
+  const targets = [
+    document.getElementById("main-content"),
+    document.getElementById("drawer-panel"),
+  ].filter(Boolean);
+  if (!targets.length) return;
+  let scheduled = false;
+  privacyObserver = new MutationObserver(() => {
+    if (!isPrivacyMode() || scheduled) return;
+    scheduled = true;
+    queueMicrotask(() => {
+      scheduled = false;
+      if (!isPrivacyMode()) return;
+      for (const t of targets) {
+        applyPrivacyMask(t);
+      }
+    });
+  });
+  for (const t of targets) {
+    privacyObserver.observe(t, { childList: true, subtree: true, characterData: true });
+  }
+}
+
 async function bootstrap() {
   initTheme();
+  initPrivacyMode();
+  initPrivacyObserver();
   initGlobalNominalFormatter();
   bindGlobalEvents();
   try {

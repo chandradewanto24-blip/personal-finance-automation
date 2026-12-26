@@ -527,7 +527,7 @@ function openAccountAutomationDrawer(acc, { onSaved }) {
             <label for="auto-tax-rate">Tarif Pajak Custom (%)</label>
             <input id="auto-tax-rate" name="interest_tax_rate" type="number" step="0.01" min="0" max="100" class="input num" value="${escapeHtml(String(acc.interest_tax_rate ?? 0))}" />
           </div>
-          <div class="field field-full" style="border-top:1px solid var(--border);padding-top:12px;margin-top:4px;">
+          <div class="field field-full" style="border-top:1px solid var(--border-subtle);padding-top:12px;margin-top:4px;">
             <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
               <input type="checkbox" name="admin_fee_enabled" id="auto-fee-enabled" ${acc.admin_fee_enabled ? "checked" : ""} />
               <span>Aktifkan Biaya Admin Bulanan Otomatis</span>

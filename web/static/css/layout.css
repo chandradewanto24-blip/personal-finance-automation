@@ -229,8 +229,9 @@
   color: var(--text-on-anchor);
 }
 
+.icon-btn.mobile-only-btn,
 .mobile-only-btn {
-  display: none;
+  display: none !important;
 }
 
 .btn-kbd {
@@ -464,8 +465,9 @@
     display: inline-flex;
   }
 
+  .icon-btn.mobile-only-btn,
   .mobile-only-btn {
-    display: inline-flex;
+    display: inline-flex !important;
   }
 
   .topbar-inner {

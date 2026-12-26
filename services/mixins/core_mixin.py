@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
@@ -894,6 +895,29 @@ class BudgetCoreMixin:
     # ------------------------------------------------------------------
     # Categories
     # ------------------------------------------------------------------
+    def get_deleted_categories(self) -> set[str]:
+        """Mengembalikan himpunan lowercase nama kategori yang sengaja dihapus pengguna."""
+        setting = self.settings_repo.get("deleted_categories")
+        if setting is None or not str(setting.value or "").strip():
+            return set()
+        try:
+            parsed = json.loads(setting.value)
+        except (ValueError, TypeError):
+            return set()
+        if not isinstance(parsed, list):
+            return set()
+        return {str(item).strip().lower() for item in parsed if str(item).strip()}
+
+    def save_deleted_categories(self, names: set[str] | list[str]) -> list[str]:
+        """Menyimpan daftar hitam nama kategori terhapus sebagai JSON array lowercase."""
+        normalized = sorted({str(item).strip().lower() for item in names if str(item).strip()})
+        self.settings_repo.upsert(
+            "deleted_categories",
+            json.dumps(normalized, ensure_ascii=False),
+            description="Daftar nama kategori terhapus agar tidak dibuat ulang otomatis.",
+        )
+        return normalized
+
     def list_categories(self, *, active_only: bool = True) -> list[Category]:
         return self.category_repo.list_all(active_only=active_only)
 
@@ -903,11 +927,17 @@ class BudgetCoreMixin:
         existing = self.category_repo.get_by_name(clean_name)
         if existing is not None:
             raise ValidationError(f"Kategori '{clean_name}' sudah terdaftar.")
-        return self.category_repo.create(
+        created = self.category_repo.create(
             clean_name,
             transaction_type="expense",
             budget_scope=clean_scope,
         )
+        deleted_set = self.get_deleted_categories()
+        lower_name = clean_name.strip().lower()
+        if lower_name in deleted_set:
+            deleted_set.discard(lower_name)
+            self.save_deleted_categories(deleted_set)
+        return created
 
     def update_category(
         self,
@@ -931,12 +961,18 @@ class BudgetCoreMixin:
             if budget_scope is None
             else validate_category_budget_scope(budget_scope)
         )
-        return self.category_repo.update(
+        updated = self.category_repo.update(
             category_id,
             name=clean_name,
             is_active=resolved_active,
             budget_scope=resolved_scope,
         )
+        deleted_set = self.get_deleted_categories()
+        lower_name = clean_name.strip().lower()
+        if lower_name in deleted_set:
+            deleted_set.discard(lower_name)
+            self.save_deleted_categories(deleted_set)
+        return updated
 
     def delete_category(self, category_id: int) -> bool:
         """Menghapus kategori permanen jika belum dipakai di transaksi mana pun."""
@@ -949,7 +985,12 @@ class BudgetCoreMixin:
                 f"Kategori '{existing.name}' masih dipakai pada {usage} transaksi. "
                 "Nonaktifkan saja agar riwayat transaksi tetap aman."
             )
-        return self.category_repo.delete(category_id)
+        deleted = self.category_repo.delete(category_id)
+        if deleted:
+            deleted_set = self.get_deleted_categories()
+            deleted_set.add(existing.name.strip().lower())
+            self.save_deleted_categories(deleted_set)
+        return deleted
 
     def get_sandbox_mode(self) -> str:
         """Mengembalikan mode sandbox aktif ('clean' atau 'demo')."""

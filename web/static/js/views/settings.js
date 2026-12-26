@@ -112,7 +112,7 @@ function renderCategoriesTab(subBody, data, app) {
         ${data.categories
           .map(
             (cat) => `
-          <div class="list-row" style="padding:10px 12px;flex-wrap:wrap;gap:8px;">
+          <div class="list-row settings-cat-card">
             <button type="button" class="cat-settings-main-btn" data-open-cat-detail="${cat.id}" aria-label="Lihat transaksi kategori ${escapeHtml(cat.name)}">
               <div class="list-row-title">
                 <span class="cat-settings-title">${escapeHtml(cat.name)}</span>
@@ -121,13 +121,15 @@ function renderCategoriesTab(subBody, data, app) {
               </div>
               <div class="list-row-sub">${cat.usage_count > 0 ? `${cat.usage_count} transaksi | Lihat rincian` : "Belum dipakai"}</div>
             </button>
-            <div class="row-actions" style="flex-wrap:wrap;">
+            <div class="settings-cat-actions">
               <div class="scope-toggle-group" role="group" aria-label="Ubah jenis kategori ${escapeHtml(cat.name)}">
                 <button type="button" class="scope-toggle-btn ${cat.budget_scope !== "special" ? "is-active" : ""}" data-toggle-cat-scope="${cat.id}" data-scope-val="daily">Harian</button>
                 <button type="button" class="scope-toggle-btn ${cat.budget_scope === "special" ? "is-active" : ""}" data-toggle-cat-scope="${cat.id}" data-scope-val="special">Non-Harian</button>
               </div>
-              <button type="button" class="btn btn-subtle btn-xs" data-edit-cat="${cat.id}">Edit</button>
-              <button type="button" class="btn btn-danger-soft btn-xs" data-del-cat="${cat.id}">Hapus</button>
+              <div class="settings-cat-btn-group">
+                <button type="button" class="btn btn-subtle btn-xs" data-edit-cat="${cat.id}">Edit</button>
+                <button type="button" class="btn btn-danger-soft btn-xs" data-del-cat="${cat.id}">Hapus</button>
+              </div>
             </div>
           </div>
         `

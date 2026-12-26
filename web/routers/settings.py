@@ -14,7 +14,7 @@ from config.settings import (
 )
 from database.bootstrap import load_demo_sandbox, reset_to_clean_zero
 from services.budget_service import BudgetControlService
-from services.google_sheets_sync import get_sync_status_payload
+from services.google_sheets_sync import flush_pending_sheets_sync, get_sync_status_payload
 from utils.formatting import format_month_year, parse_nominal_decimal, to_money_number
 from web.deps import (
     SANDBOX_LOCK,
@@ -320,10 +320,12 @@ def delete_category(
     category_id: int,
     service: BudgetControlService = Depends(get_service),
 ) -> dict:
-    deleted = service.delete_category(category_id)
-    if not deleted:
-        raise HTTPException(status_code=404, detail="Kategori tidak ditemukan.")
-    trigger_sheets_sync_after_write(service, reason="delete_category")
+    with SANDBOX_LOCK:
+        deleted = service.delete_category(category_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail="Kategori tidak ditemukan.")
+        trigger_sheets_sync_after_write(service, reason="delete_category")
+    flush_pending_sheets_sync(timeout=8.0)
     return sanitize_payload(
         {
             "deleted": True,
@@ -331,6 +333,9 @@ def delete_category(
             "message": "Kategori berhasil dihapus permanen.",
         }
     )
+
+
+delete_category._pfa_write_locked = True  # type: ignore[attr-defined]
 
 
 @router.get("/keywords")
