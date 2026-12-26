@@ -1,43 +1,59 @@
 # Rencana & Daftar Pengujian
 
-## 1. Cara Pengujian Dijalankan
+## 1. Ringkasan Suite Otomatis
 
-Semua automated tests berjalan di folder sementara (`tmp_path` milik Pytest), jadi database lokal tidak pernah ikut berubah:
-1. **Unit Tests (Rumus & Parser)**: `services/budget_engine.py`, `services/reward_engine.py`, `services/smart_parser.py`, `models/validators.py`, `utils/formatting.py`, `utils/budget_calendar.py`.
-2. **Integration Tests (SQLite + Service)**: migrasi `001` sampai `003` (aman diulang dan upgrade dari v001/v002), arus kas, tutup/buka periode, banyak akun, pemasukan, transfer + biaya admin, cocokkan saldo, pindah dana reward & tabungan, CRUD ubah/hapus penuh, dan impor CSV (pratinjau, simpan, cegah data ganda, kunci bulan tertutup).
-3. **Cloud & Privasi Tests**: deteksi `DATABASE_URL`, lazy wiring adapter Postgres, cek 8 tabel + `BIGINT` + RLS di `database/postgres_schema.sql`, serta aturan `.gitignore`.
-4. **FastAPI Web, Excel & Hygiene Tests (`tests/test_ui_pages.py`)**: `TestClient` untuk `/healthz`, `/`, cold-boot bersih `0`, persistensi **Reset ke 0**, **Isi Data Contoh**, seluruh endpoint 5 menu (Dashboard, Analitik/Reward, Kalender, Transaksi + Catat Cepat + CSV, Dompet, Pengaturan), validasi workbook Excel 6 sheet (`.xlsx`) untuk Bulan Aktif dan Semua Bulan, cek 0 sisa file/import Streamlit, dan cek 0 tanda strip panjang.
-5. **Verifikasi Browser Langsung (Playwright)**: uji interaktif pada Desktop (`1440x900`) dan Mobile (`390x844`) mencakup 0 console error, 0 overflow horizontal, semua 5 menu, klik tanggal kalender (panel samping / bottom sheet), edit/hapus instan, mode Gelap/Terang, Reset ke 0 + refresh tetap kosong, dan unduh Excel.
+Seluruh pengujian otomatis berjumlah **276 tes `pytest`** yang tersebar di **39 file uji** pada folder `tests/`, ditambah pemeriksaan gaya dan impor mati menggunakan **`ruff check .`**. Seluruh tes memakai database sementara terisolasi (`tmp_path`) sehingga database lokal tidak pernah ikut tersentuh.
+
+- **Playwright CI tidak diaktifkan** untuk proyek pribadi 1 pengguna agar alur CI tetap cepat, murah, dan deterministik.
+- Sebagai gantinya, kontrak shell navigasi, palet warna ergonomis, teks bahasa manusia (anti-jargon), serta larangan tanda strip panjang (em-dash/en-dash) diuji langsung lewat `pytest`.
 
 ---
 
-## 2. Daftar Cakupan Uji
+## 2. Daftar Cakupan Uji (39 File, 276 Tes)
 
-| Kelompok | Hal yang Diuji | File Uji |
+| Kelompok | Cakupan Utama | File Uji |
 |---|---|---|
-| Rollover Harian | Sisa lebih, minus, batas bulanan, pemisahan reward | `tests/test_daily_rollover.py` |
-| Batas Tambahan Harian | `rollover_release_percentage` (50%), `max_daily_rollover_cap` (Rp150rb), `protected_savings_buffer`, gabungan aturan, minus tetap 100%, simpan & validasi | `tests/test_rollover_guardrails.py` |
-| Mingguan, Bulanan & Perkiraan | Senin sampai Minggu, minggu parsial, Sisa Akhir Minggu non-penjumlahan, bulan 28/29/30/31 hari | `tests/test_weekly_monthly_forecast.py` |
-| Batas Indikator & Kasus Khusus | Semua batas Laju Belanja & Konsistensi, 8 indikator, bebas NaN/Inf/bagi nol | `tests/test_kpi_thresholds.py`, `tests/test_edge_cases_and_safety.py` |
-| Arus Kas & Tutup Periode | Budget vs reward vs total pengeluaran, tutup/buka bulan, kunci perubahan, upgrade v001 ke v003 | `tests/test_cash_outflow_and_period_closing.py` |
-| Reward & Skenario UAT 1-8 | Pembulatan `amount * pct // 100`, batas Rp100rb, semua syarat buka/kunci reward, skenario UAT 1 sampai 8 | `tests/test_reward_mechanism.py`, `tests/test_uat_scenarios.py` |
-| Dompet & Saldo Rekening | CRUD akun, ubah/hapus kategori & periode, hitung ulang saldo saat tambah/ubah/hapus/pulihkan, pemasukan tanpa ubah budget, transfer + biaya admin, cocokkan saldo, pindah dana reward & tabungan, migrasi `003` | `tests/test_ledger_accounting.py` |
-| Catat Cepat & Impor CSV | Singkatan nominal (rb/k/jt), 4 contoh kalimat, tebak kategori, CSV Debit/Kredit & Nominal+Tipe (`;` dan `,`), pratinjau, simpan, cegah data ganda `idempotency_hash`, tolak bulan tertutup | `tests/test_smart_parser_and_importer.py` |
-| Cloud & Privasi | `DATABASE_URL` vs SQLite lokal, lazy Postgres repositories, 8 tabel + RLS di `postgres_schema.sql`, `.gitignore` | `tests/test_cloud_readiness.py` |
-| Kalender Budget & Bootstrap | 5 status harian, ringkasan bulanan, grid Senin sampai Minggu 28/29/30/31 hari, HTML aman, auto-seed, mode `clean` Mulai dari 0, pilih bulan aktif terbaru | `tests/test_budget_calendar_and_cold_boot.py` |
-| FastAPI Web, Excel & Hygiene | Cold-boot bersih 0, REST CRUD 5 menu, Excel 6 sheet, Reset ke 0 & Isi Data Contoh, 0 sisa Streamlit, 0 em/en-dash | `tests/test_database_and_service.py`, `tests/test_ui_pages.py` |
+| Golden Master Lintas Periode | Skenario akuntansi penuh 2 periode berantai (dompet, pemasukan, transfer berbiaya, Harian, Non-Harian, utang, cicilan, bunga otomatis) | `tests/test_golden_master_finance.py` |
+| Analitik Statistika & Anti-Jargon | Median/IQR/pagar atas/fallback MAD, MA-7/EWMA, proyeksi, konsentrasi 80%, pola hari, tren 4 periode, kartu **Perlu Dicek** 1-klik, dan bebas jargon/em-dash | `tests/test_stats_engine_and_data_checks.py` |
+| Periode Berantai & Kategori | Pembuatan periode lintas bulan (`start_new_period`), potong otomatis periode lama, anti-overlap, `effective_end_date`, dan fix kategori terhapus (`categories_seeded`) | `tests/test_chained_periods_and_category_fix.py`, `tests/test_period_end_cutoff.py` |
+| Harian vs Non-Harian & UX Bersih | Pemisahan `budget_scope` (`daily`/`special`), Budget Khusus nominal Rp bebas, penghapusan elemen gimmick lama, bebas em/en-dash | `tests/test_budget_scope_and_clean_ux.py`, `tests/test_flexible_special_budget_and_category_delete.py`, `tests/test_final_debt_pocket_alloc.py` |
+| Struktur Modular Service | Ukuran `budget_service.py` (< 400 baris), 7 mixin tanpa konflik nama method, re-export kompatibilitas, bebas em/en-dash | `tests/test_service_modular_structure.py` |
+| Ergonomi UI & Shell | Top Pill Nav, Bottom Bar + FAB `+`, palet `#F5F6F4`/`#0F766E`/`#C2410C`/`#1C2120`/`#121514`, kontrak komponen Ringkasan/Transaksi/Kalender/Dompet/Pengaturan, nol Streamlit, Excel 6 sheet, bebas em/en-dash di API/UI/docs | `tests/test_ui_ergonomics_copy_and_shell.py`, `tests/test_ui_pages.py` |
+| Ketahanan Google Sheets 2 Arah | Backup WAL & rollback otomatis saat pull gagal, hirarki lock bebas deadlock, blokir sync destruktif di produksi, 10 tab & webhook Apps Script | `tests/test_sheets_resilience.py`, `tests/test_google_sheets_sync.py`, `tests/test_pin_and_sheets_v2.py` |
+| Keamanan Produksi & Hardening | `APP_ENV=production` (blokir reset/demo & Swagger), `APP_PIN` + `APP_SECRET_KEY` (cookie HMAC `HttpOnly`, throttle), security headers HTTP, streaming upload limit | `tests/test_security_hardening.py` |
+| Dompet, Ledger & Automasi Rekening | CRUD akun, hitung ulang saldo tunggal, pemasukan tanpa ubah budget, transfer + biaya admin, cocokkan saldo (termasuk negatif), bunga harian/bulanan & biaya admin otomatis | `tests/test_ledger_accounting.py`, `tests/test_session1_foundation_automation.py`, `tests/test_session2_ux_budget_cashflow.py`, `tests/test_session3_analytics_keywords_cashpos.py`, `tests/test_locked_pocket_and_income_edit.py` |
+| Utang/Piutang, Split Bill & Netting | Utang masuk dompet vs talangan teman, cicilan/pelunasan bertahap, Split Bill per item & rekonsiliasi invarians, profil kontak & impas/netting | `tests/test_person_ledger_and_netting.py`, `tests/test_split_bill_reconciliation_invariants.py`, `tests/test_reimbursements_split_bill.py`, `tests/test_precision_fintech_upgrade.py` |
+| Desimal, Scan Struk & Kekayaan | Presisi 2 desimal/sen, parser screenshot/struk, Net Worth, mutasi aset, target finansial, snapshot bulanan, dan 6 rasio Financial Checkup | `tests/test_decimals_scanner_and_wealth_pro.py`, `tests/test_wealth_and_checkup.py` |
+| Inti Budget, Rollover & Reward | Sisa kemarin/rollover, 3 pengaman rollover, mingguan/bulanan/forecast, batas KPI, kasus ekstrem bebas NaN/bagi nol, arus kas & kunci periode, reward & UAT 1-8 | `tests/test_daily_rollover.py`, `tests/test_rollover_guardrails.py`, `tests/test_weekly_monthly_forecast.py`, `tests/test_kpi_thresholds.py`, `tests/test_edge_cases_and_safety.py`, `tests/test_cash_outflow_and_period_closing.py`, `tests/test_reward_mechanism.py`, `tests/test_uat_scenarios.py` |
+| Parser, CSV, Kalender, Planner & DB | Catat Cepat, impor CSV SHA-256, kalender & cold-boot bersih `Rp0`, Visual Budget Planner, CRUD & mode clean, database/service, serta kesiapan skema Postgres RLS & `.gitignore` | `tests/test_smart_parser_and_importer.py`, `tests/test_budget_calendar_and_cold_boot.py`, `tests/test_budget_planner_and_projection.py`, `tests/test_crud_and_clean_mode.py`, `tests/test_database_and_service.py`, `tests/test_cloud_readiness.py` |
 
 ---
 
-## 3. Perintah Cek Cepat
+## 3. Gerbang CI GitHub & Proteksi Branch `main`
+
+Workflow [.github/workflows/tests.yml](../.github/workflows/tests.yml) berjalan otomatis pada `push` ke `main`, setiap `pull_request`, dan `workflow_dispatch` (Python `3.12`, `cancel-in-progress: true`):
+1. **`pytest`**: memasang `requirements-dev.txt` lalu menjalankan `pytest -q` (wajib 276 lulus).
+2. **`lint`**: memasang `requirements-dev.txt` lalu menjalankan `ruff check .` (wajib 0 error).
+
+Proteksi branch `main` aktif di GitHub:
+- **Required status checks**: `pytest` dan `lint` dengan `strict: true` (branch PR wajib sinkron dengan `main` terbaru).
+- **Enforce admins**: berlaku untuk seluruh commit termasuk pemilik repositori.
+- **Force push & penghapusan branch**: diblokir.
+
+---
+
+## 4. Perintah Cek Cepat
 
 ```bash
-# 1. Jalankan seluruh automated tests
+# 1. Lint seluruh codebase Python
+ruff check .
+
+# 2. Jalankan seluruh 276 tes otomatis
 pytest -q
 
-# 2. Jalankan server FastAPI lokal
+# 3. Jalankan server FastAPI lokal
 uvicorn web.main:app --host 0.0.0.0 --port 8000
 
-# 3. Cek health endpoint
+# 4. Cek health endpoint
 curl http://127.0.0.1:8000/healthz
 ```

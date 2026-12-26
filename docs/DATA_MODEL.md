@@ -1,6 +1,10 @@
 # Dokumen Data Model, Migrasi & Skema Cloud
 
-## 1. Diagram Relasi Tabel (ERD)
+Database SQLite memakai mode **WAL** (`journal_mode = WAL`) dengan `28` tabel domain ditambah tabel sistem `schema_migrations`. Seluruh nominal uang sejak migrasi `005` mendukung presisi 2 angka desimal/sen (`REAL` di SQLite, `NUMERIC(18, 2)` di PostgreSQL).
+
+---
+
+## 1. Diagram Relasi Inti (ERD)
 
 ```mermaid
 erDiagram
@@ -8,24 +12,23 @@ erDiagram
         INTEGER id PK
         INTEGER year
         INTEGER month
-        INTEGER monthly_budget
-        INTEGER default_daily_budget
-        INTEGER savings_percentage
-        INTEGER reward_percentage
-        INTEGER next_month_buffer_percentage
-        INTEGER maximum_reward
+        REAL monthly_budget
+        REAL default_daily_budget
         INTEGER period_closed
         TEXT closed_at
+        TEXT funding_mode
+        TEXT effective_start_date
+        TEXT effective_end_date
         INTEGER rollover_release_percentage
-        INTEGER max_daily_rollover_cap
-        INTEGER protected_savings_buffer
-        TEXT reward_disbursed_at
+        REAL max_daily_rollover_cap
+        REAL protected_savings_buffer
     }
 
     categories {
         INTEGER id PK
         TEXT name UK
         TEXT transaction_type
+        TEXT budget_scope
         INTEGER is_active
     }
 
@@ -33,21 +36,22 @@ erDiagram
         INTEGER id PK
         TEXT name UK
         TEXT account_type
-        INTEGER initial_balance
-        INTEGER current_balance
+        REAL initial_balance
+        REAL current_balance
+        INTEGER interest_enabled
+        INTEGER admin_fee_enabled
         INTEGER is_active
     }
 
     transactions {
         INTEGER id PK
         TEXT transaction_date
-        TEXT transaction_type
-        INTEGER amount
+        REAL amount
         INTEGER category_id FK
         INTEGER account_id FK
-        TEXT description
+        INTEGER locked_pocket_id FK
+        INTEGER split_bill_id
         INTEGER is_reward
-        INTEGER is_complete
         TEXT idempotency_hash
         TEXT deleted_at
     }
@@ -57,71 +61,101 @@ erDiagram
         INTEGER period_id FK
         INTEGER account_id FK
         TEXT date
-        INTEGER amount
+        REAL amount
         TEXT source
-        TEXT notes
-        INTEGER is_deleted
         TEXT idempotency_hash
+        INTEGER is_deleted
     }
 
-    account_transfers {
+    reimbursements {
         INTEGER id PK
-        INTEGER from_account_id FK
-        INTEGER to_account_id FK
-        TEXT date
-        INTEGER amount
-        INTEGER fee_amount
-        INTEGER fee_transaction_id FK
-        TEXT notes
-    }
-
-    balance_reconciliations {
-        INTEGER id PK
+        TEXT direction
+        TEXT transaction_date
+        TEXT counterparty
+        REAL total_amount
+        REAL personal_share
+        REAL reimbursable_amount
+        REAL paid_amount
         INTEGER account_id FK
-        TEXT date
-        INTEGER system_balance
-        INTEGER actual_balance
-        INTEGER discrepancy_amount
-        TEXT notes
+        INTEGER linked_transaction_id FK
+        INTEGER split_bill_id
+        TEXT status
     }
 
     categories ||--o{ transactions : "categorizes"
     accounts ||--o{ transactions : "pays_from"
     accounts ||--o{ income_entries : "receives"
     budget_periods ||--o{ income_entries : "period_link"
-    accounts ||--o{ account_transfers : "from_or_to"
-    transactions ||--o| account_transfers : "admin_fee_tx"
-    accounts ||--o{ balance_reconciliations : "reconciles"
+    accounts ||--o{ reimbursements : "cash_flow"
+    transactions ||--o| reimbursements : "personal_share_tx"
 ```
 
 ---
 
-## 2. Daftar Migrasi SQLite Berversi
+## 2. Pengelompokan 28 Tabel Domain
 
-| Versi | Nama Migrasi | Perubahan | Aman Dijalankan Berulang |
-|---|---|---|---|
-| `001` | `create_phase1_core_tables` | Membuat `budget_periods`, `categories`, `transactions`, `application_settings`, dan 4 indeks awal. | Memakai `CREATE TABLE IF NOT EXISTS`, `CREATE INDEX IF NOT EXISTS`, dan dicatat di `schema_migrations`. |
-| `002` | `add_period_closing_fields` | Menambahkan `period_closed` (`DEFAULT 0`) dan `closed_at` (`NULL`) pada `budget_periods`. | Mengecek `PRAGMA table_info(budget_periods)` sebelum `ALTER TABLE`. |
-| `003` | `add_phase2_ledger_and_automation` | Membuat tabel `accounts`, `income_entries`, `account_transfers`, `balance_reconciliations`; menambah `rollover_release_percentage`, `max_daily_rollover_cap`, `protected_savings_buffer`, `reward_disbursed_at` di `budget_periods`; menambah `account_id` dan `idempotency_hash` (+ partial unique index) di `transactions` dan `income_entries`. | Memakai `CREATE TABLE IF NOT EXISTS`, cek kolom via `PRAGMA table_info(...)` sebelum `ALTER TABLE`, dan `CREATE [UNIQUE] INDEX IF NOT EXISTS`. |
+| Domain | Tabel |
+|---|---|
+| Inti Budget & Periode | `budget_periods`, `categories`, `transactions`, `application_settings`, `daily_budget_overrides`, `category_keywords` |
+| Budget Planner | `budget_allocations`, `budget_funding_sources` |
+| Dompet & Automasi | `accounts`, `income_entries`, `account_transfers`, `balance_reconciliations`, `account_automation_logs` |
+| Tagihan Rutin | `recurring_transactions`, `recurring_occurrences` |
+| Utang, Piutang & Split Bill | `reimbursements`, `reimbursement_payments`, `split_bills`, `split_bill_items`, `person_profiles` |
+| Kekayaan & Checkup | `wealth_assets`, `wealth_asset_movements`, `wealth_liabilities`, `net_worth_snapshots`, `financial_goals`, `financial_goal_contributions`, `wealth_custom_categories` |
+| Kompatibilitas Historis | `locked_pockets` (dipertahankan, lihat bagian 4) |
 
----
-
-## 3. Skema PostgreSQL / Supabase (`database/postgres_schema.sql`)
-
-- Semua 8 tabel tersedia di namespace `public.*` dengan:
-  - `BIGINT` untuk semua nominal rupiah bulat (tanpa `FLOAT`, `DOUBLE PRECISION`, atau `REAL`).
-  - `user_id UUID NOT NULL DEFAULT auth.uid() REFERENCES auth.users(id) ON DELETE CASCADE`.
-  - Partial unique index `(user_id, idempotency_hash)` pada `transactions` (`WHERE deleted_at IS NULL`) dan `income_entries` (`WHERE is_deleted = FALSE`).
-  - **Row Level Security (RLS)** aktif (`ENABLE ROW LEVEL SECURITY`) dengan aturan `USING (auth.uid() = user_id) WITH CHECK (auth.uid() = user_id)` pada semua 8 tabel.
+*(Selain 28 tabel di atas, SQLite memiliki tabel `schema_migrations` untuk melacak versi migrasi.)*
 
 ---
 
-## 4. Data Contoh untuk Mode Simulasi (`database/seed.py`)
+## 3. Daftar Migrasi SQLite Berversi (`database/migrations.py`)
 
-Perintah `python3 -m database.cli reset` memuat data contoh yang konsisten:
-- **4 Bulan Contoh**: `M-3` (hemat, masih terbuka), `M-2` (lewat batas), `M-1` (hemat, sudah ditutup dan reward terbuka + pengeluaran reward Rp55.000, siap dipindah ke Tabungan & Dompet Reward), dan `M` (bulan berjalan).
-- **6 Akun Contoh**: `Bank BCA`, `Bank Mandiri`, `GoPay`, `Dompet Tunai`, `Tabungan Utama`, dan `Dompet Reward`.
-- **Pemasukan Contoh**: gaji bulanan dan honor proyek/tunjangan di setiap bulan.
-- **Transfer Antar Akun**: transfer gratis dan 1 contoh isi saldo GoPay dengan biaya admin Rp2.500 di bulan berjalan `M`.
-- **1 Pencocokan Saldo**: contoh cek uang fisik di `Dompet Tunai`.
-- **Mode Mulai dari 0 (`sandbox_mode = "clean"`)**: aplikasi web FastAPI langsung memulai kondisi awal bersih `Rp0` (`ensure_clean_database_ready()`). Pengguna dapat mengosongkan data lagi kapan saja lewat tombol **Reset ke 0** (tetap kosong saat refresh) atau memuat data contoh lewat **Isi Data Contoh** di menu Pengaturan.
+Seluruh migrasi bersifat **idempotent** (aman dijalankan berulang kali dan mengecek keberadaan tabel/kolom sebelum mengubah skema):
+
+| Versi | Nama Migrasi | Perubahan Utama |
+|---|---|---|
+| `001` | `create_phase1_core_tables` | Membuat `budget_periods`, `categories`, `transactions`, `application_settings`, serta indeks awal. |
+| `002` | `add_period_closing_fields` | Menambah `period_closed` dan `closed_at` pada `budget_periods`. |
+| `003` | `add_phase2_ledger_and_automation` | Membuat `accounts`, `income_entries`, `account_transfers`, `balance_reconciliations`; menambah kolom pengaman rollover dan `reward_disbursed_at` di `budget_periods`; menambah `account_id` dan `idempotency_hash` (+ partial unique index). |
+| `004` | `add_planner_talangan_and_wealth_tables` | Menambah `funding_mode` di `budget_periods`; membuat `budget_allocations`, `budget_funding_sources`, `reimbursements`, `wealth_assets`, `wealth_liabilities`, dan `net_worth_snapshots`. |
+| `005` | `upgrade_decimal_precision_and_financial_goals` | Membangun ulang tabel nominal uang dari integer ke `REAL` (presisi 2 desimal/sen) sambil menjaga seluruh baris/ID; membuat tabel `financial_goals`. |
+| `006` | `precision_fintech_upgrade` | Menambah `budget_periods.effective_start_date`; membuat `locked_pockets`, `split_bills`, `split_bill_items`, `wealth_custom_categories`, `reimbursement_payments`, `wealth_asset_movements`, dan `financial_goal_contributions`; menambah `locked_pocket_id`/`split_bill_id` di `transactions`, kolom cicilan di `reimbursements`, serta tautan akun/aset/pos di `financial_goals`. |
+| `007` | `person_profiles_and_netting` | Membuat `person_profiles` (profil kontak, alias custom, indeks pencarian pihak untuk impas/netting). |
+| `008` | `automation_recurring_and_recon_fix` | Mengizinkan `actual_balance` negatif di `balance_reconciliations`; menambah kolom aturan bunga dan biaya admin di `accounts`; membuat `account_automation_logs`, `recurring_transactions`, dan `recurring_occurrences`. |
+| `009` | `session2_dynamic_daily_overrides` | Membuat `daily_budget_overrides` untuk override jatah harian per tanggal di Kalender. |
+| `010` | `session3_category_keywords` | Membuat `category_keywords` untuk auto-kategorisasi Catat Cepat. |
+| `011` | `add_category_budget_scope` | Menambah `categories.budget_scope` (`'daily'` atau `'special'`, default `'daily'`) untuk memisahkan **Harian** vs **Non-Harian**. |
+| `012` | `add_period_effective_end_date` | Menambah `budget_periods.effective_end_date` (`TEXT NULL`) untuk mendukung **Periode Berantai lintas bulan**. |
+
+### Penanda `application_settings.categories_seeded`
+Pada fungsi `initialize_database()`, sistem memeriksa dan mencatat kunci `categories_seeded = '1'` di tabel `application_settings`. Penanda ini memastikan kategori bawaan hanya diisi sekali saat database benar-benar baru dan **tidak muncul kembali** setelah pengguna menghapus seluruh atau sebagian kategori.
+
+---
+
+## 4. Catatan Kompatibilitas `locked_pockets`
+
+Antarmuka manajemen Pos Terkunci di frontend telah disederhanakan menjadi **Harian vs Non-Harian** (`categories.budget_scope` dan pengecualian per transaksi), serta 2 file komponen frontend mati (`cashLayersCard.js` dan `lockedPocketsPanel.js`) telah dihapus.
+
+Namun, hal-hal berikut **sengaja dipertahankan** demi kompatibilitas data historis dan sinkronisasi Google Sheets:
+- Tabel `locked_pockets` di SQLite dan PostgreSQL.
+- Kolom foreign key `transactions.locked_pocket_id`, `financial_goals.linked_pocket_id`, dan `recurring_transactions.locked_pocket_id`.
+- Repository `LockedPocketRepository`, endpoint `/api/locked-pockets` (`web/routers/locked_pockets.py`), dan tab Google Sheets `Pos_Terkunci`.
+- Aturan pembacaan di `services/stats_engine.py` yang tetap mengklasifikasikan transaksi lama ber-`locked_pocket_id` sebagai **Non-Harian**.
+
+---
+
+## 5. Skema PostgreSQL / Supabase (`database/postgres_schema.sql`)
+
+Skema cloud menyediakan **28 tabel `public.*`** dengan:
+- Tipe `NUMERIC(18, 2)` untuk seluruh kolom uang (tanpa `FLOAT`/`REAL`).
+- `user_id UUID NOT NULL DEFAULT auth.uid() REFERENCES auth.users(id) ON DELETE CASCADE`.
+- **Row Level Security (RLS)** aktif di seluruh tabel dengan kebijakan kepemilikan per `user_id`.
+- Kolom terbaru sudah ikut diselaraskan: `categories.budget_scope`, `budget_periods.effective_start_date`, dan `budget_periods.effective_end_date`.
+- Status saat ini: **diparkir sebagai opsi pasca-pakai** karena SQLite WAL + Google Sheets 2 arah sudah memadai untuk penggunaan pribadi 1 pengguna.
+
+---
+
+## 6. Mode Mulai dari 0 & Data Contoh (`database/seed.py`)
+
+- `ensure_clean_database_ready()` di `database/bootstrap.py` memastikan web app selalu mulai bersih (`Rp0`, `sandbox_mode = "clean"`).
+- `database/seed.py` menyediakan data contoh 4 bulan, dompet, pemasukan, transfer berbiaya admin, dan pencocokan saldo yang hanya dimuat saat pengguna menekan **Isi Data Contoh** pada mode non-produksi atau menjalankan `python3 -m database.cli reset`.

@@ -1,25 +1,25 @@
 # Alur Kerja Perubahan Kode
 
-Prinsipnya mirip quality gate di lini produksi: setiap perubahan lewat satu pos pemeriksaan otomatis dulu sebelum masuk ke `main` (versi yang di-deploy ke Render).
+Setiap perubahan masuk ke branch `main` (sumber deploy Render) melalui Pull Request dan pemeriksaan CI otomatis.
 
-## Alurnya
+## Alur PR
 
 ```text
-1. Buat branch      →  2. Ubah & commit  →  3. Buka Pull Request
-                                                   │
-                                          CI menjalankan lint & semua tes
-                                                   │
-                         ┌─────────────────────────┴───────────────┐
-                       hijau ✅                                  merah ❌
-                  4. Merge ke main                     perbaiki di branch yang sama,
-                  (Render deploy otomatis)             push lagi, CI jalan ulang
+1. Buat branch dari main  ->  2. Ubah & commit  ->  3. Buka Pull Request
+                                                           |
+                                              CI menjalankan pytest & lint
+                                                           |
+                               ┌───────────────────────────┴──────────────────┐
+                            hijau                                           merah
+                      4. Merge ke main                           perbaiki di branch yang sama,
+                      (squash merge)                             push lagi, CI jalan ulang
 ```
 
-## Perintah yang dipakai
+## Perintah Utama
 
 ```bash
 # 1. Mulai dari main terbaru, lalu buat branch baru
-git switch main && git pull
+git switch main && git pull --ff-only origin main
 git switch -c fix/nama-singkat-masalah
 
 # 2. Simpan perubahan
@@ -30,24 +30,25 @@ git push -u origin fix/nama-singkat-masalah
 # 3. Buka Pull Request
 gh pr create --fill
 
-# 4. Setelah CI hijau
+# 4. Pantau CI lalu merge setelah keduanya hijau
+gh pr checks --watch
 gh pr merge --squash --delete-branch
 ```
 
-## Aturan praktis
+## Prinsip Kerja & Pagar Kualitas
 
-- **Satu perubahan logis yang saling berkaitan (satu akar masalah) = satu PR.** Tidak harus kaku "3 bug = 3 PR"; selama perubahan masih satu akar masalah yang saling terkait, gabungkan dalam 1 PR yang utuh agar mudah dilacak dan bila bermasalah cukup batalkan satu PR itu tanpa mengganggu yang lain.
-- **3 aturan pagar PR:**
-  1. **Jangan campur refactor (merapikan kode) dengan perubahan fitur/rumus dalam 1 PR**, pisahkan agar review tetap fokus dan sumber perubahan perilaku langsung terlihat jelas.
-  2. **Setiap perbaikan bug wajib disertai minimal 1 tes yang mereproduksi bugnya** (gagal sebelum fix, lolos sesudah fix) supaya bug yang sama tidak muncul lagi di kemudian hari.
-  3. **Jaga ukuran PR tetap terkendali** (idealnya di bawah ~400-500 baris kode tulisan manusia, di luar file lock otomatis seperti `requirements.txt` dan `requirements-dev.txt`) agar mudah direview.
-- **Awalan nama branch & commit:** `feat/` fitur baru, `fix/` perbaikan bug, `chore/` perawatan (dependency, CI), `docs/` dokumen, `refactor/` merapikan kode tanpa mengubah perilaku.
-- **Jangan merge kalau CI merah.** Buka tab *Actions* atau tautan *Details* di PR untuk melihat tes mana yang gagal.
-- **Squash merge** membuat 1 PR jadi 1 commit di `main`, jadi riwayat tetap rapi dan mudah dilacak atau dibatalkan (`git revert`).
+- **1 perubahan logis = 1 PR.** Perubahan yang berakar dari satu masalah atau satu tujuan utuh digabung dalam 1 PR agar mudah ditinjau dan mudah dibatalkan bila perlu.
+- **Pisahkan refactor dari fitur/rumus.** Jangan mencampur perapian struktur kode dengan perubahan perilaku bisnis dalam 1 PR.
+- **Tes reproduksi bug wajib ada.** Setiap perbaikan bug wajib disertai minimal 1 tes otomatis yang gagal sebelum perbaikan dan lulus sesudah perbaikan.
+- **Anti-jargon UI & bebas tanda strip panjang.** Istilah teknis cukup berada di nama file, fungsi, atau kode internal. Seluruh teks tampilan UI, pesan respons pengguna, dan contoh label dokumentasi wajib memakai bahasa sehari-hari serta **tidak boleh memuat em-dash atau en-dash** (dijaga langsung oleh tes otomatis).
+- **Ukuran PR terkendali.** Usahakan perubahan mudah dibaca dalam satu kali review (di luar file lock otomatis seperti `requirements.txt` dan `requirements-dev.txt`).
+- **Awalan branch & commit:** `feat/` fitur baru, `fix/` perbaikan bug, `chore/` perawatan atau dokumentasi/cleanup, `docs/` dokumen, `refactor/` perapian kode tanpa mengubah perilaku.
+- **Proteksi branch `main` aktif:** kedua status check **`pytest`** (276 tes) dan **`lint`** (`ruff check .`) wajib hijau, branch wajib mutakhir terhadap `main` (`strict: true`), dan berlaku untuk admin (`enforce_admins: true`). Force push serta hapus branch `main` diblokir.
+- **Squash merge** menjaga riwayat `main` tetap bersih (1 PR = 1 commit).
 
-## Menjalankan tes di lokal (opsional)
+## Menjalankan Pemeriksaan Lokal
 
-`requirements.txt` khusus dependency produksi (dipakai di `Dockerfile` / Render), sedangkan `requirements-dev.txt` mencakup seluruh dependency produksi ditambah `pytest`, `ruff`, dan `pip-tools`.
+`requirements.txt` berisi dependency produksi (dipakai di `Dockerfile` dan Render), sedangkan `requirements-dev.txt` mencakup seluruh dependency produksi ditambah `pytest`, `ruff`, dan `pip-tools`.
 
 ```bash
 pip install -r requirements-dev.txt
