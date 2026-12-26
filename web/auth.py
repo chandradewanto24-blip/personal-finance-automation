@@ -33,6 +33,8 @@ EXEMPT_PATHS: set[str] = {
     "/",
     "/healthz",
     "/favicon.ico",
+    "/apple-touch-icon.png",
+    "/apple-touch-icon-precomposed.png",
     "/api/sync/sheets-webhook",
 }
 EXEMPT_PREFIXES: tuple[str, ...] = (

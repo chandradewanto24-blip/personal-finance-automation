@@ -27,6 +27,7 @@ from utils.formatting import (
     format_period_range_short,
     format_rupiah,
     format_signed_rupiah,
+    round_rupiah_half_up,
     to_money_decimal,
     to_money_number,
 )
@@ -729,6 +730,7 @@ def get_dashboard(
         Decimal("0.00"),
         daily_budget_remaining_d / Decimal(max(1, pbs_remaining_days)),
     )
+    safe_daily_remaining_rounded = Decimal(round_rupiah_half_up(safe_daily_remaining_d))
     total_inflow_d = to_money_decimal(ms.total_cash_inflow)
     total_all_spent_d = to_money_decimal(ms.total_cash_outflow)
     net_cashflow_d = total_inflow_d - total_all_spent_d
@@ -764,8 +766,8 @@ def get_dashboard(
         "daily_budget_remaining_formatted": format_rupiah(daily_budget_remaining_d),
         "daily_budget_status": daily_budget_status,
         "remaining_days": int(pbs_remaining_days),
-        "safe_daily_remaining": to_money_number(safe_daily_remaining_d),
-        "safe_daily_remaining_formatted": format_rupiah(safe_daily_remaining_d),
+        "safe_daily_remaining": to_money_number(safe_daily_remaining_rounded),
+        "safe_daily_remaining_formatted": format_rupiah(safe_daily_remaining_rounded),
         "net_cashflow": to_money_number(net_cashflow_d),
         "net_cashflow_formatted": format_signed_rupiah(net_cashflow_d),
         "net_cashflow_status": net_cashflow_status,

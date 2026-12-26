@@ -303,7 +303,7 @@ export function openQuickAddModal(
           <div style="border-top:1px solid var(--border-subtle);padding-top:10px;">
             <div class="card-title-row" style="margin-bottom:6px;">
               <h3>Siapa Saja yang Ikut?</h3>
-              <span class="text-muted" style="font-size:0.74rem;">Ketuk nama di daftar atau tambah baru</span>
+              <span class="text-muted" style="font-size:var(--fs-caption);">Ketuk nama di daftar atau tambah baru</span>
             </div>
             <div class="sb-participants-bar" id="sb-participants-bar"></div>
             <div id="sb-known-suggestions" class="sb-participants-bar" style="margin-top:6px;"></div>
@@ -973,7 +973,7 @@ export function openQuickAddModal(
           (n) => n && !sbState.participants.some((p) => p.toLowerCase() === n.toLowerCase())
         );
         sbSugBar.innerHTML = availableSugs.length
-          ? `<span class="text-muted" style="font-size:0.74rem;">Riwayat:</span>` +
+          ? `<span class="text-muted" style="font-size:var(--fs-caption);">Riwayat:</span>` +
             availableSugs
               .slice(0, 8)
               .map(
@@ -1504,7 +1504,7 @@ export function openQuickAddModal(
         const accLabel = parsed.kind === "transfer" ? "" : parsed.account_name ? ` | ${parsed.account_name}` : "";
         const warnText =
           Array.isArray(parsed.warnings) && parsed.warnings.length
-            ? `<div class="text-muted" style="font-size:0.74rem;margin-top:4px;">${escapeHtml(parsed.warnings.join(" "))}</div>`
+            ? `<div class="text-muted" style="font-size:var(--fs-caption);margin-top:4px;">${escapeHtml(parsed.warnings.join(" "))}</div>`
             : "";
 
         dqPreview.hidden = false;

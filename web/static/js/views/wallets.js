@@ -8,11 +8,13 @@ import {
 } from "../components/accountMutationsDrawer.js";
 import { openAccountEditor } from "../components/editors.js";
 import {
+  applyPrivacyMask,
   closeDrawer,
   confirmDialog,
   escapeHtml,
   formatNominalInputValue,
   getLocalTodayIso,
+  isPrivacyMode,
   openDrawer,
   parseNominal,
   showToast,
@@ -92,6 +94,9 @@ export async function renderWalletsView(container, app) {
   } else {
     renderAccountsSubTab(subSlot, data, walletFilter, container, app);
   }
+  if (isPrivacyMode()) {
+    applyPrivacyMask(container);
+  }
 }
 
 function renderAccountsSubTab(slot, data, walletFilter, rootContainer, app) {
@@ -165,7 +170,7 @@ function renderAccountsSubTab(slot, data, walletFilter, rootContainer, app) {
                 <div>
                   <div class="metric-label">Saldo Saat Ini</div>
                   <div class="wallet-balance num">${escapeHtml(acc.current_balance_formatted)}</div>
-                  <div class="text-muted" style="font-size:0.74rem;margin-top:4px;">
+                  <div class="text-muted" style="font-size:var(--fs-caption);margin-top:4px;">
                     Saldo awal ${escapeHtml(acc.initial_balance_formatted)}
                     ${Number(acc.mutation_count ?? acc.reference_count ?? 0) > 0 ? ` | ${Number(acc.mutation_count ?? acc.reference_count ?? 0)} mutasi` : ""}
                   </div>

@@ -19,10 +19,40 @@ import {
   badgeClass,
   confirmDialog,
   escapeHtml,
+  formatCompactAxis,
   formatRupiah,
   isPrivacyMode,
   showToast,
 } from "../utils.js";
+
+const SHORT_ID_MONTHS = [
+  "Jan", "Feb", "Mar", "Apr", "Mei", "Jun",
+  "Jul", "Agu", "Sep", "Okt", "Nov", "Des",
+];
+
+function compactRpLabel(val) {
+  const num = Number(val) || 0;
+  if (Math.abs(num) === 0) return "Rp0";
+  return `Rp${formatCompactAxis(num)}`;
+}
+
+function formatShortIdDate(isoDate, fallbackLabel = "") {
+  const iso = String(isoDate || "").trim();
+  const isoMatch = iso.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (isoMatch) {
+    const day = Number(isoMatch[3]);
+    const monthIdx = Number(isoMatch[2]) - 1;
+    if (monthIdx >= 0 && monthIdx < 12 && day > 0) {
+      return `${day} ${SHORT_ID_MONTHS[monthIdx]}`;
+    }
+  }
+  const fb = String(fallbackLabel || "").trim();
+  const fbMatch = fb.match(/^(\d{1,2})\s+([A-Za-z]+)/);
+  if (fbMatch) {
+    return `${Number(fbMatch[1])} ${fbMatch[2].slice(0, 3)}`;
+  }
+  return fb;
+}
 
 function formatShortPeriodRange(ms) {
   if (!ms) return "";
@@ -57,13 +87,12 @@ export async function renderDashboardView(container, app) {
 
   const activeTab = state.dashboardTab === "analytics" ? "analytics" : "summary";
   state.dashboardTab = activeTab;
-  const ms = data.monthly_summary || {};
 
   container.innerHTML = `
     <div class="page-header">
       <div>
-        <h1>Ringkasan ${escapeHtml(ms.month_label || "")}</h1>
-        <p class="page-header-sub">Acuan tanggal: ${escapeHtml(data.reference_date_label || "")}</p>
+        <h1>Ringkasan</h1>
+        <p class="page-header-sub">${escapeHtml(data.reference_date_label || "")}</p>
       </div>
       <div class="tabs-bar" role="tablist" aria-label="Tampilan Ringkasan">
         <button type="button" class="tab-btn ${activeTab === "summary" ? "is-active" : ""}" data-dtab="summary" id="tab-dash-summary" role="tab" aria-selected="${activeTab === "summary"}">Ringkasan</button>
@@ -74,22 +103,33 @@ export async function renderDashboardView(container, app) {
     <div id="dash-body-slot"></div>
   `;
 
+  const body = container.querySelector("#dash-body-slot");
+  const switchDashboardTab = (nextTab) => {
+    const normalized = nextTab === "analytics" ? "analytics" : "summary";
+    state.dashboardTab = normalized;
+    container.querySelectorAll("[data-dtab]").forEach((b) => {
+      const isAct = b.dataset.dtab === normalized;
+      b.classList.toggle("is-active", isAct);
+      b.setAttribute("aria-selected", isAct ? "true" : "false");
+    });
+    if (normalized === "analytics") {
+      renderDashboardAnalyticsTab(body, data, container, app);
+    } else {
+      renderDashboardSummaryTab(body, data, recentTxRes, container, app, switchDashboardTab);
+    }
+  };
+
   container.querySelectorAll("[data-dtab]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      state.dashboardTab = btn.dataset.dtab;
-      renderDashboardView(container, app);
+      if (btn.dataset.dtab === state.dashboardTab) return;
+      switchDashboardTab(btn.dataset.dtab);
     });
   });
 
-  const body = container.querySelector("#dash-body-slot");
-  if (activeTab === "analytics") {
-    renderDashboardAnalyticsTab(body, data, container, app);
-  } else {
-    renderDashboardSummaryTab(body, data, recentTxRes, container, app);
-  }
+  switchDashboardTab(activeTab);
 }
 
-function renderDashboardSummaryTab(body, data, recentTxRes, rootContainer, app) {
+function renderDashboardSummaryTab(body, data, recentTxRes, rootContainer, app, switchDashboardTab) {
   const { state } = app;
   const hero = data.hero || {};
   const ms = data.monthly_summary || {};
@@ -243,7 +283,6 @@ function renderDashboardSummaryTab(body, data, recentTxRes, rootContainer, app) 
         <p class="bento-allow-meta">${escapeHtml(daysLeftText)}</p>
 
         <div class="bento-allow-actions">
-          <button type="button" class="btn btn-anchor btn-sm" id="btn-bento-quick-add">+ Catat</button>
           <button type="button" class="btn btn-subtle btn-sm" id="btn-bento-transfer">Transfer</button>
           <button type="button" class="btn btn-ghost btn-sm" id="btn-hero-planner">Atur Budget</button>
         </div>
@@ -270,9 +309,9 @@ function renderDashboardSummaryTab(body, data, recentTxRes, rootContainer, app) 
 
         <div class="bento-divider"></div>
 
-        <div class="bento-subhead-row">
+        <div class="card-title-row is-single-line" style="margin-bottom:6px;">
           <span class="bento-subhead">Dompet Mini</span>
-          <button type="button" class="btn btn-ghost btn-xs" id="btn-dash-qa-wallets">Kelola Dompet</button>
+          <button type="button" class="card-head-link" id="btn-dash-qa-wallets">Kelola Dompet</button>
         </div>
         <div class="bento-wallet-summary">
           <div class="bento-wallet-total-row">
@@ -301,7 +340,7 @@ function renderDashboardSummaryTab(body, data, recentTxRes, rootContainer, app) 
                   )
                   .join("")}
               </div>`
-            : `<p class="text-muted" style="font-size:0.78rem;margin:4px 0 0;">Belum ada dompet aktif. Buka Kelola Dompet untuk menambah.</p>`
+            : `<p class="text-muted" style="font-size:var(--fs-subhead);margin:4px 0 0;">Belum ada dompet aktif. Buka Kelola Dompet untuk menambah.</p>`
         }
       </article>
 
@@ -351,13 +390,11 @@ function renderDashboardSummaryTab(body, data, recentTxRes, rootContainer, app) 
     ${
       reminders.length > 0
         ? `<section class="section-block recurring-reminder-strip" id="dash-recurring-reminders" aria-label="Pengingat tagihan rutin">
-            <div class="card-title-row" style="margin-bottom:8px;">
-              <div>
-                <h2 style="font-size:0.92rem;">Pengingat Tagihan Rutin (${reminders.length})</h2>
-                <p class="text-muted" style="font-size:0.78rem;margin:2px 0 0;">Tagihan terjadwal yang mendekati atau melewati jatuh tempo.</p>
-              </div>
-              <button type="button" class="btn btn-subtle btn-xs" id="btn-dash-manage-recurring">Kelola Tagihan</button>
+            <div class="card-title-row is-single-line" style="margin-bottom:4px;">
+              <h2>Pengingat Tagihan Rutin (${reminders.length})</h2>
+              <button type="button" class="card-head-link" id="btn-dash-manage-recurring">Kelola Tagihan</button>
             </div>
+            <p class="card-sub-note">Tagihan terjadwal yang mendekati atau melewati jatuh tempo.</p>
             <div class="list-stack">
               ${reminders
                 .map((it) => {
@@ -399,7 +436,7 @@ function renderDashboardSummaryTab(body, data, recentTxRes, rootContainer, app) 
         ? `<section class="section-block" id="dash-data-checks" aria-label="Perlu Dicek">
             <div class="section-head-compact">
               <h2>Perlu Dicek (${hints.length})</h2>
-              <span class="text-muted" style="font-size:0.78rem;">Aksi singkat supaya laporan periode ini tetap bersih.</span>
+              <span class="text-muted" style="font-size:var(--fs-subhead);">Aksi singkat supaya laporan periode ini tetap bersih.</span>
             </div>
             <div class="check-hints-grid">
               ${hints
@@ -430,6 +467,7 @@ function renderDashboardSummaryTab(body, data, recentTxRes, rootContainer, app) 
   const chartCardEl = body.querySelector("#dash-lens-chart-card");
   const bottomLeftEl = body.querySelector("#dashboard-categories-unified");
   const bottomRightEl = body.querySelector("#dashboard-recent-tx-card");
+  const elapsedDaysVal = Number(dailyStats.elapsed_days ?? ms.elapsed_days ?? 0);
 
   function renderTransactionListMarkup(items, emptyTitle, emptyMsg) {
     const sliced = items.slice(0, 8);
@@ -442,11 +480,12 @@ function renderDashboardSummaryTab(body, data, recentTxRes, rootContainer, app) 
       `;
     }
     return `
-      <div class="list-stack">
+      <div class="flat-list">
         ${sliced
           .map((item, idx) => {
             const titleText = item.description || item.category_name || "Transaksi";
             const nonDaily = isNonDailyItem(item);
+            const shortDate = formatShortIdDate(item.entry_date || item.date, item.date_label || "");
             const canOpenEdit =
               !periodClosed &&
               !item.is_deleted &&
@@ -461,9 +500,7 @@ function renderDashboardSummaryTab(body, data, recentTxRes, rootContainer, app) 
                     ${nonDaily ? '<span class="badge badge-terracotta">Non-Harian</span>' : ""}
                   </div>
                   <div class="list-row-sub">
-                    ${escapeHtml(item.date_label || "")}
-                    ${item.category_name ? ` &middot; ${escapeHtml(item.category_name)}` : ""}
-                    ${item.account_name ? ` &middot; ${escapeHtml(item.account_name)}` : ""}
+                    ${escapeHtml(shortDate)}${item.category_name ? ` &middot; ${escapeHtml(item.category_name)}` : ""}${item.account_name ? ` &middot; ${escapeHtml(item.account_name)}` : ""}
                   </div>
                 </div>
                 <span class="tx-amount num nowrap-val">${escapeHtml(item.amount_formatted || "Rp0")}</span>
@@ -517,13 +554,11 @@ function renderDashboardSummaryTab(body, data, recentTxRes, rootContainer, app) 
       );
 
       chartCardEl.innerHTML = `
-        <div class="card-title-row" style="margin-bottom:10px;">
-          <div>
-            <h2>Sumber Pemasukan</h2>
-            <p class="text-muted" style="font-size:0.78rem;margin:2px 0 0;">Sebaran uang masuk periode ini dibanding total keluar.</p>
-          </div>
+        <div class="card-title-row is-single-line">
+          <h2>Sumber Pemasukan</h2>
           <button type="button" class="btn btn-primary btn-xs" id="btn-lens-add-income">+ Pemasukan</button>
         </div>
+        <p class="card-sub-note">Sebaran uang masuk periode ini dibanding total keluar.</p>
         <div class="lens-compare-strip">
           <div class="lens-compare-item">
             <div class="lens-compare-head num">
@@ -553,7 +588,7 @@ function renderDashboardSummaryTab(body, data, recentTxRes, rootContainer, app) 
                     return `
                       <div class="lens-bar-row">
                         <div class="lens-bar-head">
-                          <span class="bullet-name">${escapeHtml(src.source)} <span class="bullet-count">${Number(src.count || 0)}x</span></span>
+                          <span class="bullet-name-wrap"><span class="bullet-name-text">${escapeHtml(src.source)}</span> <span class="bullet-count num">${Number(src.count || 0)}x</span></span>
                           <span class="bullet-val num"><strong>${escapeHtml(src.total_formatted)}</strong> <span class="text-muted">(${Number(src.pct || 0).toLocaleString("id-ID", { maximumFractionDigits: 1 })}%)</span></span>
                         </div>
                         <div class="bullet-track">
@@ -579,19 +614,17 @@ function renderDashboardSummaryTab(body, data, recentTxRes, rootContainer, app) 
       });
 
       bottomLeftEl.innerHTML = `
-        <div class="card-title-row">
-          <div>
-            <h2>Rincian Sumber Pemasukan</h2>
-            <p class="text-muted" style="font-size:0.78rem;margin:2px 0 0;">Ringkasan pemasukan per sumber diurutkan dari terbesar.</p>
-          </div>
+        <div class="card-title-row is-single-line">
+          <h2>Rincian Sumber Pemasukan</h2>
         </div>
+        <p class="card-sub-note">Ringkasan pemasukan per sumber diurutkan dari terbesar.</p>
         ${
           incomeBySource.length
-            ? `<div class="list-stack">
+            ? `<div class="flat-list">
                 ${incomeBySource
                   .map(
                     (src) => `
-                  <div class="list-row" style="padding:10px 12px;">
+                  <div class="recent-tx-row is-static">
                     <div class="list-row-main">
                       <div class="list-row-title">
                         <span>${escapeHtml(src.source)}</span>
@@ -613,34 +646,31 @@ function renderDashboardSummaryTab(body, data, recentTxRes, rootContainer, app) 
       `;
 
       bottomRightEl.innerHTML = `
-        <div class="card-title-row">
-          <div>
-            <h2>Pemasukan Periode Ini</h2>
-            <p class="text-muted" style="font-size:0.78rem;margin:2px 0 0;">Daftar uang masuk terbaru pada periode aktif.</p>
-          </div>
-          <button type="button" class="btn btn-ghost btn-xs bento-head-link" id="btn-dash-see-all-tx">Buka halaman penuh -&gt;</button>
+        <div class="card-title-row is-single-line">
+          <h2>Pemasukan Periode Ini</h2>
+          <button type="button" class="card-head-link" id="btn-dash-see-all-tx" title="Buka halaman penuh">Lihat semua &rarr;</button>
         </div>
+        <p class="card-sub-note">Daftar uang masuk terbaru pada periode aktif.</p>
         ${
           periodIncomes.length
-            ? `<div class="list-stack">
+            ? `<div class="flat-list">
                 ${periodIncomes
-                  .map(
-                    (inc, idx) => `
+                  .map((inc, idx) => {
+                    const incDate = formatShortIdDate(inc.entry_date || inc.date, inc.date_label || "");
+                    return `
                   <button type="button" class="recent-tx-row" data-lens-income-idx="${idx}">
                     <div class="list-row-main">
                       <div class="list-row-title">
                         <span>${escapeHtml(inc.source || "Pemasukan")}</span>
                       </div>
                       <div class="list-row-sub">
-                        ${escapeHtml(inc.date_label || "")}
-                        ${inc.account_name ? ` &middot; ${escapeHtml(inc.account_name)}` : ""}
-                        ${inc.notes ? ` &middot; ${escapeHtml(inc.notes)}` : ""}
+                        ${escapeHtml(incDate)}${inc.account_name ? ` &middot; ${escapeHtml(inc.account_name)}` : ""}${inc.notes ? ` &middot; ${escapeHtml(inc.notes)}` : ""}
                       </div>
                     </div>
                     <span class="tx-amount num text-pos nowrap-val">+${escapeHtml(inc.amount_formatted || "Rp0")}</span>
                   </button>
-                `
-                  )
+                `;
+                  })
                   .join("")}
               </div>`
             : `<div class="empty-state" style="padding:20px 14px;">
@@ -670,13 +700,11 @@ function renderDashboardSummaryTab(body, data, recentTxRes, rootContainer, app) 
       });
     } else if (activeLens === "daily") {
       chartCardEl.innerHTML = `
-        <div class="card-title-row" style="margin-bottom:8px;">
-          <div>
-            <h2>Pola Belanja Harian</h2>
-            <p class="text-muted" style="font-size:0.78rem;margin:2px 0 0;">Garis arah kebiasaan, batas belanja normal, dan penanda hari lonjakan.</p>
-          </div>
-          <button type="button" class="btn btn-subtle btn-xs" id="btn-dash-open-analytics">Lihat Analitik Lengkap</button>
+        <div class="card-title-row is-single-line">
+          <h2>Pola Belanja Harian</h2>
+          <button type="button" class="card-head-link" id="btn-dash-open-analytics">Analitik &rarr;</button>
         </div>
+        <p class="card-sub-note">Garis arah kebiasaan, batas belanja normal, dan penanda hari lonjakan.</p>
         <div id="dash-daily-pattern-slot"></div>
       `;
       renderDailyPatternChart(
@@ -685,38 +713,39 @@ function renderDashboardSummaryTab(body, data, recentTxRes, rootContainer, app) 
         dailyStats
       );
       chartCardEl.querySelector("#btn-dash-open-analytics")?.addEventListener("click", () => {
-        state.dashboardTab = "analytics";
-        renderDashboardView(rootContainer, app);
+        switchDashboardTab("analytics");
+        window.scrollTo({ top: 0, behavior: "instant" });
       });
 
       bottomLeftEl.innerHTML = `
-        <div class="card-title-row">
-          <div>
-            <h2>Kategori Harian</h2>
-            <p class="text-muted" style="font-size:0.78rem;margin:2px 0 0;">Progres kategori Harian terhadap rencana. Ketuk untuk lihat transaksinya.</p>
-          </div>
-          <button type="button" class="btn btn-subtle btn-xs" id="btn-cat-adjust-planner">Atur Budget</button>
+        <div class="card-title-row is-single-line">
+          <h2>Kategori Harian</h2>
+          <button type="button" class="card-head-link" id="btn-cat-adjust-planner">Atur Budget</button>
         </div>
+        <p class="card-sub-note">Progres kategori Harian terhadap rencana. Ketuk untuk lihat transaksinya.</p>
         <div id="dash-cat-bullet-slot"></div>
       `;
       renderCategoryBulletSection(
         bottomLeftEl.querySelector("#dash-cat-bullet-slot"),
         catMap,
         [],
-        { onSelectCategory: openCatDrawer, showTopTransactions: false, scopeFilter: "daily" }
+        {
+          onSelectCategory: openCatDrawer,
+          showTopTransactions: false,
+          scopeFilter: "daily",
+          elapsedDays: elapsedDaysVal,
+        }
       );
       bottomLeftEl.querySelector("#btn-cat-adjust-planner")?.addEventListener("click", () => {
         app.navigate("budget", { budgetSubTab: "planner" });
       });
 
       bottomRightEl.innerHTML = `
-        <div class="card-title-row">
-          <div>
-            <h2>Belanja Harian Terbaru</h2>
-            <p class="text-muted" style="font-size:0.78rem;margin:2px 0 0;">8 belanja Harian terbaru periode ini.</p>
-          </div>
-          <button type="button" class="btn btn-ghost btn-xs bento-head-link" id="btn-dash-see-all-tx">Buka halaman penuh -&gt;</button>
+        <div class="card-title-row is-single-line">
+          <h2>Belanja Harian Terbaru</h2>
+          <button type="button" class="card-head-link" id="btn-dash-see-all-tx" title="Buka halaman penuh">Lihat semua &rarr;</button>
         </div>
+        <p class="card-sub-note">8 belanja Harian terbaru periode ini.</p>
         ${renderTransactionListMarkup(
           dailyExpenseItems,
           "Belum ada belanja Harian",
@@ -728,49 +757,62 @@ function renderDashboardSummaryTab(body, data, recentTxRes, rootContainer, app) 
       });
       wireTxRows(dailyExpenseItems.slice(0, 8), "expense");
     } else if (activeLens === "non_daily") {
-      const maxNd = Math.max(
+      const maxFlexNd = Math.max(
         1,
-        ...nonDailyCats.map((c) => Math.max(Number(c.spent || 0), Number(c.allocated || 0)))
+        ...nonDailyCats.filter((c) => Number(c.allocated || 0) <= 0).map((c) => Number(c.spent || 0))
       );
       chartCardEl.innerHTML = `
-        <div class="card-title-row" style="margin-bottom:10px;">
-          <div>
-            <h2>Progres Non-Harian</h2>
-            <p class="text-muted" style="font-size:0.78rem;margin:2px 0 0;">Target dibanding pemakaian per kategori Non-Harian.</p>
-          </div>
-          <button type="button" class="btn btn-subtle btn-xs" id="btn-lens-adjust-nondaily">Atur Budget</button>
+        <div class="card-title-row is-single-line">
+          <h2>Progres Non-Harian</h2>
+          <button type="button" class="card-head-link" id="btn-lens-adjust-nondaily">Atur Budget</button>
         </div>
+        <p class="card-sub-note">Target dibanding pemakaian per kategori Non-Harian.</p>
         <div class="lens-free-cash-strip">
           <span>Uang Bebas tersedia</span>
           <strong class="num nowrap-val ${freeCashNum < 0 ? "text-neg" : "text-pos"}">${escapeHtml(freeCashFormatted)}</strong>
         </div>
         ${
           nonDailyCats.length
-            ? `<div class="lens-bar-list">
+            ? `<div class="bullet-list">
                 ${nonDailyCats
                   .map((c) => {
                     const spent = Number(c.spent || 0);
                     const alloc = Number(c.allocated || 0);
-                    const fillW = Math.min(100, (spent / maxNd) * 100);
-                    const tickPos = alloc > 0 ? Math.min(100, (alloc / maxNd) * 100) : null;
-                    const stCls =
-                      c.status === "over" ? "badge-red" : c.status === "safe" ? "badge-green" : "badge-neutral";
-                    const fillCls = c.status === "over" ? "is-over" : "is-nondaily";
+                    const txCount = Number(c.tx_count || 0);
+                    const rawPct = alloc > 0 ? (spent / alloc) * 100 : 0;
+                    const fillW =
+                      alloc > 0
+                        ? Math.min(100, Math.max(0, rawPct))
+                        : spent > 0
+                          ? Math.min(100, (spent / maxFlexNd) * 100)
+                          : 0;
+                    const isOver = alloc > 0 && spent > alloc;
+                    const isTight = alloc > 0 && !isOver && rawPct >= 85;
+                    const fillCls = isOver ? "is-over" : isTight ? "is-tight" : "is-nondaily";
+                    let statusHtml = `<span>Tanpa batas</span>`;
+                    if (alloc > 0) {
+                      const diff = Math.abs(alloc - spent);
+                      const diffText = isOver
+                        ? `<span class="text-neg">Lewat ${escapeHtml(compactRpLabel(diff))}</span>`
+                        : `Sisa ${escapeHtml(compactRpLabel(diff))}`;
+                      statusHtml = `<span class="num">${Math.round(rawPct)}% &middot; ${diffText}</span>`;
+                    }
                     return `
                       <button type="button" class="bullet-row is-clickable" data-lens-nd-cat="${c.category_id || ""}">
                         <div class="bullet-row-head">
-                          <span class="bullet-name">
-                            ${escapeHtml(c.category_name)}
-                            <span class="badge ${stCls}">${escapeHtml(c.status_label || "Fleksibel")}</span>
+                          <span class="bullet-name-wrap">
+                            <span class="bullet-name-text">${escapeHtml(c.category_name)}</span>
+                            <span class="bullet-count num">${txCount}x</span>
                           </span>
                           <span class="bullet-val num">
-                            <strong>${escapeHtml(c.spent_formatted || "Rp0")}</strong>
-                            <span class="text-muted">${alloc > 0 ? ` / ${escapeHtml(c.allocated_formatted)}` : ""}</span>
+                            <strong>${escapeHtml(c.spent_formatted || "Rp0")}</strong>${alloc > 0 ? ` <span class="text-muted">/ ${escapeHtml(compactRpLabel(alloc))}</span>` : ""}
                           </span>
                         </div>
                         <div class="bullet-track">
                           <div class="bullet-fill ${fillCls}" style="width:${fillW.toFixed(1)}%;"></div>
-                          ${tickPos !== null ? `<span class="bullet-target-tick" style="left:${tickPos.toFixed(1)}%;"></span>` : ""}
+                        </div>
+                        <div class="bullet-meta-row">
+                          ${statusHtml}
                         </div>
                       </button>
                     `;
@@ -791,33 +833,34 @@ function renderDashboardSummaryTab(body, data, recentTxRes, rootContainer, app) 
       });
 
       bottomLeftEl.innerHTML = `
-        <div class="card-title-row">
-          <div>
-            <h2>Kategori Non-Harian</h2>
-            <p class="text-muted" style="font-size:0.78rem;margin:2px 0 0;">Ketuk kategori untuk melihat rincian transaksinya.</p>
-          </div>
-          <button type="button" class="btn btn-subtle btn-xs" id="btn-cat-adjust-planner">Atur Budget</button>
+        <div class="card-title-row is-single-line">
+          <h2>Kategori Non-Harian</h2>
+          <button type="button" class="card-head-link" id="btn-cat-adjust-planner">Atur Budget</button>
         </div>
+        <p class="card-sub-note">Ketuk kategori untuk melihat rincian transaksinya.</p>
         <div id="dash-cat-bullet-slot"></div>
       `;
       renderCategoryBulletSection(
         bottomLeftEl.querySelector("#dash-cat-bullet-slot"),
         catMap,
         [],
-        { onSelectCategory: openCatDrawer, showTopTransactions: false, scopeFilter: "non_daily" }
+        {
+          onSelectCategory: openCatDrawer,
+          showTopTransactions: false,
+          scopeFilter: "non_daily",
+          elapsedDays: elapsedDaysVal,
+        }
       );
       bottomLeftEl.querySelector("#btn-cat-adjust-planner")?.addEventListener("click", () => {
         app.navigate("budget", { budgetSubTab: "planner" });
       });
 
       bottomRightEl.innerHTML = `
-        <div class="card-title-row">
-          <div>
-            <h2>Transaksi Non-Harian</h2>
-            <p class="text-muted" style="font-size:0.78rem;margin:2px 0 0;">Daftar pengeluaran Non-Harian periode ini.</p>
-          </div>
-          <button type="button" class="btn btn-ghost btn-xs bento-head-link" id="btn-dash-see-all-tx">Buka halaman penuh -&gt;</button>
+        <div class="card-title-row is-single-line">
+          <h2>Transaksi Non-Harian</h2>
+          <button type="button" class="card-head-link" id="btn-dash-see-all-tx" title="Buka halaman penuh">Lihat semua &rarr;</button>
         </div>
+        <p class="card-sub-note">Daftar pengeluaran Non-Harian periode ini.</p>
         ${renderTransactionListMarkup(
           nonDailyExpenseItems,
           "Belum ada transaksi Non-Harian",
@@ -830,13 +873,11 @@ function renderDashboardSummaryTab(body, data, recentTxRes, rootContainer, app) 
       wireTxRows(nonDailyExpenseItems.slice(0, 8), "non_daily");
     } else {
       chartCardEl.innerHTML = `
-        <div class="card-title-row" style="margin-bottom:8px;">
-          <div>
-            <h2>Laju Belanja Periode Ini</h2>
-            <p class="text-muted" style="font-size:0.78rem;margin:2px 0 0;">Bandingkan belanja Harian dengan garis rencana ideal.</p>
-          </div>
-          <button type="button" class="btn btn-subtle btn-xs" id="btn-dash-open-analytics">Lihat Analitik Lengkap</button>
+        <div class="card-title-row is-single-line">
+          <h2>Laju Belanja Periode Ini</h2>
+          <button type="button" class="card-head-link" id="btn-dash-open-analytics">Analitik &rarr;</button>
         </div>
+        <p class="card-sub-note">Bandingkan belanja Harian dengan garis rencana ideal.</p>
         <div id="dash-burnup-compact-slot"></div>
         ${proj.projection_message ? `<p class="chart-note">${escapeHtml(proj.projection_message)}</p>` : ""}
       `;
@@ -847,38 +888,39 @@ function renderDashboardSummaryTab(body, data, recentTxRes, rootContainer, app) 
         { periodExists: Boolean(data.period_exists), compact: false, totalBudget: Number(ms.monthly_budget || 0) }
       );
       chartCardEl.querySelector("#btn-dash-open-analytics")?.addEventListener("click", () => {
-        state.dashboardTab = "analytics";
-        renderDashboardView(rootContainer, app);
+        switchDashboardTab("analytics");
+        window.scrollTo({ top: 0, behavior: "instant" });
       });
 
       bottomLeftEl.innerHTML = `
-        <div class="card-title-row">
-          <div>
-            <h2>Terpakai vs Rencana</h2>
-            <p class="text-muted" style="font-size:0.78rem;margin:2px 0 0;">Dipisah langsung antara Harian dan Non-Harian. Ketuk kategori untuk lihat transaksinya.</p>
-          </div>
-          <button type="button" class="btn btn-subtle btn-xs" id="btn-cat-adjust-planner">Atur Budget</button>
+        <div class="card-title-row is-single-line">
+          <h2>Terpakai vs Rencana</h2>
+          <button type="button" class="card-head-link" id="btn-cat-adjust-planner">Atur Budget</button>
         </div>
+        <p class="card-sub-note">Dipisah langsung antara Harian dan Non-Harian. Ketuk kategori untuk lihat transaksinya.</p>
         <div id="dash-cat-bullet-slot"></div>
       `;
       renderCategoryBulletSection(
         bottomLeftEl.querySelector("#dash-cat-bullet-slot"),
         catMap,
         [],
-        { onSelectCategory: openCatDrawer, showTopTransactions: false, scopeFilter: "all" }
+        {
+          onSelectCategory: openCatDrawer,
+          showTopTransactions: false,
+          scopeFilter: "all",
+          elapsedDays: elapsedDaysVal,
+        }
       );
       bottomLeftEl.querySelector("#btn-cat-adjust-planner")?.addEventListener("click", () => {
         app.navigate("budget", { budgetSubTab: "planner" });
       });
 
       bottomRightEl.innerHTML = `
-        <div class="card-title-row">
-          <div>
-            <h2>Pengeluaran Terakhir</h2>
-            <p class="text-muted" style="font-size:0.78rem;margin:2px 0 0;">8 pengeluaran terbaru periode ini tanpa bunga/biaya otomatis.</p>
-          </div>
-          <button type="button" class="btn btn-ghost btn-xs bento-head-link" id="btn-dash-see-all-tx">Buka halaman penuh -&gt;</button>
+        <div class="card-title-row is-single-line">
+          <h2>Pengeluaran Terakhir</h2>
+          <button type="button" class="card-head-link" id="btn-dash-see-all-tx" title="Buka halaman penuh">Lihat semua &rarr;</button>
         </div>
+        <p class="card-sub-note">8 pengeluaran terbaru periode ini tanpa bunga/biaya otomatis.</p>
         ${renderTransactionListMarkup(
           expenseItems,
           "Belum ada pengeluaran",
@@ -897,7 +939,6 @@ function renderDashboardSummaryTab(body, data, recentTxRes, rootContainer, app) 
   }
 
   // Wire primary anchor actions
-  body.querySelector("#btn-bento-quick-add")?.addEventListener("click", () => app.openQuickAdd());
   body.querySelector("#btn-bento-transfer")?.addEventListener("click", () => app.openQuickAdd({ initialTab: "transfer" }));
   body.querySelector("#btn-hero-planner")?.addEventListener("click", () => app.navigate("budget", { budgetSubTab: "planner" }));
   body.querySelector("#btn-dash-qa-wallets")?.addEventListener("click", () => app.navigate("wallets", { walletSubTab: "accounts" }));
@@ -1108,78 +1149,66 @@ function renderDashboardAnalyticsTab(body, data, rootContainer, app) {
 
     <!-- Visual 1: Laju Belanja Periode Ini -->
     <section class="section-block card">
-      <div class="card-title-row">
-        <div>
-          <h2>Laju Belanja Periode Ini</h2>
-          <p class="text-muted" style="font-size:0.78rem;margin:2px 0 0;">Perbandingan total belanja Harian sampai hari ini terhadap target ideal dan perkiraan akhir periode.</p>
-        </div>
+      <div class="card-title-row is-single-line">
+        <h2>Laju Belanja Periode Ini</h2>
       </div>
+      <p class="card-sub-note">Perbandingan total belanja Harian sampai hari ini terhadap target ideal dan perkiraan akhir periode.</p>
       <div id="an-burnup-slot"></div>
       ${proj.projection_message ? `<p class="chart-note">${escapeHtml(proj.projection_message)}</p>` : ""}
     </section>
 
     <!-- Visual 2: Pola Belanja Harian -->
     <section class="section-block card">
-      <div class="card-title-row">
-        <div>
-          <h2>Pola Belanja Harian</h2>
-          <p class="text-muted" style="font-size:0.78rem;margin:2px 0 0;">Garis arah kebiasaan, batas belanja normal, serta penanda hari lonjakan dan belanja Non-Harian.</p>
-        </div>
+      <div class="card-title-row is-single-line">
+        <h2>Pola Belanja Harian</h2>
       </div>
+      <p class="card-sub-note">Garis arah kebiasaan, batas belanja normal, serta penanda hari lonjakan dan belanja Non-Harian.</p>
       <div id="an-daily-pattern-slot"></div>
     </section>
 
     <!-- Visual 3: Pengeluaran per Kategori & 5 Pengeluaran Terbesar -->
     <section class="section-block card">
-      <div class="card-title-row">
-        <div>
-          <h2>Pengeluaran per Kategori & 5 Pengeluaran Terbesar</h2>
-          <p class="text-muted" style="font-size:0.78rem;margin:2px 0 0;">${escapeHtml(catMap.top_concentration_summary || "Perbandingan belanja Harian dan Non-Harian terhadap rencana.")}</p>
-        </div>
+      <div class="card-title-row is-single-line">
+        <h2>Pengeluaran per Kategori &amp; 5 Pengeluaran Terbesar</h2>
       </div>
+      <p class="card-sub-note">${escapeHtml(catMap.top_concentration_summary || "Perbandingan belanja Harian dan Non-Harian terhadap rencana.")}</p>
       <div id="an-cat-bullet-slot"></div>
     </section>
 
     <!-- Visual 4: Pola Hari & Tren Antar Periode -->
     <section class="section-block grid-2">
       <article class="card">
-        <div class="card-title-row">
-          <div>
-            <h2>Pola Hari</h2>
-            <p class="text-muted" style="font-size:0.78rem;margin:2px 0 0;">Belanja normal tiap hari Senin sampai Minggu beserta rentang umumnya.</p>
-          </div>
+        <div class="card-title-row is-single-line">
+          <h2>Pola Hari</h2>
         </div>
+        <p class="card-sub-note">Belanja normal tiap hari Senin sampai Minggu beserta rentang umumnya.</p>
         <div id="an-weekday-slot"></div>
       </article>
 
       <article class="card">
-        <div class="card-title-row">
-          <div>
-            <h2>Tren Antar Periode</h2>
-            <p class="text-muted" style="font-size:0.78rem;margin:2px 0 0;">Perbandingan Harian, Non-Harian, dan Pemasukan beberapa periode terakhir.</p>
-          </div>
+        <div class="card-title-row is-single-line">
+          <h2>Tren Antar Periode</h2>
         </div>
+        <p class="card-sub-note">Perbandingan Harian, Non-Harian, dan Pemasukan beberapa periode terakhir.</p>
         <div id="an-trends-slot"></div>
       </article>
     </section>
 
     <!-- Kunci Periode -->
     <section class="section-block card" id="dash-close-period-card">
-      <div class="card-title-row">
-        <div>
-          <h2>Kunci Periode (${escapeHtml(ms.month_label || "")})</h2>
-          <p class="text-muted" style="font-size:0.8rem;margin:2px 0 0;">
-            ${rw.period_closed ? "Periode ini sudah dikunci. Buka kembali jika perlu mengubah transaksi." : "Kunci transaksi periode ini setelah seluruh catatan selesai dicek."}
-          </p>
-        </div>
+      <div class="card-title-row is-single-line">
+        <h2>Kunci Periode (${escapeHtml(ms.month_label || "")})</h2>
         <span class="badge ${rw.period_closed ? "badge-neutral" : "badge-green"}">${rw.period_closed ? "Terkunci" : "Terbuka"}</span>
       </div>
+      <p class="card-sub-note">
+        ${rw.period_closed ? "Periode ini sudah dikunci. Buka kembali jika perlu mengubah transaksi." : "Kunci transaksi periode ini setelah seluruh catatan selesai dicek."}
+      </p>
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
         ${rw.can_close ? `<button type="button" class="btn btn-primary btn-sm" id="btn-close-period">Kunci Periode</button>` : ""}
         ${rw.can_reopen ? `<button type="button" class="btn btn-subtle btn-sm" id="btn-reopen-period">Buka Kunci Periode</button>` : ""}
         ${
           !rw.can_close && !rw.can_reopen
-            ? `<span class="text-muted" style="font-size:0.8rem;">Tombol Kunci Periode aktif setelah periode berakhir.</span>`
+            ? `<span class="text-muted" style="font-size:var(--fs-subhead);">Tombol Kunci Periode aktif setelah periode berakhir.</span>`
             : ""
         }
       </div>
@@ -1203,7 +1232,11 @@ function renderDashboardAnalyticsTab(body, data, rootContainer, app) {
     body.querySelector("#an-cat-bullet-slot"),
     catMap,
     topTransactions,
-    { onSelectCategory: openCatDrawer, showTopTransactions: true }
+    {
+      onSelectCategory: openCatDrawer,
+      showTopTransactions: true,
+      elapsedDays: Number(dailyStats.elapsed_days ?? ms.elapsed_days ?? 0),
+    }
   );
 
   renderWeekdayMedianChart(
@@ -1246,4 +1279,8 @@ function renderDashboardAnalyticsTab(body, data, rootContainer, app) {
       showToast(err.message, { type: "error" });
     }
   });
+
+  if (isPrivacyMode()) {
+    applyPrivacyMask(body);
+  }
 }

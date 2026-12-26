@@ -567,9 +567,12 @@ function bindGlobalEvents() {
     app.openStartNewPeriod();
   });
 
-  document.getElementById("btn-privacy-toggle")?.addEventListener("click", async () => {
+  document.getElementById("btn-privacy-toggle")?.addEventListener("click", () => {
     const enabled = togglePrivacyMode();
-    await renderCurrentView();
+    const mainEl = document.getElementById("main-content");
+    if (mainEl) {
+      applyPrivacyMask(mainEl);
+    }
     const drawerPanel = document.getElementById("drawer-panel");
     if (drawerPanel && !drawerPanel.hidden) {
       applyPrivacyMask(drawerPanel);
@@ -656,35 +659,9 @@ function bindGlobalEvents() {
   });
 }
 
-let privacyObserver = null;
-function initPrivacyObserver() {
-  if (privacyObserver || typeof MutationObserver === "undefined") return;
-  const targets = [
-    document.getElementById("main-content"),
-    document.getElementById("drawer-panel"),
-  ].filter(Boolean);
-  if (!targets.length) return;
-  let scheduled = false;
-  privacyObserver = new MutationObserver(() => {
-    if (!isPrivacyMode() || scheduled) return;
-    scheduled = true;
-    queueMicrotask(() => {
-      scheduled = false;
-      if (!isPrivacyMode()) return;
-      for (const t of targets) {
-        applyPrivacyMask(t);
-      }
-    });
-  });
-  for (const t of targets) {
-    privacyObserver.observe(t, { childList: true, subtree: true, characterData: true });
-  }
-}
-
 async function bootstrap() {
   initTheme();
   initPrivacyMode();
-  initPrivacyObserver();
   initGlobalNominalFormatter();
   bindGlobalEvents();
   try {

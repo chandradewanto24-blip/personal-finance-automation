@@ -4,6 +4,8 @@ import { api } from "../api.js";
 import { openIncomeDrawer } from "../components/accountMutationsDrawer.js";
 import { openTransactionEditor } from "../components/editors.js";
 import {
+  PRIVACY_MASK,
+  applyPrivacyMask,
   badgeClass,
   closeDrawer,
   confirmDialog,
@@ -11,6 +13,7 @@ import {
   formatCompactAxis,
   formatNominalInputValue,
   formatRupiah,
+  isPrivacyMode,
   openDrawer,
   parseNominal,
   showToast,
@@ -99,9 +102,10 @@ export async function renderCalendarView(container, app, { embeddedInBudget = fa
           ? `<span class="cal-month-badge">${escapeHtml(monthShortLabel)}</span>`
           : "";
       const nonDailyAmt = Number(cell.non_daily_spent || 0);
+      const nonDailyRaw = `+${formatCompactAxis(nonDailyAmt)}`;
       const nonDailyPill =
         nonDailyAmt > 0
-          ? `<div class="cal-nondaily-pill num">+${escapeHtml(formatCompactAxis(nonDailyAmt))}</div>`
+          ? `<div class="cal-nondaily-pill num" data-privacy-raw="${escapeHtml(nonDailyRaw)}" data-privacy-mask="${escapeHtml(PRIVACY_MASK)}">${escapeHtml(isPrivacyMode() ? PRIVACY_MASK : nonDailyRaw)}</div>`
           : "";
       const nonDailyAria = nonDailyAmt > 0 ? `, Non-Harian +${formatCompactAxis(nonDailyAmt)}` : "";
 
@@ -370,6 +374,10 @@ export async function renderCalendarView(container, app, { embeddedInBudget = fa
       openCalendarDayDrawer(dateStr, container, app, embeddedInBudget);
     });
   });
+
+  if (isPrivacyMode()) {
+    applyPrivacyMask(container);
+  }
 }
 
 function openWeekdayWeekendPresetDrawer(calData, calContainer, app, embeddedInBudget) {

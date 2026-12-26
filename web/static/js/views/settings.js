@@ -5,9 +5,11 @@ import { openCategoryDetailDrawer } from "../components/categoryDrawer.js";
 import { openCategoryEditor } from "../components/editors.js";
 import { renderRecurringSection } from "../components/recurringSection.js";
 import {
+  applyPrivacyMask,
   confirmDialog,
   escapeHtml,
   getCurrentTheme,
+  isPrivacyMode,
   showToast,
 } from "../utils.js";
 
@@ -79,6 +81,9 @@ export async function renderSettingsView(container, app) {
     renderSheetsExportTab(subBody, data, sync, syncBadgeClass, ap, app);
   } else {
     renderCategoriesTab(subBody, data, app);
+  }
+  if (isPrivacyMode()) {
+    applyPrivacyMask(container);
   }
 }
 
@@ -161,7 +166,7 @@ function renderCategoriesTab(subBody, data, app) {
                 <div class="kw-dict-row" data-kw-row-id="${kw.id}">
                   <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                     <span class="badge badge-neutral">${escapeHtml(kw.keyword)}</span>
-                    <span class="text-muted">-&gt;</span>
+                    <span class="text-muted">&rarr;</span>
                     <span class="badge badge-teal">${escapeHtml(kw.category_name || "Kategori")}</span>
                   </div>
                   <button type="button" class="btn btn-danger-soft btn-xs" data-del-kw="${kw.id}">Hapus</button>
@@ -309,11 +314,58 @@ function renderSheetsExportTab(subBody, data, sync, syncBadgeClass, ap, app) {
 
   subBody.innerHTML = `
     <section class="section-block grid-2">
+      <div class="card">
+        <div class="card-title-row">
+          <div>
+            <h2>Tampilan</h2>
+            <p class="text-muted" style="font-size:var(--fs-subhead);margin-top:2px;">Pilih tema warna yang paling nyaman di matamu.</p>
+          </div>
+        </div>
+        <div class="theme-choice-grid" role="group" aria-label="Pilih tema tampilan">
+          <button type="button" class="theme-choice-card ${currentTheme === "light" ? "is-active" : ""}" data-theme-choice="light" id="btn-theme-choice-light">
+            <span class="theme-choice-icon">${SUN_ICON_SVG}</span>
+            <span class="theme-choice-title">Mode Terang</span>
+            <span class="theme-choice-desc">Bersih &amp; teduh untuk siang hari</span>
+          </button>
+          <button type="button" class="theme-choice-card ${currentTheme === "dark" ? "is-active" : ""}" data-theme-choice="dark" id="btn-theme-choice-dark">
+            <span class="theme-choice-icon">${MOON_ICON_SVG}</span>
+            <span class="theme-choice-title">Mode Gelap</span>
+            <span class="theme-choice-desc">Nyaman &amp; hemat mata di malam hari</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-title-row">
+          <div>
+            <h2>Keamanan PIN</h2>
+            <p class="text-muted" style="font-size:var(--fs-subhead);margin-top:2px;">Lindungi catatan keuangan dengan kunci PIN opsional.</p>
+          </div>
+          <span class="badge ${pinEnabled ? "badge-green" : "badge-neutral"}">${pinEnabled ? "Aktif" : "Nonaktif"}</span>
+        </div>
+        <p class="text-secondary" style="font-size:var(--fs-body);line-height:1.45;margin-top:4px;">
+          ${
+            pinEnabled
+              ? "Kunci PIN aktif melalui konfigurasi server (APP_PIN). Tekan tombol di bawah untuk mengunci aplikasi kapan saja."
+              : "Kunci PIN belum diaktifkan. Tambahkan variabel lingkungan APP_PIN (4 sampai 6 digit) di pengaturan server bila ingin mengunci akses layar."
+          }
+        </p>
+        ${
+          pinEnabled
+            ? `<div style="margin-top:12px;">
+                <button type="button" class="btn btn-subtle btn-sm" id="btn-settings-lock-now">Kunci Aplikasi Sekarang</button>
+              </div>`
+            : ""
+        }
+      </div>
+    </section>
+
+    <section class="section-block grid-2">
       <div class="card" id="card-storage-sync">
         <div class="card-title-row">
           <div>
-            <h2>Penyimpanan & Google Sheets</h2>
-            <p class="text-muted" style="font-size:0.78rem;margin-top:2px;">${escapeHtml(storage.mode_label)} (${escapeHtml(storage.db_location)})</p>
+            <h2>Penyimpanan &amp; Google Sheets</h2>
+            <p class="text-muted" style="font-size:var(--fs-subhead);margin-top:2px;">${escapeHtml(storage.mode_label)} (${escapeHtml(storage.db_location)})</p>
           </div>
           <span class="badge ${syncBadgeClass}" id="sync-connection-pill">${escapeHtml(sync.badge_label)}</span>
         </div>
@@ -349,8 +401,8 @@ function renderSheetsExportTab(subBody, data, sync, syncBadgeClass, ap, app) {
       <div class="card">
         <div class="card-title-row">
           <div>
-            <h2>AI Scan Struk & Ekspor Excel</h2>
-            <p class="text-muted" style="font-size:0.78rem;margin-top:2px;">Status Gemini Vision & unduh laporan .xlsx (presisi 2 desimal).</p>
+            <h2>AI Scan Struk &amp; Ekspor Excel</h2>
+            <p class="text-muted" style="font-size:var(--fs-subhead);margin-top:2px;">Status Gemini Vision &amp; unduh laporan .xlsx (presisi 2 desimal).</p>
           </div>
           <span class="badge ${aiConfig.configured ? "badge-green" : "badge-neutral"}" id="settings-ai-status-badge">
             ${aiConfig.configured ? "AI Aktif" : "AI Belum Diatur"}
@@ -392,58 +444,11 @@ function renderSheetsExportTab(subBody, data, sync, syncBadgeClass, ap, app) {
       </div>
     </section>
 
-    <section class="section-block grid-2">
-      <div class="card">
-        <div class="card-title-row">
-          <div>
-            <h2>Tampilan</h2>
-            <p class="text-muted" style="font-size:0.8rem;margin-top:2px;">Pilih tema warna yang paling nyaman di matamu.</p>
-          </div>
-        </div>
-        <div class="theme-choice-grid" role="group" aria-label="Pilih tema tampilan">
-          <button type="button" class="theme-choice-card ${currentTheme === "light" ? "is-active" : ""}" data-theme-choice="light" id="btn-theme-choice-light">
-            <span class="theme-choice-icon">${SUN_ICON_SVG}</span>
-            <span class="theme-choice-title">Mode Terang</span>
-            <span class="theme-choice-desc">Bersih & teduh untuk siang hari</span>
-          </button>
-          <button type="button" class="theme-choice-card ${currentTheme === "dark" ? "is-active" : ""}" data-theme-choice="dark" id="btn-theme-choice-dark">
-            <span class="theme-choice-icon">${MOON_ICON_SVG}</span>
-            <span class="theme-choice-title">Mode Gelap</span>
-            <span class="theme-choice-desc">Nyaman & hemat mata di malam hari</span>
-          </button>
-        </div>
-      </div>
-
-      <div class="card">
-        <div class="card-title-row">
-          <div>
-            <h2>Keamanan PIN</h2>
-            <p class="text-muted" style="font-size:0.8rem;margin-top:2px;">Lindungi catatan keuangan dengan kunci PIN opsional.</p>
-          </div>
-          <span class="badge ${pinEnabled ? "badge-green" : "badge-neutral"}">${pinEnabled ? "Aktif" : "Nonaktif"}</span>
-        </div>
-        <p class="text-secondary" style="font-size:0.84rem;line-height:1.5;margin-top:4px;">
-          ${
-            pinEnabled
-              ? "Kunci PIN aktif melalui konfigurasi server (APP_PIN). Tekan tombol di bawah untuk mengunci aplikasi kapan saja."
-              : "Kunci PIN belum diaktifkan. Tambahkan variabel lingkungan APP_PIN (4 sampai 6 digit) di pengaturan server bila ingin mengunci akses layar."
-          }
-        </p>
-        ${
-          pinEnabled
-            ? `<div style="margin-top:12px;">
-                <button type="button" class="btn btn-subtle btn-sm" id="btn-settings-lock-now">Kunci Aplikasi Sekarang</button>
-              </div>`
-            : ""
-        }
-      </div>
-    </section>
-
     <section class="section-block card" id="card-apps-script">
       <div class="card-title-row">
         <div>
-          <h2>Google Apps Script & Webhook (Edit Sheets Real-Time)</h2>
-          <p class="text-muted" style="font-size:0.78rem;margin-top:2px;">
+          <h2>Google Apps Script &amp; Webhook (Edit Sheets Real-Time)</h2>
+          <p class="text-muted" style="font-size:var(--fs-subhead);margin-top:2px;">
             Pasang di Google Sheets agar edit manual pada tab langsung ikut tersinkron ke aplikasi web.
           </p>
         </div>
@@ -454,8 +459,8 @@ function renderSheetsExportTab(subBody, data, sync, syncBadgeClass, ap, app) {
       <ol class="sync-steps">
         <li>Siapkan Google Spreadsheet, lalu bagikan akses <b>Editor</b> ke alamat <code>client_email</code> Service Account kamu.</li>
         <li>Pasang <code>GOOGLE_SHEET_ID</code>, <code>GOOGLE_SERVICE_ACCOUNT_JSON</code>, dan <code>SYNC_SECRET</code> di server.</li>
-        <li>Di Google Sheets, buka <b>Extensions -&gt; Apps Script</b>, tempel kode di bawah, lalu cocokkan <code>SYNC_SECRET</code>.</li>
-        <li>Buka <b>Triggers</b> -&gt; <b>Add Trigger</b> -&gt; fungsi <code>onEditSync</code>, sumber <b>From spreadsheet</b>, jenis <b>On edit</b> -&gt; <b>Save</b>.</li>
+        <li>Di Google Sheets, buka <b>Extensions &rarr; Apps Script</b>, tempel kode di bawah, lalu cocokkan <code>SYNC_SECRET</code>.</li>
+        <li>Buka <b>Triggers</b> &rarr; <b>Add Trigger</b> &rarr; fungsi <code>onEditSync</code>, sumber <b>From spreadsheet</b>, jenis <b>On edit</b> &rarr; <b>Save</b>.</li>
       </ol>
       <pre class="code-snippet-box"><code id="apps-script-code">${escapeHtml(sync.apps_script_code)}</code></pre>
     </section>

@@ -8,12 +8,14 @@ import {
   renderNetWorthTrendChart,
 } from "../charts.js";
 import {
+  applyPrivacyMask,
   closeDrawer,
   confirmDialog,
   escapeHtml,
   formatNominalInputValue,
   formatRupiah,
   getLocalTodayIso,
+  isPrivacyMode,
   openDrawer,
   parseNominal,
   showToast,
@@ -100,6 +102,9 @@ export async function renderWealthView(container, app) {
   } else {
     renderNetWorthTab(body, data, app);
   }
+  if (isPrivacyMode()) {
+    applyPrivacyMask(container);
+  }
 }
 
 function renderGoalsList(goals, contributions, data) {
@@ -144,7 +149,7 @@ function renderGoalsList(goals, contributions, data) {
             <span class="badge ${tone}">Estimasi: ${escapeHtml(g.estimated_completion_label || "-")}</span>
             <span class="text-muted goal-eta-sub">${escapeHtml(g.duration_label || "")}${g.rate_source && g.rate_source !== "none" ? ` | ${escapeHtml(g.rate_source_label)}` : ""}</span>
           </div>
-          ${linkedLabels.length ? `<div class="text-muted" style="font-size:0.74rem;">Tautan: ${linkedLabels.map(escapeHtml).join(" | ")}</div>` : ""}
+          ${linkedLabels.length ? `<div class="text-muted" style="font-size:var(--fs-caption);">Tautan: ${linkedLabels.map(escapeHtml).join(" | ")}</div>` : ""}
           ${
             recentContribs.length
               ? `<div class="debt-payment-history" style="margin-top:4px;">
@@ -448,20 +453,20 @@ function renderNetWorthTab(body, data, app) {
                   (acc) => `
                 <div class="daily-sync-item">
                   <div style="min-width:0;">
-                    <div style="font-weight:600;font-size:0.84rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(acc.name)}</div>
-                    <div class="text-muted" style="font-size:0.72rem;">${escapeHtml(acc.sync_label || "Tersinkron dari Mode Harian")}</div>
+                    <div style="font-weight:600;font-size:var(--fs-body);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(acc.name)}</div>
+                    <div class="text-muted" style="font-size:var(--fs-caption);">${escapeHtml(acc.sync_label || "Tersinkron dari Mode Harian")}</div>
                   </div>
-                  <strong class="num" style="font-size:0.86rem;">${escapeHtml(acc.current_balance_formatted)}</strong>
+                  <strong class="num" style="font-size:var(--fs-body);">${escapeHtml(acc.current_balance_formatted)}</strong>
                 </div>
               `
                 )
                 .join("")}
               <div class="daily-sync-item">
                 <div style="min-width:0;">
-                  <div style="font-weight:600;font-size:0.84rem;">Posisi Bersih Utang/Piutang</div>
-                  <div class="text-muted" style="font-size:0.72rem;">Piutang - Utang aktif</div>
+                  <div style="font-weight:600;font-size:var(--fs-body);">Posisi Bersih Utang/Piutang</div>
+                  <div class="text-muted" style="font-size:var(--fs-caption);">Piutang - Utang aktif</div>
                 </div>
-                <strong class="num ${Number(data.daily_sync.net_debt_position || 0) < 0 ? "text-neg" : "text-pos"}" style="font-size:0.86rem;">
+                <strong class="num ${Number(data.daily_sync.net_debt_position || 0) < 0 ? "text-neg" : "text-pos"}" style="font-size:var(--fs-body);">
                   ${escapeHtml(data.daily_sync.net_debt_position_formatted || "Rp0")}
                 </strong>
               </div>
@@ -961,7 +966,7 @@ function renderCheckupTab(body, data, app) {
             <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
               <div style="min-width:0;">
                 <h3>${escapeHtml(r.title)}</h3>
-                <div class="text-muted" style="font-size:0.74rem;margin-top:2px;">Target ideal: <strong>${escapeHtml(r.target_label)}</strong></div>
+                <div class="text-muted" style="font-size:var(--fs-caption);margin-top:2px;">Target ideal: <strong>${escapeHtml(r.target_label)}</strong></div>
               </div>
               <span class="${ratioBadgeClass(r.status)}">${escapeHtml(r.status_label)}</span>
             </div>

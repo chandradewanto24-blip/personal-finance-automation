@@ -16,12 +16,14 @@ import { openTransactionEditor } from "../components/editors.js";
 import { openSplitBillEditor } from "../components/quickAddModal.js";
 import { renderQuickInputWidget } from "../components/quickInput.js";
 import {
+  applyPrivacyMask,
   closeDrawer,
   confirmDialog,
   debounce,
   escapeHtml,
   formatNominalInputValue,
   formatRupiah,
+  isPrivacyMode,
   openDrawer,
   parseNominal,
   showToast,
@@ -134,6 +136,9 @@ export async function renderTransactionsView(container, app) {
   } else if (autoOpenDrawer === "csv") {
     openCsvImportDrawer(app, reloadActiveTab);
   }
+  if (isPrivacyMode()) {
+    applyPrivacyMask(container);
+  }
 }
 
 async function renderHistoryTab(subBody, app) {
@@ -240,7 +245,7 @@ async function renderHistoryTab(subBody, app) {
       <div class="metric-card">
         <div class="metric-label">Aktivitas Tercatat</div>
         <div class="kpi-value num">${res.totals.count}</div>
-        ${extraNotes.length ? `<div class="text-muted" style="font-size:0.72rem;margin-top:4px;">${extraNotes.join(" | ")}</div>` : ""}
+        ${extraNotes.length ? `<div class="text-muted" style="font-size:var(--fs-caption);margin-top:4px;">${extraNotes.join(" | ")}</div>` : ""}
       </div>
       <div class="metric-card">
         <div class="metric-label">Harian</div>

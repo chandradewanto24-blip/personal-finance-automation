@@ -1,6 +1,16 @@
 /* Grafik SVG responsif tanpa CDN untuk Ringkasan, Analitik, dan Kekayaan */
 
-import { escapeHtml, formatCompactAxis, formatRupiah, isPrivacyMode } from "./utils.js";
+import { PRIVACY_MASK, escapeHtml, formatCompactAxis, formatRupiah, isPrivacyMode } from "./utils.js";
+
+function svgPrivacyText(attrs, rawText, maskText = PRIVACY_MASK) {
+  const shown = isPrivacyMode() ? maskText : rawText;
+  return `<text ${attrs} data-privacy-raw="${escapeHtml(rawText)}" data-privacy-mask="${escapeHtml(maskText)}">${escapeHtml(shown)}</text>`;
+}
+
+function tipMoney(rawFormatted) {
+  const shown = isPrivacyMode() ? PRIVACY_MASK : rawFormatted;
+  return `<b class="num" data-privacy-raw="${escapeHtml(rawFormatted)}" data-privacy-mask="${escapeHtml(PRIVACY_MASK)}">${escapeHtml(shown)}</b>`;
+}
 
 function emptyChartHtml(title, subtitle) {
   return `
@@ -58,11 +68,13 @@ export function renderPeriodBurnUpChart(
     return;
   }
 
-  const W = compact ? 420 : 760;
-  const H = compact ? 186 : 246;
-  const pad = compact
-    ? { top: 20, right: 16, bottom: 26, left: 48 }
-    : { top: 24, right: 56, bottom: 32, left: 56 };
+  const measuredW = container.clientWidth || 760;
+  const isNarrow = compact || measuredW < 560;
+  const W = isNarrow ? 460 : 680;
+  const H = isNarrow ? 214 : 246;
+  const pad = isNarrow
+    ? { top: 24, right: 16, bottom: 30, left: 64 }
+    : { top: 26, right: 64, bottom: 34, left: 64 };
   const plotW = W - pad.left - pad.right;
   const plotH = H - pad.top - pad.bottom;
   const n = rows.length;
@@ -87,15 +99,18 @@ export function renderPeriodBurnUpChart(
   const niceMax = niceUpperBound(maxCandidate * 1.06);
   const yScale = (val) => pad.top + plotH - (Math.max(0, Number(val || 0)) / niceMax) * plotH;
 
-  const ticks = compact ? [0, 0.5, 1] : [0, 0.25, 0.5, 0.75, 1];
-  const yAxisFont = isPrivacyMode() ? "8.5" : compact ? "10" : "11";
+  const ticks = isNarrow ? [0, 0.5, 1] : [0, 0.25, 0.5, 0.75, 1];
   const gridLines = ticks
     .map((t) => {
       const val = Math.round(niceMax * t);
       const y = yScale(val);
       return `
         <line x1="${pad.left}" y1="${y.toFixed(1)}" x2="${(W - pad.right).toFixed(1)}" y2="${y.toFixed(1)}" stroke="var(--chart-grid)" stroke-dasharray="${t === 0 ? "0" : "3 3"}" />
-        <text x="${pad.left - 7}" y="${(y + 4).toFixed(1)}" text-anchor="end" fill="var(--chart-axis)" font-size="${yAxisFont}">${escapeHtml(formatCompactAxis(val))}</text>
+        ${svgPrivacyText(
+          `x="${pad.left - 8}" y="${(y + 4).toFixed(1)}" text-anchor="end" fill="var(--chart-axis)" font-size="12"`,
+          formatCompactAxis(val),
+          "•••"
+        )}
       `;
     })
     .join("");
@@ -118,10 +133,14 @@ export function renderPeriodBurnUpChart(
     const lastY = yScale(last.d.cumulative_daily).toFixed(1);
     const baseY = (pad.top + plotH).toFixed(1);
     actualArea = `<polygon points="${firstX},${baseY} ${pts.join(" ")} ${lastX},${baseY}" fill="var(--chart-daily)" fill-opacity="0.10" />`;
-    actualLine = `<polyline points="${pts.join(" ")}" fill="none" stroke="var(--chart-daily)" stroke-width="${compact ? "2.4" : "2.8"}" stroke-linecap="round" stroke-linejoin="round" />`;
-    todayDot = `<circle cx="${lastX}" cy="${lastY}" r="${compact ? "3.8" : "4.5"}" fill="var(--chart-daily)" stroke="var(--bg-surface)" stroke-width="2" />`;
-    if (!compact) {
-      todayLabel = `<text x="${lastX}" y="${Math.max(12, Number(lastY) - 9).toFixed(1)}" text-anchor="middle" fill="var(--text-primary)" font-size="10.5" font-weight="700">${escapeHtml(formatCompactAxis(last.d.cumulative_daily))}</text>`;
+    actualLine = `<polyline points="${pts.join(" ")}" fill="none" stroke="var(--chart-daily)" stroke-width="${isNarrow ? "2.4" : "2.8"}" stroke-linecap="round" stroke-linejoin="round" />`;
+    todayDot = `<circle cx="${lastX}" cy="${lastY}" r="${isNarrow ? "4" : "4.6"}" fill="var(--chart-daily)" stroke="var(--bg-surface)" stroke-width="2" />`;
+    if (!isNarrow) {
+      todayLabel = svgPrivacyText(
+        `x="${lastX}" y="${Math.max(14, Number(lastY) - 10).toFixed(1)}" text-anchor="middle" fill="var(--text-primary)" font-size="12" font-weight="700"`,
+        formatCompactAxis(last.d.cumulative_daily),
+        "•••"
+      );
     }
   }
 
@@ -137,8 +156,12 @@ export function renderPeriodBurnUpChart(
     const projColor = isOver ? "var(--chart-spike)" : "var(--chart-daily)";
     projLine = `<line x1="${lx.toFixed(1)}" y1="${ly.toFixed(1)}" x2="${ex.toFixed(1)}" y2="${ey.toFixed(1)}" stroke="${projColor}" stroke-width="2" stroke-dasharray="4 4" />`;
     projEndMarker = `<circle cx="${ex.toFixed(1)}" cy="${ey.toFixed(1)}" r="4" fill="${projColor}" stroke="var(--bg-surface)" stroke-width="1.5" />`;
-    if (!compact) {
-      projEndMarker += `<text x="${(ex + 6).toFixed(1)}" y="${(ey + 4).toFixed(1)}" fill="${projColor}" font-size="10.5" font-weight="700">${escapeHtml(formatCompactAxis(projEndVal))}</text>`;
+    if (!isNarrow) {
+      projEndMarker += svgPrivacyText(
+        `x="${(ex + 6).toFixed(1)}" y="${(ey + 4).toFixed(1)}" fill="${projColor}" font-size="12" font-weight="700"`,
+        formatCompactAxis(projEndVal),
+        "•••"
+      );
     }
   }
 
@@ -146,7 +169,7 @@ export function renderPeriodBurnUpChart(
   if (n >= 7) {
     const mid = Math.floor((n - 1) / 2);
     labelIndices.add(mid);
-    if (!compact && n >= 16) {
+    if (!isNarrow && n >= 16) {
       labelIndices.add(Math.floor((n - 1) / 4));
       labelIndices.add(Math.floor(((n - 1) * 3) / 4));
     }
@@ -155,7 +178,7 @@ export function renderPeriodBurnUpChart(
     .sort((a, b) => a - b)
     .map((idx) => {
       const anchor = idx === 0 ? "start" : idx === n - 1 ? "end" : "middle";
-      return `<text x="${xAt(idx).toFixed(1)}" y="${H - 8}" text-anchor="${anchor}" fill="var(--chart-axis)" font-size="${compact ? "10" : "10.5"}">${escapeHtml(rows[idx].day_label || "")}</text>`;
+      return `<text x="${xAt(idx).toFixed(1)}" y="${H - 8}" text-anchor="${anchor}" fill="var(--chart-axis)" font-size="12">${escapeHtml(rows[idx].day_label || "")}</text>`;
     })
     .join("");
 
@@ -209,9 +232,9 @@ export function renderPeriodBurnUpChart(
     const actualVal = d.cumulative_daily;
     tip.innerHTML = `
       <div class="tip-title">${escapeHtml(d.day_label)}</div>
-      ${actualVal !== null && actualVal !== undefined ? `<div>Total terpakai: <b class="num">${escapeHtml(formatRupiah(actualVal))}</b></div>` : `<div>Status: <b>Belum berjalan</b></div>`}
-      ${hasIdeal ? `<div>Target ideal: <b class="num">${escapeHtml(formatRupiah(d.ideal_cumulative || 0))}</b></div>` : ""}
-      ${!d.is_future ? `<div>Belanja hari ini: <b class="num">${escapeHtml(formatRupiah(d.daily_spent || 0))}</b></div>` : ""}
+      ${actualVal !== null && actualVal !== undefined ? `<div>Total terpakai: ${tipMoney(formatRupiah(actualVal))}</div>` : `<div>Status: <b>Belum berjalan</b></div>`}
+      ${hasIdeal ? `<div>Target ideal: ${tipMoney(formatRupiah(d.ideal_cumulative || 0))}</div>` : ""}
+      ${!d.is_future ? `<div>Belanja hari ini: ${tipMoney(formatRupiah(d.daily_spent || 0))}</div>` : ""}
     `;
     tip.hidden = false;
     const half = (tip.offsetWidth || 120) / 2 + 6;
@@ -253,9 +276,11 @@ export function renderDailyPatternChart(container, dailySeries, dailyStats) {
   );
   const niceMax = niceUpperBound(maxVal * 1.12);
 
-  const W = 760;
-  const H = 250;
-  const pad = { top: 26, right: 20, bottom: 32, left: 56 };
+  const measuredW = container.clientWidth || 760;
+  const isNarrow = measuredW < 560;
+  const W = isNarrow ? 460 : 680;
+  const H = isNarrow ? 228 : 254;
+  const pad = { top: 28, right: 18, bottom: 32, left: 64 };
   const plotW = W - pad.left - pad.right;
   const plotH = H - pad.top - pad.bottom;
   const yScale = (val) => pad.top + plotH - (Math.max(0, Number(val || 0)) / niceMax) * plotH;
@@ -263,19 +288,23 @@ export function renderDailyPatternChart(container, dailySeries, dailyStats) {
   const barW = Math.max(6, Math.min(20, slotW * 0.6));
   const xCenter = (idx) => pad.left + slotW * idx + slotW / 2;
 
-  const ticks = [0, 0.25, 0.5, 0.75, 1];
+  const ticks = isNarrow ? [0, 0.5, 1] : [0, 0.25, 0.5, 0.75, 1];
   const gridLines = ticks
     .map((t) => {
       const val = Math.round(niceMax * t);
       const y = yScale(val);
       return `
         <line x1="${pad.left}" y1="${y.toFixed(1)}" x2="${W - pad.right}" y2="${y.toFixed(1)}" stroke="var(--chart-grid)" stroke-dasharray="${t === 0 ? "0" : "3 3"}" />
-        <text x="${pad.left - 8}" y="${(y + 4).toFixed(1)}" text-anchor="end" fill="var(--chart-axis)" font-size="${isPrivacyMode() ? "8.5" : "11"}">${escapeHtml(formatCompactAxis(val))}</text>
+        ${svgPrivacyText(
+          `x="${pad.left - 8}" y="${(y + 4).toFixed(1)}" text-anchor="end" fill="var(--chart-axis)" font-size="12"`,
+          formatCompactAxis(val),
+          "•••"
+        )}
       `;
     })
     .join("");
 
-  const labelStep = Math.max(1, Math.ceil(rows.length / 8));
+  const labelStep = Math.max(1, Math.ceil(rows.length / (isNarrow ? 5 : 8)));
   const bars = rows
     .map((d, idx) => {
       const cx = xCenter(idx);
@@ -293,7 +322,7 @@ export function renderDailyPatternChart(container, dailySeries, dailyStats) {
           : "";
       const showLbl = idx === 0 || idx === rows.length - 1 || idx % labelStep === 0;
       const xLbl = showLbl
-        ? `<text x="${cx.toFixed(1)}" y="${H - 9}" text-anchor="middle" fill="var(--chart-axis)" font-size="10.5">${escapeHtml(d.day_label || "")}</text>`
+        ? `<text x="${cx.toFixed(1)}" y="${H - 9}" text-anchor="middle" fill="var(--chart-axis)" font-size="12">${escapeHtml(d.day_label || "")}</text>`
         : "";
       return `
         <rect x="${(cx - barW / 2).toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" rx="4" fill="${barFill}" stroke="${barStroke}" stroke-width="${d.is_spike ? "1.2" : "0"}" />
@@ -309,7 +338,11 @@ export function renderDailyPatternChart(container, dailySeries, dailyStats) {
     medianVal > 0
       ? `
         <line x1="${pad.left}" y1="${medianY.toFixed(1)}" x2="${W - pad.right}" y2="${medianY.toFixed(1)}" stroke="var(--chart-ideal)" stroke-width="1.6" stroke-dasharray="6 4" />
-        <text x="${W - pad.right}" y="${Math.max(14, medianY - 5).toFixed(1)}" text-anchor="end" fill="var(--text-secondary)" font-size="10.5" font-weight="700">Normal ${escapeHtml(formatCompactAxis(medianVal))}</text>
+        ${svgPrivacyText(
+          `x="${W - pad.right}" y="${Math.max(14, medianY - 6).toFixed(1)}" text-anchor="end" fill="var(--text-secondary)" font-size="12" font-weight="700"`,
+          `Normal ${formatCompactAxis(medianVal)}`,
+          "Normal •••"
+        )}
       `
       : "";
 
@@ -369,9 +402,9 @@ export function renderDailyPatternChart(container, dailySeries, dailyStats) {
     const habitVal = d.ewma_smoothed ?? d.ma7_smoothed ?? 0;
     tip.innerHTML = `
       <div class="tip-title">${escapeHtml(d.day_label)}${d.is_spike ? " (Hari lonjakan)" : ""}</div>
-      <div>Harian: <b class="num">${escapeHtml(formatRupiah(d.daily_spent || 0))}</b></div>
-      <div>Arah kebiasaan: <b class="num">${escapeHtml(formatRupiah(habitVal))}</b></div>
-      ${Number(d.non_daily_spent || 0) > 0 ? `<div>Non-Harian: <b class="num">${escapeHtml(formatRupiah(d.non_daily_spent))}</b></div>` : ""}
+      <div>Harian: ${tipMoney(formatRupiah(d.daily_spent || 0))}</div>
+      <div>Arah kebiasaan: ${tipMoney(formatRupiah(habitVal))}</div>
+      ${Number(d.non_daily_spent || 0) > 0 ? `<div>Non-Harian: ${tipMoney(formatRupiah(d.non_daily_spent))}</div>` : ""}
     `;
     tip.hidden = false;
     const half = (tip.offsetWidth || 130) / 2 + 6;
@@ -398,7 +431,7 @@ export function renderCategoryBulletSection(
   container,
   categoryMap,
   topTransactions,
-  { onSelectCategory = null, showTopTransactions = true, scopeFilter = "all" } = {}
+  { onSelectCategory = null, showTopTransactions = true, scopeFilter = "all", elapsedDays = 0 } = {}
 ) {
   if (!container) return;
   const cmap = categoryMap || {};
@@ -430,94 +463,91 @@ export function renderCategoryBulletSection(
     return;
   }
 
-  const maxDaily = Math.max(
+  const maxDailyFlex = Math.max(
     1,
-    ...dailyCats.map((c) => Math.max(Number(c.spent || 0), Number(c.allocated || 0)))
+    ...dailyCats.filter((c) => Number(c.allocated || 0) <= 0).map((c) => Number(c.spent || 0))
   );
-  const maxNonDaily = Math.max(
+  const maxNonDailyFlex = Math.max(
     1,
-    ...nonDailyCats.map((c) => Math.max(Number(c.spent || 0), Number(c.allocated || 0)))
+    ...nonDailyCats.filter((c) => Number(c.allocated || 0) <= 0).map((c) => Number(c.spent || 0))
   );
+  const canShowMomBadge = Number(elapsedDays) >= 7;
+
+  const renderCategoryRow = (c, { isNonDaily = false, maxFlex = 1 } = {}) => {
+    const spent = Number(c.spent || 0);
+    const alloc = Number(c.allocated || 0);
+    const txCount = Number(c.tx_count || 0);
+    const rawPct = alloc > 0 ? (spent / alloc) * 100 : 0;
+    const fillW =
+      alloc > 0
+        ? Math.min(100, Math.max(0, rawPct))
+        : spent > 0
+          ? Math.min(100, (spent / maxFlex) * 100)
+          : 0;
+    const isOver = alloc > 0 && spent > alloc;
+    const isTight = alloc > 0 && !isOver && rawPct >= 85;
+    const fillTone = isOver ? "is-over" : isTight ? "is-tight" : isNonDaily ? "is-nondaily" : "is-daily";
+
+    let statusHtml = "";
+    if (alloc > 0) {
+      const pctLabel = `${Math.round(rawPct)}%`;
+      const diff = Math.abs(alloc - spent);
+      const diffText = isOver
+        ? `<span class="text-neg">Lewat ${escapeHtml(compactRpLabel(diff))}</span>`
+        : `Sisa ${escapeHtml(compactRpLabel(diff))}`;
+      statusHtml = `<span class="num">${pctLabel} &middot; ${diffText}</span>`;
+    } else {
+      statusHtml = `<span>Tanpa batas</span>`;
+    }
+
+    const showMom =
+      !isNonDaily &&
+      canShowMomBadge &&
+      txCount > 0 &&
+      c.mom_delta_pct !== null &&
+      c.mom_delta_pct !== undefined;
+    const momVal = Number(c.mom_delta_pct || 0);
+    const momHtml = showMom
+      ? `<span class="badge ${momVal > 0 ? "badge-red" : momVal < 0 ? "badge-green" : "badge-neutral"} num">${momVal > 0 ? "+" : ""}${Math.round(momVal)}% vs lalu</span>`
+      : "";
+
+    const isBtn = Boolean(c.category_id && typeof onSelectCategory === "function");
+    const tag = isBtn ? "button" : "div";
+    const attrs = isBtn
+      ? `type="button" class="bullet-row is-clickable" data-bullet-cat-id="${c.category_id}"`
+      : `class="bullet-row"`;
+
+    return `
+      <${tag} ${attrs}>
+        <div class="bullet-row-head">
+          <span class="bullet-name-wrap">
+            <span class="bullet-name-text">${escapeHtml(c.category_name)}</span>
+            <span class="bullet-count num">${txCount}x</span>
+          </span>
+          <span class="bullet-val num">
+            <strong>${escapeHtml(c.spent_formatted || "Rp0")}</strong>${alloc > 0 ? ` <span class="text-muted">/ ${escapeHtml(compactRpLabel(alloc))}</span>` : ""}
+          </span>
+        </div>
+        <div class="bullet-track">
+          <div class="bullet-fill ${fillTone}" style="width:${fillW.toFixed(1)}%"></div>
+        </div>
+        <div class="bullet-meta-row">
+          ${statusHtml}
+          ${momHtml}
+        </div>
+      </${tag}>
+    `;
+  };
 
   const renderDailyRows = () =>
     dailyCats.length
-      ? dailyCats
-          .map((c) => {
-            const spent = Number(c.spent || 0);
-            const alloc = Number(c.allocated || 0);
-            const fillW = Math.min(100, (spent / maxDaily) * 100);
-            const tickPos = alloc > 0 ? Math.min(100, (alloc / maxDaily) * 100) : null;
-            const fillTone = c.is_over ? "is-over" : Number(c.used_pct || 0) >= 85 && alloc > 0 ? "is-tight" : "is-daily";
-            const momHtml =
-              c.mom_delta_pct !== null && c.mom_delta_pct !== undefined
-                ? `<span class="badge ${Number(c.mom_delta_pct) > 0 ? "badge-red" : Number(c.mom_delta_pct) < 0 ? "badge-green" : "badge-neutral"} num">${Number(c.mom_delta_pct) > 0 ? "+" : ""}${Math.round(Number(c.mom_delta_pct))}% vs lalu</span>`
-                : "";
-            const isBtn = Boolean(c.category_id && typeof onSelectCategory === "function");
-            const tag = isBtn ? "button" : "div";
-            const attrs = isBtn
-              ? `type="button" class="bullet-row is-clickable" data-bullet-cat-id="${c.category_id}"`
-              : `class="bullet-row"`;
-            return `
-              <${tag} ${attrs}>
-                <div class="bullet-row-head">
-                  <span class="bullet-name">
-                    ${escapeHtml(c.category_name)}
-                    <span class="bullet-count">${Number(c.tx_count || 0)}x</span>
-                    ${momHtml}
-                  </span>
-                  <span class="bullet-val num">
-                    <strong>${escapeHtml(c.spent_formatted || "Rp0")}</strong>
-                    <span class="text-muted">${alloc > 0 ? ` / ${escapeHtml(c.allocated_formatted)}` : ""} (${Math.round(Number(c.pct_of_total || 0))}%)</span>
-                  </span>
-                </div>
-                <div class="bullet-track">
-                  <div class="bullet-fill ${fillTone}" style="width:${fillW.toFixed(1)}%"></div>
-                  ${tickPos !== null ? `<span class="bullet-target-tick" style="left:${tickPos.toFixed(1)}%" title="Target ${escapeHtml(c.allocated_formatted)}"></span>` : ""}
-                </div>
-              </${tag}>
-            `;
-          })
-          .join("")
-      : `<p class="text-muted" style="font-size:0.82rem;margin:0;">Belum ada kategori Harian.</p>`;
+      ? dailyCats.map((c) => renderCategoryRow(c, { isNonDaily: false, maxFlex: maxDailyFlex })).join("")
+      : `<p class="text-muted" style="font-size:var(--fs-subhead);margin:0;">Belum ada kategori Harian.</p>`;
 
   const renderNonDailyRows = () =>
     nonDailyCats.length
-      ? nonDailyCats
-          .map((c) => {
-            const spent = Number(c.spent || 0);
-            const alloc = Number(c.allocated || 0);
-            const fillW = Math.min(100, (spent / maxNonDaily) * 100);
-            const tickPos = alloc > 0 ? Math.min(100, (alloc / maxNonDaily) * 100) : null;
-            const statusCls =
-              c.status === "over" ? "badge-red" : c.status === "safe" ? "badge-green" : "badge-neutral";
-            const fillTone = c.status === "over" ? "is-over" : "is-nondaily";
-            const isBtn = Boolean(c.category_id && typeof onSelectCategory === "function");
-            const tag = isBtn ? "button" : "div";
-            const attrs = isBtn
-              ? `type="button" class="bullet-row is-clickable" data-bullet-cat-id="${c.category_id}"`
-              : `class="bullet-row"`;
-            return `
-              <${tag} ${attrs}>
-                <div class="bullet-row-head">
-                  <span class="bullet-name">
-                    ${escapeHtml(c.category_name)}
-                    <span class="bullet-count">${Number(c.tx_count || 0)}x</span>
-                    <span class="badge ${statusCls} num">${escapeHtml(c.status_label || "Tanpa batas")}</span>
-                  </span>
-                  <span class="bullet-val num">
-                    <strong>${escapeHtml(c.spent_formatted || "Rp0")}</strong>
-                    <span class="text-muted">${alloc > 0 ? ` / ${escapeHtml(c.allocated_formatted)}` : ""}</span>
-                  </span>
-                </div>
-                <div class="bullet-track">
-                  <div class="bullet-fill ${fillTone}" style="width:${fillW.toFixed(1)}%"></div>
-                  ${tickPos !== null ? `<span class="bullet-target-tick" style="left:${tickPos.toFixed(1)}%" title="Batas ${escapeHtml(c.allocated_formatted)}"></span>` : ""}
-                </div>
-              </${tag}>
-            `;
-          })
-          .join("")
-      : `<p class="text-muted" style="font-size:0.82rem;margin:0;">Belum ada pengeluaran Non-Harian.</p>`;
+      ? nonDailyCats.map((c) => renderCategoryRow(c, { isNonDaily: true, maxFlex: maxNonDailyFlex })).join("")
+      : `<p class="text-muted" style="font-size:var(--fs-subhead);margin:0;">Belum ada pengeluaran Non-Harian.</p>`;
 
   const topHtml =
     showTopTransactions && topList.length > 0
@@ -525,7 +555,7 @@ export function renderCategoryBulletSection(
         <div class="bullet-subblock">
           <div class="bullet-group-head">
             <h3>5 Pengeluaran Terbesar</h3>
-            <span class="text-muted" style="font-size:0.76rem;">Gabungan Harian dan Non-Harian</span>
+            <span class="text-muted" style="font-size:var(--fs-caption);">Gabungan Harian dan Non-Harian</span>
           </div>
           <ol class="top-tx-list">
             ${topList
@@ -537,7 +567,7 @@ export function renderCategoryBulletSection(
                     <span>${escapeHtml(tx.title)}</span>
                     <span class="badge ${tx.is_non_daily ? "badge-terracotta" : "badge-teal"}">${escapeHtml(tx.scope_label || (tx.is_non_daily ? "Non-Harian" : "Harian"))}</span>
                   </div>
-                  <div class="top-tx-sub">${escapeHtml(tx.date_label)} | ${escapeHtml(tx.category_name)} | ${escapeHtml(tx.account_name)}</div>
+                  <div class="top-tx-sub">${escapeHtml(tx.date_label)} &middot; ${escapeHtml(tx.category_name)} &middot; ${escapeHtml(tx.account_name)}</div>
                 </div>
                 <strong class="top-tx-amt num">${escapeHtml(tx.amount_formatted)}</strong>
               </li>
@@ -554,7 +584,7 @@ export function renderCategoryBulletSection(
       <div class="bullet-subblock">
         <div class="bullet-group-head">
           <h3>Harian</h3>
-          <span class="num text-muted" style="font-size:0.8rem;font-weight:700;">${escapeHtml(cmap.daily_spent_formatted || "Rp0")}</span>
+          <span class="num text-muted" style="font-size:var(--fs-subhead);font-weight:600;">${escapeHtml(cmap.daily_spent_formatted || "Rp0")}</span>
         </div>
         <div class="bullet-list">${renderDailyRows()}</div>
       </div>
@@ -566,7 +596,7 @@ export function renderCategoryBulletSection(
       <div class="bullet-subblock">
         <div class="bullet-group-head">
           <h3>Non-Harian</h3>
-          <span class="num text-muted" style="font-size:0.8rem;font-weight:700;">${escapeHtml(cmap.non_daily_spent_formatted || "Rp0")}</span>
+          <span class="num text-muted" style="font-size:var(--fs-subhead);font-weight:600;">${escapeHtml(cmap.non_daily_spent_formatted || "Rp0")}</span>
         </div>
         <div class="bullet-list">${renderNonDailyRows()}</div>
       </div>
@@ -574,7 +604,7 @@ export function renderCategoryBulletSection(
     : "";
 
   container.innerHTML = `
-    ${scopeFilter === "all" && cmap.top_concentration_summary ? `<p class="chart-note" style="margin-top:0;margin-bottom:14px;">${escapeHtml(cmap.top_concentration_summary)}</p>` : ""}
+    ${scopeFilter === "all" && cmap.top_concentration_summary ? `<p class="chart-note" style="margin-top:0;margin-bottom:12px;">${escapeHtml(cmap.top_concentration_summary)}</p>` : ""}
     <div class="bullet-groups-stack">
       ${dailyBlockHtml}
       ${nonDailyBlockHtml}
@@ -613,8 +643,8 @@ export function renderWeekdayMedianChart(container, weekdayPattern, weekdaySumma
   const niceMax = niceUpperBound(maxVal * 1.15);
 
   const W = 460;
-  const H = 232;
-  const pad = { top: 28, right: 14, bottom: 30, left: 48 };
+  const H = 236;
+  const pad = { top: 30, right: 14, bottom: 32, left: 60 };
   const plotW = W - pad.left - pad.right;
   const plotH = H - pad.top - pad.bottom;
   const yScale = (val) => pad.top + plotH - (Math.max(0, Number(val || 0)) / niceMax) * plotH;
@@ -627,7 +657,11 @@ export function renderWeekdayMedianChart(container, weekdayPattern, weekdaySumma
       const y = yScale(val);
       return `
         <line x1="${pad.left}" y1="${y.toFixed(1)}" x2="${W - pad.right}" y2="${y.toFixed(1)}" stroke="var(--chart-grid)" stroke-dasharray="${t === 0 ? "0" : "3 3"}" />
-        <text x="${pad.left - 7}" y="${(y + 4).toFixed(1)}" text-anchor="end" fill="var(--chart-axis)" font-size="${isPrivacyMode() ? "8.5" : "10.5"}">${escapeHtml(formatCompactAxis(val))}</text>
+        ${svgPrivacyText(
+          `x="${pad.left - 7}" y="${(y + 4).toFixed(1)}" text-anchor="end" fill="var(--chart-axis)" font-size="12"`,
+          formatCompactAxis(val),
+          "•••"
+        )}
       `;
     })
     .join("");
@@ -649,14 +683,18 @@ export function renderWeekdayMedianChart(container, weekdayPattern, weekdaySumma
             <line x1="${(cx - 5).toFixed(1)}" y1="${yScale(q1).toFixed(1)}" x2="${(cx + 5).toFixed(1)}" y2="${yScale(q1).toFixed(1)}" stroke="var(--text-secondary)" stroke-width="1.6" />
           `
           : "";
-      const valLabelY = Math.max(12, Math.min(yTop, yScale(q3)) - 6);
+      const valLabelY = Math.max(14, Math.min(yTop, yScale(q3)) - 7);
       const shortDay = String(r.weekday_label || "").slice(0, 3);
       return `
         <g class="wd-group" data-idx="${idx}" style="cursor:pointer;">
           <rect x="${(cx - barW / 2).toFixed(1)}" y="${yTop.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" rx="5" fill="${fill}" fill-opacity="0.88" />
           ${whisker}
-          <text x="${cx.toFixed(1)}" y="${valLabelY.toFixed(1)}" text-anchor="middle" fill="${r.is_highest ? "var(--accent-terracotta-text)" : "var(--text-secondary)"}" font-size="10" font-weight="700">${escapeHtml(formatCompactAxis(med))}</text>
-          <text x="${cx.toFixed(1)}" y="${H - 9}" text-anchor="middle" fill="${r.is_highest ? "var(--text-primary)" : "var(--chart-axis)"}" font-size="11" font-weight="${r.is_highest ? "800" : "600"}">${escapeHtml(shortDay)}</text>
+          ${svgPrivacyText(
+            `x="${cx.toFixed(1)}" y="${valLabelY.toFixed(1)}" text-anchor="middle" fill="${r.is_highest ? "var(--accent-terracotta-text)" : "var(--text-secondary)"}" font-size="12" font-weight="700"`,
+            formatCompactAxis(med),
+            "••"
+          )}
+          <text x="${cx.toFixed(1)}" y="${H - 9}" text-anchor="middle" fill="${r.is_highest ? "var(--text-primary)" : "var(--chart-axis)"}" font-size="12" font-weight="${r.is_highest ? "700" : "500"}">${escapeHtml(shortDay)}</text>
         </g>
       `;
     })
@@ -685,10 +723,11 @@ export function renderWeekdayMedianChart(container, weekdayPattern, weekdaySumma
     if (!r) return;
     const rect = wrap.getBoundingClientRect();
     const xPx = Math.max(82, Math.min(rect.width - 82, clientX - rect.left));
+    const rangeRaw = `${compactRpLabel(r.q1_spent)} - ${compactRpLabel(r.q3_spent)}`;
     tip.innerHTML = `
       <div class="tip-title">${escapeHtml(r.weekday_label)} (${Number(r.sample_count || 0)} hari)</div>
-      <div>Belanja normal: <b class="num">${escapeHtml(r.median_spent_formatted || "Rp0")}</b></div>
-      <div>Rentang umum: <b class="num">${escapeHtml(compactRpLabel(r.q1_spent))} - ${escapeHtml(compactRpLabel(r.q3_spent))}</b></div>
+      <div>Belanja normal: ${tipMoney(r.median_spent_formatted || "Rp0")}</div>
+      <div>Rentang umum: ${tipMoney(rangeRaw)}</div>
     `;
     tip.hidden = false;
     tip.style.left = `${xPx}px`;
@@ -726,8 +765,8 @@ export function renderPeriodTrendsChart(container, periodTrends, savedSummary) {
   const niceMax = niceUpperBound(maxVal * 1.18);
 
   const W = 460;
-  const H = 232;
-  const pad = { top: 34, right: 16, bottom: 34, left: 50 };
+  const H = 238;
+  const pad = { top: 36, right: 16, bottom: 34, left: 60 };
   const plotW = W - pad.left - pad.right;
   const plotH = H - pad.top - pad.bottom;
   const yScale = (val) => pad.top + plotH - (Math.max(0, Number(val || 0)) / niceMax) * plotH;
@@ -741,7 +780,11 @@ export function renderPeriodTrendsChart(container, periodTrends, savedSummary) {
       const y = yScale(val);
       return `
         <line x1="${pad.left}" y1="${y.toFixed(1)}" x2="${W - pad.right}" y2="${y.toFixed(1)}" stroke="var(--chart-grid)" stroke-dasharray="${t === 0 ? "0" : "3 3"}" />
-        <text x="${pad.left - 7}" y="${(y + 4).toFixed(1)}" text-anchor="end" fill="var(--chart-axis)" font-size="${isPrivacyMode() ? "8.5" : "10.5"}">${escapeHtml(formatCompactAxis(val))}</text>
+        ${svgPrivacyText(
+          `x="${pad.left - 7}" y="${(y + 4).toFixed(1)}" text-anchor="end" fill="var(--chart-axis)" font-size="12"`,
+          formatCompactAxis(val),
+          "•••"
+        )}
       `;
     })
     .join("");
@@ -773,8 +816,8 @@ export function renderPeriodTrendsChart(container, periodTrends, savedSummary) {
         <g class="pt-group" data-idx="${idx}" style="cursor:pointer;">
           <rect x="${(cx - barW / 2).toFixed(1)}" y="${yDaily.toFixed(1)}" width="${barW.toFixed(1)}" height="${hDaily.toFixed(1)}" rx="4" fill="var(--chart-daily)" />
           <rect x="${(cx - barW / 2).toFixed(1)}" y="${yTop.toFixed(1)}" width="${barW.toFixed(1)}" height="${hNonDaily.toFixed(1)}" rx="4" fill="var(--chart-terracotta)" />
-          ${savedShort ? `<text x="${cx.toFixed(1)}" y="${Math.max(13, topMark - 10).toFixed(1)}" text-anchor="middle" fill="${savedColor}" font-size="10" font-weight="700">${escapeHtml(savedShort)}</text>` : ""}
-          <text x="${cx.toFixed(1)}" y="${H - 10}" text-anchor="middle" fill="var(--chart-axis)" font-size="10.5">${escapeHtml(String(r.period_label || "").slice(0, 12))}</text>
+          ${savedShort ? `<text x="${cx.toFixed(1)}" y="${Math.max(15, topMark - 10).toFixed(1)}" text-anchor="middle" fill="${savedColor}" font-size="12" font-weight="700">${escapeHtml(savedShort)}</text>` : ""}
+          <text x="${cx.toFixed(1)}" y="${H - 10}" text-anchor="middle" fill="var(--chart-axis)" font-size="12">${escapeHtml(String(r.period_label || "").slice(0, 12))}</text>
         </g>
       `;
     })
@@ -822,9 +865,9 @@ export function renderPeriodTrendsChart(container, periodTrends, savedSummary) {
     const xPx = Math.max(88, Math.min(rect.width - 88, clientX - rect.left));
     tip.innerHTML = `
       <div class="tip-title">${escapeHtml(r.period_label)}</div>
-      <div>Pemasukan: <b class="num">${escapeHtml(r.income_total_formatted || "Rp0")}</b></div>
-      <div>Harian: <b class="num">${escapeHtml(r.daily_spent_formatted || "Rp0")}</b></div>
-      <div>Non-Harian: <b class="num">${escapeHtml(r.non_daily_spent_formatted || "Rp0")}</b></div>
+      <div>Pemasukan: ${tipMoney(r.income_total_formatted || "Rp0")}</div>
+      <div>Harian: ${tipMoney(r.daily_spent_formatted || "Rp0")}</div>
+      <div>Non-Harian: ${tipMoney(r.non_daily_spent_formatted || "Rp0")}</div>
       <div>Status: <b>${escapeHtml(r.saved_label || "")}</b></div>
     `;
     tip.hidden = false;
@@ -858,11 +901,11 @@ export function renderNetWorthTrendChart(container, snapshots) {
   const W = Math.max(300, Math.min(740, Math.round(measured)));
   const compact = W < 520;
   const H = compact ? 250 : 270;
-  const pad = { top: 22, right: compact ? 10 : 18, bottom: 34, left: compact ? 46 : 56 };
+  const pad = { top: 24, right: compact ? 10 : 18, bottom: 34, left: 64 };
   const plotW = W - pad.left - pad.right;
   const plotH = H - pad.top - pad.bottom;
   const n = snapshots.length;
-  const labelStep = Math.max(1, Math.ceil(36 / (plotW / n)));
+  const labelStep = Math.max(1, Math.ceil(44 / (plotW / n)));
 
   const allVals = snapshots.flatMap((s) => [
     Number(s.total_assets || 0),
@@ -888,7 +931,11 @@ export function renderNetWorthTrendChart(container, snapshots) {
       const y = yScale(val);
       return `
         <line x1="${pad.left}" y1="${y}" x2="${W - pad.right}" y2="${y}" stroke="var(--chart-grid)" stroke-dasharray="${t === 0 ? "0" : "3 3"}" />
-        <text x="${pad.left - 6}" y="${y + 4}" text-anchor="end" fill="var(--chart-axis)" font-size="${isPrivacyMode() ? "8.5" : "11"}">${escapeHtml(formatCompactAxis(val))}</text>
+        ${svgPrivacyText(
+          `x="${pad.left - 6}" y="${y + 4}" text-anchor="end" fill="var(--chart-axis)" font-size="12"`,
+          formatCompactAxis(val),
+          "•••"
+        )}
       `;
     })
     .join("");
@@ -906,7 +953,7 @@ export function renderNetWorthTrendChart(container, snapshots) {
       return `
         ${barRect(cx, -barW - 1, s.total_assets, "var(--chart-daily)", "nw-bar nw-bar-asset")}
         ${barRect(cx, 1, s.total_liabilities, "var(--chart-spike)", "nw-bar nw-bar-liab")}
-        ${idx % labelStep === 0 || idx === n - 1 ? `<text x="${cx.toFixed(1)}" y="${H - 10}" text-anchor="middle" fill="var(--chart-axis)" font-size="11">${escapeHtml(s.short_label || `${String(s.month).padStart(2, "0")}/${String(s.year).slice(-2)}`)}</text>` : ""}
+        ${idx % labelStep === 0 || idx === n - 1 ? `<text x="${cx.toFixed(1)}" y="${H - 10}" text-anchor="middle" fill="var(--chart-axis)" font-size="12">${escapeHtml(s.short_label || `${String(s.month).padStart(2, "0")}/${String(s.year).slice(-2)}`)}</text>` : ""}
       `;
     })
     .join("");
@@ -964,10 +1011,10 @@ export function renderNetWorthTrendChart(container, snapshots) {
     tip.style.transform = "translate(-50%, 0)";
     tip.innerHTML = `
       <div class="tip-title">${escapeHtml(s.label)}</div>
-      <div>Total Aset: <b class="num">${escapeHtml(s.total_assets_formatted)}</b></div>
-      <div>Total Utang: <b class="num">${escapeHtml(s.total_liabilities_formatted)}</b></div>
-      <div>Kekayaan Bersih: <b class="num">${escapeHtml(s.net_worth_formatted)}</b></div>
-      <div>Pertumbuhan: <b class="num">${escapeHtml(s.mom_growth_formatted)}</b> (${escapeHtml(s.mom_delta_formatted)})</div>
+      <div>Total Aset: ${tipMoney(s.total_assets_formatted)}</div>
+      <div>Total Utang: ${tipMoney(s.total_liabilities_formatted)}</div>
+      <div>Kekayaan Bersih: ${tipMoney(s.net_worth_formatted)}</div>
+      <div>Pertumbuhan: <b class="num">${escapeHtml(s.mom_growth_formatted)}</b> (${tipMoney(s.mom_delta_formatted)})</div>
     `;
     tip.hidden = false;
     const tipW = tip.offsetWidth;
@@ -1004,21 +1051,23 @@ export function renderAssetCompositionDonut(container, comp) {
     : `<span class="proportion-seg" style="width:100%;background:var(--bg-surface-hover)"></span>`;
 
   const legend = (data.segments || [])
-    .map(
-      (s) => `
+    .map((s) => {
+      const amtRaw = compactRpLabel(s.amount);
+      const amtShown = isPrivacyMode() ? PRIVACY_MASK : amtRaw;
+      return `
       <div class="donut-legend-row">
         <span class="donut-legend-name"><span class="slider-swatch" style="background:${s.color}"></span><span>${escapeHtml(s.label)}</span></span>
-        <span class="num" style="font-weight:700;white-space:nowrap;">${Number(s.pct).toLocaleString("id-ID", { maximumFractionDigits: 1 })}% <span class="text-muted" style="font-weight:500;">(${escapeHtml(formatCompactAxis(s.amount))})</span></span>
-      </div>`
-    )
+        <span class="num" style="font-weight:700;white-space:nowrap;">${Number(s.pct).toLocaleString("id-ID", { maximumFractionDigits: 1 })}% <span class="text-muted" style="font-weight:500;">(<span data-privacy-raw="${escapeHtml(amtRaw)}" data-privacy-mask="${escapeHtml(PRIVACY_MASK)}">${escapeHtml(amtShown)}</span>)</span></span>
+      </div>`;
+    })
     .join("");
 
   container.innerHTML = `
     <div class="asset-comp">
       <div class="asset-comp-bar-wrap">
         <div class="asset-comp-total">
-          <span class="text-muted" style="font-size:0.78rem;font-weight:600;">Total Aset</span>
-          <strong class="num" style="font-size:1.1rem;">${escapeHtml(data.total_assets_formatted || compactRpLabel(data.total_assets || 0))}</strong>
+          <span class="text-muted" style="font-size:var(--fs-subhead);font-weight:600;">Total Aset</span>
+          <strong class="num" style="font-size:var(--fs-title);">${escapeHtml(data.total_assets_formatted || compactRpLabel(data.total_assets || 0))}</strong>
         </div>
         <div class="proportion-bar" role="img" aria-label="Batang proporsi komposisi aset">${barSegments}</div>
         <div class="donut-legend">${legend}</div>
@@ -1076,9 +1125,9 @@ export function renderCashFlowDiagram(container, cf) {
     .join("");
 
   const wfMeasured = container.clientWidth || 560;
-  const W = Math.max(300, Math.min(560, Math.round(wfMeasured)));
-  const H = W < 420 ? 240 : 230;
-  const pad = { top: 26, right: 6, bottom: 44, left: 6 };
+  const W = Math.max(320, Math.min(560, Math.round(wfMeasured)));
+  const H = W < 440 ? 248 : 234;
+  const pad = { top: 28, right: 8, bottom: 48, left: 8 };
   const plotW = W - pad.left - pad.right;
   const plotH = H - pad.top - pad.bottom;
   const steps = [
@@ -1099,7 +1148,7 @@ export function renderCashFlowDiagram(container, cf) {
       const x = pad.left + slot * i + (slot - bw) / 2;
       const top = Math.min(yScale(s.start), yScale(s.end));
       const h = Math.max(2, Math.abs(yScale(s.start) - yScale(s.end)));
-      const labelY = top - 6;
+      const labelY = top - 7;
       const connector =
         i < steps.length - 2
           ? `<line x1="${(x + bw).toFixed(1)}" y1="${yScale(s.end).toFixed(1)}" x2="${(x + slot).toFixed(1)}" y2="${yScale(s.end).toFixed(1)}" stroke="var(--chart-axis)" stroke-dasharray="2 3" />`
@@ -1108,11 +1157,15 @@ export function renderCashFlowDiagram(container, cf) {
       const parts = W < 440 && s.label.includes(" ") ? s.label.split(" ") : [s.label];
       const lblSvg =
         parts.length === 2
-          ? `<text x="${cx}" y="${H - 24}" text-anchor="middle" fill="var(--chart-axis)" font-size="10.5"><tspan x="${cx}" dy="0">${escapeHtml(parts[0])}</tspan><tspan x="${cx}" dy="12">${escapeHtml(parts[1])}</tspan></text>`
-          : `<text x="${cx}" y="${H - 18}" text-anchor="middle" fill="var(--chart-axis)" font-size="${W < 440 ? "10.5" : "11"}">${escapeHtml(s.label)}</text>`;
+          ? `<text x="${cx}" y="${H - 26}" text-anchor="middle" fill="var(--chart-axis)" font-size="12"><tspan x="${cx}" dy="0">${escapeHtml(parts[0])}</tspan><tspan x="${cx}" dy="14">${escapeHtml(parts[1])}</tspan></text>`
+          : `<text x="${cx}" y="${H - 18}" text-anchor="middle" fill="var(--chart-axis)" font-size="12">${escapeHtml(s.label)}</text>`;
       return `
         <rect x="${x.toFixed(1)}" y="${top.toFixed(1)}" width="${bw.toFixed(1)}" height="${h.toFixed(1)}" rx="4" fill="${s.color}" />
-        <text x="${cx}" y="${Math.max(12, labelY).toFixed(1)}" text-anchor="middle" fill="var(--text-primary)" font-size="11.5" font-weight="700">${escapeHtml(formatCompactAxis(s.value))}</text>
+        ${svgPrivacyText(
+          `x="${cx}" y="${Math.max(14, labelY).toFixed(1)}" text-anchor="middle" fill="var(--text-primary)" font-size="12" font-weight="700"`,
+          formatCompactAxis(s.value),
+          "••"
+        )}
         ${lblSvg}
         ${connector}
       `;
@@ -1151,8 +1204,8 @@ export function renderCheckupScoreGauge(container, score, status, label) {
       <svg viewBox="0 0 200 124" style="width:210px;max-width:100%;height:auto;" role="img" aria-label="Skor Cek Kesehatan Keuangan ${clamped} dari 100">
         <path d="M 22 104 A ${R} ${R} 0 0 1 178 104" fill="none" stroke="var(--bg-surface-hover)" stroke-width="18" stroke-linecap="round" />
         <path d="M 22 104 A ${R} ${R} 0 0 1 178 104" fill="none" stroke="${color}" stroke-width="18" stroke-linecap="round" stroke-dasharray="${filled.toFixed(2)} ${semiC.toFixed(2)}" />
-        <text x="100" y="88" text-anchor="middle" fill="var(--text-primary)" font-size="32" font-weight="800">${clamped}</text>
-        <text x="100" y="108" text-anchor="middle" fill="var(--text-muted)" font-size="11.5" font-weight="700">${escapeHtml(label)} (dari 100)</text>
+        <text x="100" y="88" text-anchor="middle" fill="var(--text-primary)" font-size="28" font-weight="700">${clamped}</text>
+        <text x="100" y="109" text-anchor="middle" fill="var(--text-muted)" font-size="12" font-weight="600">${escapeHtml(label)} (dari 100)</text>
       </svg>
     </div>
   `;

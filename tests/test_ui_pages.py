@@ -380,13 +380,18 @@ def test_zero_long_dashes_in_api_ui_and_docs(web_client) -> None:
         assert "\u2014" not in dumped, f"Em-dash ditemukan di respons {endpoint}"
         assert "\u2013" not in dumped, f"En-dash ditemukan di respons {endpoint}"
 
+    static_text_suffixes = {".html", ".css", ".js", ".svg", ".webmanifest", ".json", ".txt"}
     scan_paths = [
         PROJECT_ROOT / "README.md",
         PROJECT_ROOT / "render.yaml",
         PROJECT_ROOT / "services" / "google_sheets_sync.py",
         *sorted((PROJECT_ROOT / "docs").glob("*.md")),
         *sorted((PROJECT_ROOT / "web").rglob("*.py")),
-        *sorted((PROJECT_ROOT / "web" / "static").rglob("*.*")),
+        *sorted(
+            p
+            for p in (PROJECT_ROOT / "web" / "static").rglob("*.*")
+            if p.suffix.lower() in static_text_suffixes
+        ),
     ]
     for path in scan_paths:
         text = path.read_text(encoding="utf-8")
