@@ -1,7 +1,10 @@
 /* Menu 1: Ringkasan (Bento 3 Kolom, Perlu Dicek 1-Klik, & Analitik 4 Grafik Statistika) */
 
 import { api } from "../api.js";
-import { openAccountMutationsDrawer } from "../components/accountMutationsDrawer.js";
+import {
+  openAccountMutationsDrawer,
+  openIncomeDrawer,
+} from "../components/accountMutationsDrawer.js";
 import { openCategoryDetailDrawer } from "../components/categoryDrawer.js";
 import { openTransactionEditor } from "../components/editors.js";
 import {
@@ -12,9 +15,12 @@ import {
   renderWeekdayMedianChart,
 } from "../charts.js";
 import {
+  applyPrivacyMask,
   badgeClass,
   confirmDialog,
   escapeHtml,
+  formatRupiah,
+  isPrivacyMode,
   showToast,
 } from "../utils.js";
 
@@ -89,6 +95,9 @@ function renderDashboardSummaryTab(body, data, recentTxRes, rootContainer, app) 
   const ms = data.monthly_summary || {};
   const ledger = data.ledger_summary || {};
   const specialSum = data.special_budget_summary || {};
+  const pbs = data.period_balance_summary || {};
+  const incomeBySource = Array.isArray(data.income_by_source) ? data.income_by_source : [];
+  const periodIncomes = Array.isArray(data.period_incomes) ? data.period_incomes : [];
   const rich = data.rich_analytics || {};
   const dailyStats = rich.daily_stats || {};
   const dailySeries = rich.daily_series || [];
@@ -96,6 +105,10 @@ function renderDashboardSummaryTab(body, data, recentTxRes, rootContainer, app) 
   const catMap = rich.category_map || {};
   const hints = Array.isArray(data.data_check_hints) ? data.data_check_hints.slice(0, 3) : [];
   const reminders = Array.isArray(data.recurring?.reminders) ? data.recurring.reminders : [];
+
+  const validLenses = ["expense", "income", "daily", "non_daily"];
+  let activeLens = validLenses.includes(state.dashboardLens) ? state.dashboardLens : "expense";
+  state.dashboardLens = activeLens;
 
   const allAccounts = (ledger.accounts || []).filter((a) => a.is_active !== false);
   const miniWallets = allAccounts.slice(0, 4);
@@ -106,13 +119,56 @@ function renderDashboardSummaryTab(body, data, recentTxRes, rootContainer, app) 
   const periodRangeText = formatShortPeriodRange(ms);
   const daysLeftText = !data.period_exists
     ? "Atur target periode agar batas harian aktif."
-    : `${periodRangeText} · Sisa ${Number(ms.remaining_days || 0)} hari`;
+    : `${periodRangeText} | Sisa ${Number(pbs.remaining_days ?? ms.remaining_days ?? 0)} hari`;
 
   const utilPct = Math.max(0, Number(ms.budget_utilization_pct || 0));
   const utilBarPct = Math.min(100, utilPct);
   const utilFillCls = utilPct > 100 ? "is-over" : utilPct >= 85 ? "is-tight" : "";
 
+  const pbsRemVal = Number(pbs.daily_budget_remaining ?? ms.remaining_budget ?? 0);
+  const pbsIsOver = pbs.daily_budget_status === "over" || pbsRemVal < 0;
+  const pbsDaysLeft = Number(pbs.remaining_days ?? ms.remaining_days ?? 0);
+  let safeDayPillHtml = `<span class="badge badge-neutral">Belum Diatur</span>`;
+  if (data.period_exists) {
+    if (pbsDaysLeft <= 0) {
+      safeDayPillHtml = `<span class="badge badge-neutral">Periode selesai</span>`;
+    } else if (pbsIsOver) {
+      safeDayPillHtml = `<span class="badge badge-red num nowrap-val">Aman Rp0/hari</span>`;
+    } else {
+      safeDayPillHtml = `<span class="badge badge-teal num nowrap-val">Aman ${escapeHtml(pbs.safe_daily_remaining_formatted || "Rp0")}/hari</span>`;
+    }
+  }
+  const pbsRemLabel = pbsIsOver
+    ? `Lewat ${formatRupiah(Math.abs(pbsRemVal))}`
+    : `Sisa ${pbs.daily_budget_remaining_formatted || formatRupiah(pbsRemVal)}`;
+
+  const totalWalletBalFormatted = pbs.total_wallet_balance_formatted || ledger.liquid_balance_formatted || "Rp0";
+  const freeCashNum = Number(pbs.free_unallocated_cash ?? 0);
+  const freeCashFormatted = pbs.free_unallocated_cash_formatted || formatRupiah(freeCashNum);
+
   const totalSpentFormatted = catMap.total_spent_formatted || ms.total_cash_outflow_formatted || "Rp0";
+  const totalInflowNum = Number(ms.total_cash_inflow || 0);
+  const totalOutflowNum = Number(catMap.total_spent ?? ms.total_cash_outflow ?? 0);
+  const netCashNum = Number(pbs.net_cashflow ?? ms.net_cash_flow ?? totalInflowNum - totalOutflowNum);
+  const netCashFormatted = pbs.net_cashflow_formatted || ms.net_cash_flow_formatted || "Rp0";
+  const netCashStatus =
+    pbs.net_cashflow_status || (netCashNum > 0 ? "surplus" : netCashNum < 0 ? "deficit" : "even");
+  const expenseContextText =
+    netCashStatus === "surplus"
+      ? `Surplus ${netCashFormatted}`
+      : netCashStatus === "deficit"
+        ? `Defisit ${netCashFormatted}`
+        : "Arus kas seimbang";
+
+  const savedPct =
+    totalInflowNum > 0 ? Math.max(0, Math.round((netCashNum / totalInflowNum) * 100)) : 0;
+  const incomeContextText =
+    totalInflowNum > 0 && netCashNum >= 0
+      ? `Tersimpan ${savedPct}%`
+      : totalInflowNum > 0
+        ? `${periodIncomes.length} transaksi masuk`
+        : "Belum ada pemasukan";
+
   const dailySpentFormatted = catMap.daily_spent_formatted || ms.core_budget_expense_formatted || "Rp0";
   const nonDailySpentNum = Number(catMap.non_daily_spent ?? specialSum.spent_total ?? 0);
   const nonDailySpentFormatted = catMap.non_daily_spent_formatted || specialSum.spent_total_formatted || "Rp0";
@@ -120,24 +176,47 @@ function renderDashboardSummaryTab(body, data, recentTxRes, rootContainer, app) 
   const nonDailyLimitNum =
     Number(specialSum.allocated_total || 0) ||
     nonDailyCats.reduce((acc, c) => acc + Number(c.allocated || 0), 0);
-  const nonDailyLimitFormatted =
-    Number(specialSum.allocated_total || 0) > 0
-      ? specialSum.allocated_total_formatted
-      : `${nonDailyCats.length} kategori`;
 
-  let nonDailyBadge = `<span class="badge badge-neutral">Fleksibel</span>`;
-  let nonDailySub = `${nonDailyCats.length} kategori Non-Harian`;
+  let nonDailyBadgeText = "Fleksibel";
+  let nonDailyBadgeCls = "badge-neutral";
+  let nonDailySub = `${nonDailyCats.length} kategori fleksibel`;
   if (nonDailyLimitNum > 0) {
     const diff = nonDailyLimitNum - nonDailySpentNum;
-    nonDailyBadge =
-      diff < 0
-        ? `<span class="badge badge-red">Lewat</span>`
-        : `<span class="badge badge-green">Sisa</span>`;
-    nonDailySub = `Batas ${escapeHtml(nonDailyLimitFormatted)}`;
+    if (diff < 0) {
+      nonDailyBadgeText = "Lewat";
+      nonDailyBadgeCls = "badge-red";
+      nonDailySub = `Lewat ${formatRupiah(Math.abs(diff))}`;
+    } else {
+      nonDailyBadgeText = "Sisa";
+      nonDailyBadgeCls = "badge-green";
+      nonDailySub = `Sisa ${formatRupiah(diff)}`;
+    }
   }
 
-  const recentItems = (Array.isArray(recentTxRes?.items) ? recentTxRes.items : []).slice(0, 7);
+  const allRecentRaw = Array.isArray(recentTxRes?.items) ? recentTxRes.items : [];
   const periodClosed = Boolean(recentTxRes?.period_closed || data.reward?.period_closed);
+
+  const isExpenseItem = (item) => {
+    if (!item || item.entry_kind === "transfer") return false;
+    if (item.entry_kind === "income" || item.direction_sign === "+") return false;
+    return (
+      item.entity_type === "transaction" ||
+      item.entry_kind === "expense" ||
+      item.entry_kind === "special" ||
+      item.entry_kind === "reward"
+    );
+  };
+  const isNonDailyItem = (item) =>
+    Boolean(
+      item.is_non_daily ||
+        item.entry_kind === "special" ||
+        item.category_budget_scope === "special" ||
+        item.is_reward
+    );
+
+  const expenseItems = allRecentRaw.filter(isExpenseItem);
+  const dailyExpenseItems = expenseItems.filter((it) => !isNonDailyItem(it));
+  const nonDailyExpenseItems = expenseItems.filter(isNonDailyItem);
 
   const openCatDrawer = (catId) => {
     if (!catId) return;
@@ -149,9 +228,9 @@ function renderDashboardSummaryTab(body, data, recentTxRes, rootContainer, app) 
   };
 
   body.innerHTML = `
-    <!-- Baris Atas: Bento 3 Kolom -->
+    <!-- Baris Atas: Asymmetric Bento 38:62 -->
     <section class="bento-top-grid" aria-label="Ringkasan utama periode ini">
-      <!-- Kolom Kiri: Boleh Belanja Hari Ini + Dompet Mini + Batas Harian Periode -->
+      <!-- Kolom Kiri (38%): Jangkar Harian, Sisa Periode, dan Dompet Mini -->
       <article class="card bento-allowance-card">
         <div class="bento-allow-top">
           <span class="bento-card-kicker">Boleh Belanja Hari Ini</span>
@@ -171,9 +250,42 @@ function renderDashboardSummaryTab(body, data, recentTxRes, rootContainer, app) 
 
         <div class="bento-divider"></div>
 
+        <div class="bento-period-bar">
+          <div class="bento-subhead-row">
+            <span class="bento-subhead">Sisa Belanja Periode Ini</span>
+            ${safeDayPillHtml}
+          </div>
+          <div class="bento-period-rem-row">
+            <div class="bento-period-rem-val num nowrap-val ${pbsIsOver ? "text-neg" : "text-pos"}">${escapeHtml(pbsRemLabel)}</div>
+            <span class="badge ${utilPct > 100 ? "badge-red" : "badge-teal"} num nowrap-val">${escapeHtml(ms.budget_utilization_formatted || "0%")}</span>
+          </div>
+          <div class="cat-thin-track" role="progressbar" aria-valuenow="${Math.round(utilBarPct)}" aria-valuemin="0" aria-valuemax="100">
+            <div class="cat-thin-fill ${utilFillCls}" style="width:${utilBarPct.toFixed(1)}%;"></div>
+          </div>
+          <div class="bento-period-bar-meta num">
+            <span>Terpakai ${escapeHtml(pbs.daily_budget_spent_formatted || ms.core_budget_expense_formatted || "Rp0")}</span>
+            <span class="text-muted">dari ${escapeHtml(pbs.daily_budget_total_formatted || ms.monthly_budget_formatted || "Rp0")}</span>
+          </div>
+        </div>
+
+        <div class="bento-divider"></div>
+
         <div class="bento-subhead-row">
           <span class="bento-subhead">Dompet Mini</span>
           <button type="button" class="btn btn-ghost btn-xs" id="btn-dash-qa-wallets">Kelola Dompet</button>
+        </div>
+        <div class="bento-wallet-summary">
+          <div class="bento-wallet-total-row">
+            <span class="text-secondary">Total Saldo</span>
+            <strong class="num nowrap-val">${escapeHtml(totalWalletBalFormatted)}</strong>
+          </div>
+          <div class="bento-free-cash-row">
+            <div>
+              <span class="bento-free-cash-label">Uang Bebas</span>
+              <span class="bento-free-cash-hint">Belum terikat sisa Harian &amp; Non-Harian</span>
+            </div>
+            <strong class="num nowrap-val ${freeCashNum < 0 ? "text-neg" : "text-pos"}">${escapeHtml(freeCashFormatted)}</strong>
+          </div>
         </div>
         ${
           miniWallets.length
@@ -191,74 +303,48 @@ function renderDashboardSummaryTab(body, data, recentTxRes, rootContainer, app) 
               </div>`
             : `<p class="text-muted" style="font-size:0.78rem;margin:4px 0 0;">Belum ada dompet aktif. Buka Kelola Dompet untuk menambah.</p>`
         }
-
-        <div class="bento-divider"></div>
-
-        <div class="bento-period-bar">
-          <div class="bento-subhead-row">
-            <span class="bento-subhead">Batas Harian Periode Ini</span>
-            <span class="badge ${utilPct > 100 ? "badge-red" : "badge-teal"} num nowrap-val">${escapeHtml(ms.budget_utilization_formatted || "0%")}</span>
-          </div>
-          <div class="cat-thin-track" role="progressbar" aria-valuenow="${Math.round(utilBarPct)}" aria-valuemin="0" aria-valuemax="100">
-            <div class="cat-thin-fill ${utilFillCls}" style="width:${utilBarPct.toFixed(1)}%;"></div>
-          </div>
-          <div class="bento-period-bar-meta num">
-            <span>Terpakai ${escapeHtml(ms.core_budget_expense_formatted || "Rp0")}</span>
-            <span class="text-muted">dari ${escapeHtml(ms.monthly_budget_formatted || "Rp0")}</span>
-          </div>
-        </div>
       </article>
 
-      <!-- Kolom Tengah: Grid 2x2 Kartu Metrik -->
-      <div class="dash-summary-grid" aria-label="Metrik periode ini">
-        <button type="button" class="bento-metric-card is-highlight" id="btn-dash-card-expense">
-          <span class="bento-metric-label">Total Keluar</span>
-          <span class="bento-metric-val num nowrap-val">${escapeHtml(totalSpentFormatted)}</span>
-          <span class="bento-metric-sub num">Harian ${escapeHtml(dailySpentFormatted)} &middot; Non-Harian ${escapeHtml(nonDailySpentFormatted)}</span>
-        </button>
+      <!-- Kolom Kanan (62%): 4 Kartu Lensa Interaktif + Panel Grafik Lebar -->
+      <div class="bento-command-col">
+        <div class="dash-summary-grid" role="group" aria-label="Pilih lensa ringkasan">
+          <button type="button" class="bento-metric-card ${activeLens === "expense" ? "is-active is-highlight" : ""}" id="btn-dash-card-expense" data-dash-lens="expense" aria-pressed="${activeLens === "expense"}">
+            <div class="bento-metric-head">
+              <span class="bento-metric-label">Total Keluar</span>
+            </div>
+            <span class="bento-metric-val num nowrap-val">${escapeHtml(totalSpentFormatted)}</span>
+            <span class="bento-metric-sub num">${escapeHtml(expenseContextText)}</span>
+          </button>
 
-        <button type="button" class="bento-metric-card" id="btn-dash-card-income">
-          <span class="bento-metric-label">Pemasukan</span>
-          <span class="bento-metric-val num text-pos nowrap-val">${escapeHtml(ms.total_cash_inflow_formatted || "Rp0")}</span>
-          <span class="bento-metric-sub">Lihat riwayat pemasukan</span>
-        </button>
+          <button type="button" class="bento-metric-card ${activeLens === "income" ? "is-active is-highlight" : ""}" id="btn-dash-card-income" data-dash-lens="income" aria-pressed="${activeLens === "income"}">
+            <div class="bento-metric-head">
+              <span class="bento-metric-label">Pemasukan</span>
+            </div>
+            <span class="bento-metric-val num nowrap-val ${activeLens === "income" ? "" : "text-pos"}">${escapeHtml(ms.total_cash_inflow_formatted || "Rp0")}</span>
+            <span class="bento-metric-sub num">${escapeHtml(incomeContextText)}</span>
+          </button>
 
-        <button type="button" class="bento-metric-card" id="btn-dash-card-normal">
-          <span class="bento-metric-label">Belanja Normal/Hari</span>
-          <span class="bento-metric-val num nowrap-val">${escapeHtml(dailyStats.median_daily_formatted || "Rp0")}</span>
-          <span class="bento-metric-sub num">
-            ${
-              dailyStats.mean_median_divergent
-                ? `Rata-rata ${escapeHtml(dailyStats.mean_daily_formatted || "Rp0")}`
-                : "Lihat pola di Analitik"
-            }
-          </span>
-        </button>
+          <button type="button" class="bento-metric-card ${activeLens === "daily" ? "is-active is-highlight" : ""}" id="btn-dash-card-normal" data-dash-lens="daily" aria-pressed="${activeLens === "daily"}">
+            <div class="bento-metric-head">
+              <span class="bento-metric-label">Harian</span>
+              <span class="badge badge-neutral">Normal/hari</span>
+            </div>
+            <span class="bento-metric-val num nowrap-val">${escapeHtml(dailyStats.median_daily_formatted || "Rp0")}</span>
+            <span class="bento-metric-sub num">Total Harian ${escapeHtml(dailySpentFormatted)}</span>
+          </button>
 
-        <button type="button" class="bento-metric-card" id="btn-dash-card-special">
-          <div class="bento-metric-head">
-            <span class="bento-metric-label">Non-Harian</span>
-            ${nonDailyBadge}
-          </div>
-          <span class="bento-metric-val num nowrap-val">${escapeHtml(nonDailySpentFormatted)}</span>
-          <span class="bento-metric-sub num">${nonDailySub}</span>
-        </button>
+          <button type="button" class="bento-metric-card ${activeLens === "non_daily" ? "is-active is-highlight" : ""}" id="btn-dash-card-special" data-dash-lens="non_daily" aria-pressed="${activeLens === "non_daily"}">
+            <div class="bento-metric-head">
+              <span class="bento-metric-label">Non-Harian</span>
+              <span class="badge ${nonDailyBadgeCls}">${escapeHtml(nonDailyBadgeText)}</span>
+            </div>
+            <span class="bento-metric-val num nowrap-val">${escapeHtml(nonDailySpentFormatted)}</span>
+            <span class="bento-metric-sub num">${escapeHtml(nonDailySub)}</span>
+          </button>
+        </div>
+
+        <article class="card bento-pace-card" id="dash-lens-chart-card"></article>
       </div>
-
-      <!-- Kolom Kanan: Grafik Laju Belanja Periode Ini -->
-      <article class="card bento-pace-card">
-        <div class="card-title-row" style="margin-bottom:8px;">
-          <div>
-            <h2>Laju Belanja Periode Ini</h2>
-            <p class="text-muted" style="font-size:0.78rem;margin:2px 0 0;">Bandingkan belanja Harian dengan garis rencana ideal.</p>
-          </div>
-        </div>
-        <div id="dash-burnup-compact-slot"></div>
-        ${proj.projection_message ? `<p class="chart-note">${escapeHtml(proj.projection_message)}</p>` : ""}
-        <div class="bento-pace-footer">
-          <button type="button" class="btn btn-subtle btn-sm btn-block" id="btn-dash-open-analytics">Lihat Analitik Lengkap</button>
-        </div>
-      </article>
     </section>
 
     <!-- Blok Kondisional: Pengingat Tagihan Rutin -->
@@ -334,9 +420,438 @@ function renderDashboardSummaryTab(body, data, recentTxRes, rootContainer, app) 
         : ""
     }
 
-    <!-- Baris Bawah: 2 Kolom (Terpakai vs Rencana + Aktivitas Terakhir) -->
+    <!-- Baris Bawah: Rincian & Daftar Transaksi Sesuai Lensa Aktif -->
     <section class="section-block bento-bottom-grid">
-      <article class="card" id="dashboard-categories-unified">
+      <article class="card" id="dashboard-categories-unified"></article>
+      <article class="card" id="dashboard-recent-tx-card"></article>
+    </section>
+  `;
+
+  const chartCardEl = body.querySelector("#dash-lens-chart-card");
+  const bottomLeftEl = body.querySelector("#dashboard-categories-unified");
+  const bottomRightEl = body.querySelector("#dashboard-recent-tx-card");
+
+  function renderTransactionListMarkup(items, emptyTitle, emptyMsg) {
+    const sliced = items.slice(0, 8);
+    if (!sliced.length) {
+      return `
+        <div class="empty-state" style="padding:20px 14px;">
+          <h3>${escapeHtml(emptyTitle)}</h3>
+          <p style="margin-bottom:0;">${escapeHtml(emptyMsg)}</p>
+        </div>
+      `;
+    }
+    return `
+      <div class="list-stack">
+        ${sliced
+          .map((item, idx) => {
+            const titleText = item.description || item.category_name || "Transaksi";
+            const nonDaily = isNonDailyItem(item);
+            const canOpenEdit =
+              !periodClosed &&
+              !item.is_deleted &&
+              item.entity_type === "transaction" &&
+              !item.split_bill_id &&
+              item.editable !== false;
+            return `
+              <button type="button" class="recent-tx-row" data-lens-tx-idx="${idx}" ${canOpenEdit ? 'data-can-edit="1"' : ""}>
+                <div class="list-row-main">
+                  <div class="list-row-title">
+                    <span>${escapeHtml(titleText)}</span>
+                    ${nonDaily ? '<span class="badge badge-terracotta">Non-Harian</span>' : ""}
+                  </div>
+                  <div class="list-row-sub">
+                    ${escapeHtml(item.date_label || "")}
+                    ${item.category_name ? ` &middot; ${escapeHtml(item.category_name)}` : ""}
+                    ${item.account_name ? ` &middot; ${escapeHtml(item.account_name)}` : ""}
+                  </div>
+                </div>
+                <span class="tx-amount num nowrap-val">${escapeHtml(item.amount_formatted || "Rp0")}</span>
+              </button>
+            `;
+          })
+          .join("")}
+      </div>
+    `;
+  }
+
+  function wireTxRows(items, fallbackKind) {
+    bottomRightEl.querySelectorAll("[data-lens-tx-idx]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const item = items[Number(btn.dataset.lensTxIdx)];
+        if (!item) return;
+        if (btn.dataset.canEdit === "1") {
+          openTransactionEditor(item, {
+            state,
+            onSaved: () => app.refreshAll(),
+          });
+        } else {
+          app.navigate("transactions", { txSubTab: "history", txKind: fallbackKind });
+        }
+      });
+    });
+  }
+
+  function renderLensPanels(lens) {
+    activeLens = validLenses.includes(lens) ? lens : "expense";
+    state.dashboardLens = activeLens;
+
+    body.querySelectorAll("[data-dash-lens]").forEach((btn) => {
+      const isActive = btn.dataset.dashLens === activeLens;
+      btn.classList.toggle("is-active", isActive);
+      btn.classList.toggle("is-highlight", isActive);
+      btn.setAttribute("aria-pressed", isActive ? "true" : "false");
+      if (btn.dataset.dashLens === "income") {
+        const valSpan = btn.querySelector(".bento-metric-val");
+        if (valSpan) valSpan.classList.toggle("text-pos", !isActive);
+      }
+    });
+
+    if (activeLens === "income") {
+      const maxBarBase = Math.max(1, totalInflowNum, totalOutflowNum);
+      const inBarW = Math.min(100, (totalInflowNum / maxBarBase) * 100);
+      const outBarW = Math.min(100, (totalOutflowNum / maxBarBase) * 100);
+      const maxSourceAmt = Math.max(
+        1,
+        ...incomeBySource.map((s) => Number(s.total || 0))
+      );
+
+      chartCardEl.innerHTML = `
+        <div class="card-title-row" style="margin-bottom:10px;">
+          <div>
+            <h2>Sumber Pemasukan</h2>
+            <p class="text-muted" style="font-size:0.78rem;margin:2px 0 0;">Sebaran uang masuk periode ini dibanding total keluar.</p>
+          </div>
+          <button type="button" class="btn btn-primary btn-xs" id="btn-lens-add-income">+ Pemasukan</button>
+        </div>
+        <div class="lens-compare-strip">
+          <div class="lens-compare-item">
+            <div class="lens-compare-head num">
+              <span>Total Masuk</span>
+              <strong class="text-pos">${escapeHtml(ms.total_cash_inflow_formatted || "Rp0")}</strong>
+            </div>
+            <div class="cat-thin-track"><div class="cat-thin-fill" style="width:${inBarW.toFixed(1)}%;"></div></div>
+          </div>
+          <div class="lens-compare-item">
+            <div class="lens-compare-head num">
+              <span>Total Keluar</span>
+              <strong>${escapeHtml(totalSpentFormatted)}</strong>
+            </div>
+            <div class="cat-thin-track"><div class="cat-thin-fill is-nondaily" style="width:${outBarW.toFixed(1)}%;"></div></div>
+          </div>
+          <div class="lens-compare-net num">
+            <span class="text-secondary">${netCashStatus === "deficit" ? "Defisit" : netCashStatus === "surplus" ? "Surplus" : "Selisih"}</span>
+            <strong class="${netCashStatus === "deficit" ? "text-neg" : "text-pos"}">${escapeHtml(netCashFormatted)}</strong>
+          </div>
+        </div>
+        ${
+          incomeBySource.length
+            ? `<div class="lens-bar-list">
+                ${incomeBySource
+                  .map((src) => {
+                    const widthPct = Math.min(100, (Number(src.total || 0) / maxSourceAmt) * 100);
+                    return `
+                      <div class="lens-bar-row">
+                        <div class="lens-bar-head">
+                          <span class="bullet-name">${escapeHtml(src.source)} <span class="bullet-count">${Number(src.count || 0)}x</span></span>
+                          <span class="bullet-val num"><strong>${escapeHtml(src.total_formatted)}</strong> <span class="text-muted">(${Number(src.pct || 0).toLocaleString("id-ID", { maximumFractionDigits: 1 })}%)</span></span>
+                        </div>
+                        <div class="bullet-track">
+                          <div class="bullet-fill is-daily" style="width:${widthPct.toFixed(1)}%;"></div>
+                        </div>
+                      </div>
+                    `;
+                  })
+                  .join("")}
+              </div>`
+            : `<div class="empty-state" style="padding:20px 14px;">
+                <h3>Belum ada pemasukan periode ini</h3>
+                <p style="margin-bottom:0;">Klik tombol + Pemasukan untuk mencatat gaji, bonus, atau sumber uang masuk lainnya.</p>
+              </div>`
+        }
+      `;
+      chartCardEl.querySelector("#btn-lens-add-income")?.addEventListener("click", () => {
+        openIncomeDrawer({
+          accounts: allAccounts,
+          state,
+          onSaved: () => app.refreshAll(),
+        });
+      });
+
+      bottomLeftEl.innerHTML = `
+        <div class="card-title-row">
+          <div>
+            <h2>Rincian Sumber Pemasukan</h2>
+            <p class="text-muted" style="font-size:0.78rem;margin:2px 0 0;">Ringkasan pemasukan per sumber diurutkan dari terbesar.</p>
+          </div>
+        </div>
+        ${
+          incomeBySource.length
+            ? `<div class="list-stack">
+                ${incomeBySource
+                  .map(
+                    (src) => `
+                  <div class="list-row" style="padding:10px 12px;">
+                    <div class="list-row-main">
+                      <div class="list-row-title">
+                        <span>${escapeHtml(src.source)}</span>
+                        <span class="badge badge-neutral num">${Number(src.count || 0)}x</span>
+                      </div>
+                      <div class="list-row-sub num">${Number(src.pct || 0).toLocaleString("id-ID", { maximumFractionDigits: 1 })}% dari total pemasukan</div>
+                    </div>
+                    <strong class="tx-amount num text-pos nowrap-val">+${escapeHtml(src.total_formatted)}</strong>
+                  </div>
+                `
+                  )
+                  .join("")}
+              </div>`
+            : `<div class="empty-state" style="padding:20px 14px;">
+                <h3>Belum ada rincian sumber</h3>
+                <p style="margin-bottom:0;">Rincian tiap sumber akan muncul setelah pemasukan dicatat.</p>
+              </div>`
+        }
+      `;
+
+      bottomRightEl.innerHTML = `
+        <div class="card-title-row">
+          <div>
+            <h2>Pemasukan Periode Ini</h2>
+            <p class="text-muted" style="font-size:0.78rem;margin:2px 0 0;">Daftar uang masuk terbaru pada periode aktif.</p>
+          </div>
+          <button type="button" class="btn btn-ghost btn-xs bento-head-link" id="btn-dash-see-all-tx">Buka halaman penuh -&gt;</button>
+        </div>
+        ${
+          periodIncomes.length
+            ? `<div class="list-stack">
+                ${periodIncomes
+                  .map(
+                    (inc, idx) => `
+                  <button type="button" class="recent-tx-row" data-lens-income-idx="${idx}">
+                    <div class="list-row-main">
+                      <div class="list-row-title">
+                        <span>${escapeHtml(inc.source || "Pemasukan")}</span>
+                      </div>
+                      <div class="list-row-sub">
+                        ${escapeHtml(inc.date_label || "")}
+                        ${inc.account_name ? ` &middot; ${escapeHtml(inc.account_name)}` : ""}
+                        ${inc.notes ? ` &middot; ${escapeHtml(inc.notes)}` : ""}
+                      </div>
+                    </div>
+                    <span class="tx-amount num text-pos nowrap-val">+${escapeHtml(inc.amount_formatted || "Rp0")}</span>
+                  </button>
+                `
+                  )
+                  .join("")}
+              </div>`
+            : `<div class="empty-state" style="padding:20px 14px;">
+                <h3>Belum ada pemasukan</h3>
+                <p style="margin-bottom:0;">Gunakan tombol + Pemasukan untuk mulai mencatat uang masuk.</p>
+              </div>`
+        }
+      `;
+      bottomRightEl.querySelector("#btn-dash-see-all-tx")?.addEventListener("click", () => {
+        app.navigate("transactions", { txSubTab: "history", txKind: "income" });
+      });
+      bottomRightEl.querySelectorAll("[data-lens-income-idx]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const inc = periodIncomes[Number(btn.dataset.lensIncomeIdx)];
+          if (!inc) return;
+          if (!periodClosed) {
+            openIncomeDrawer({
+              accounts: allAccounts,
+              income: inc,
+              state,
+              onSaved: () => app.refreshAll(),
+            });
+          } else {
+            app.navigate("transactions", { txSubTab: "history", txKind: "income" });
+          }
+        });
+      });
+    } else if (activeLens === "daily") {
+      chartCardEl.innerHTML = `
+        <div class="card-title-row" style="margin-bottom:8px;">
+          <div>
+            <h2>Pola Belanja Harian</h2>
+            <p class="text-muted" style="font-size:0.78rem;margin:2px 0 0;">Garis arah kebiasaan, batas belanja normal, dan penanda hari lonjakan.</p>
+          </div>
+          <button type="button" class="btn btn-subtle btn-xs" id="btn-dash-open-analytics">Lihat Analitik Lengkap</button>
+        </div>
+        <div id="dash-daily-pattern-slot"></div>
+      `;
+      renderDailyPatternChart(
+        chartCardEl.querySelector("#dash-daily-pattern-slot"),
+        dailySeries,
+        dailyStats
+      );
+      chartCardEl.querySelector("#btn-dash-open-analytics")?.addEventListener("click", () => {
+        state.dashboardTab = "analytics";
+        renderDashboardView(rootContainer, app);
+      });
+
+      bottomLeftEl.innerHTML = `
+        <div class="card-title-row">
+          <div>
+            <h2>Kategori Harian</h2>
+            <p class="text-muted" style="font-size:0.78rem;margin:2px 0 0;">Progres kategori Harian terhadap rencana. Ketuk untuk lihat transaksinya.</p>
+          </div>
+          <button type="button" class="btn btn-subtle btn-xs" id="btn-cat-adjust-planner">Atur Budget</button>
+        </div>
+        <div id="dash-cat-bullet-slot"></div>
+      `;
+      renderCategoryBulletSection(
+        bottomLeftEl.querySelector("#dash-cat-bullet-slot"),
+        catMap,
+        [],
+        { onSelectCategory: openCatDrawer, showTopTransactions: false, scopeFilter: "daily" }
+      );
+      bottomLeftEl.querySelector("#btn-cat-adjust-planner")?.addEventListener("click", () => {
+        app.navigate("budget", { budgetSubTab: "planner" });
+      });
+
+      bottomRightEl.innerHTML = `
+        <div class="card-title-row">
+          <div>
+            <h2>Belanja Harian Terbaru</h2>
+            <p class="text-muted" style="font-size:0.78rem;margin:2px 0 0;">8 belanja Harian terbaru periode ini.</p>
+          </div>
+          <button type="button" class="btn btn-ghost btn-xs bento-head-link" id="btn-dash-see-all-tx">Buka halaman penuh -&gt;</button>
+        </div>
+        ${renderTransactionListMarkup(
+          dailyExpenseItems,
+          "Belum ada belanja Harian",
+          "Tekan tombol + Catat untuk mencatat belanja harian pertamamu."
+        )}
+      `;
+      bottomRightEl.querySelector("#btn-dash-see-all-tx")?.addEventListener("click", () => {
+        app.navigate("transactions", { txSubTab: "history", txKind: "expense" });
+      });
+      wireTxRows(dailyExpenseItems.slice(0, 8), "expense");
+    } else if (activeLens === "non_daily") {
+      const maxNd = Math.max(
+        1,
+        ...nonDailyCats.map((c) => Math.max(Number(c.spent || 0), Number(c.allocated || 0)))
+      );
+      chartCardEl.innerHTML = `
+        <div class="card-title-row" style="margin-bottom:10px;">
+          <div>
+            <h2>Progres Non-Harian</h2>
+            <p class="text-muted" style="font-size:0.78rem;margin:2px 0 0;">Target dibanding pemakaian per kategori Non-Harian.</p>
+          </div>
+          <button type="button" class="btn btn-subtle btn-xs" id="btn-lens-adjust-nondaily">Atur Budget</button>
+        </div>
+        <div class="lens-free-cash-strip">
+          <span>Uang Bebas tersedia</span>
+          <strong class="num nowrap-val ${freeCashNum < 0 ? "text-neg" : "text-pos"}">${escapeHtml(freeCashFormatted)}</strong>
+        </div>
+        ${
+          nonDailyCats.length
+            ? `<div class="lens-bar-list">
+                ${nonDailyCats
+                  .map((c) => {
+                    const spent = Number(c.spent || 0);
+                    const alloc = Number(c.allocated || 0);
+                    const fillW = Math.min(100, (spent / maxNd) * 100);
+                    const tickPos = alloc > 0 ? Math.min(100, (alloc / maxNd) * 100) : null;
+                    const stCls =
+                      c.status === "over" ? "badge-red" : c.status === "safe" ? "badge-green" : "badge-neutral";
+                    const fillCls = c.status === "over" ? "is-over" : "is-nondaily";
+                    return `
+                      <button type="button" class="bullet-row is-clickable" data-lens-nd-cat="${c.category_id || ""}">
+                        <div class="bullet-row-head">
+                          <span class="bullet-name">
+                            ${escapeHtml(c.category_name)}
+                            <span class="badge ${stCls}">${escapeHtml(c.status_label || "Fleksibel")}</span>
+                          </span>
+                          <span class="bullet-val num">
+                            <strong>${escapeHtml(c.spent_formatted || "Rp0")}</strong>
+                            <span class="text-muted">${alloc > 0 ? ` / ${escapeHtml(c.allocated_formatted)}` : ""}</span>
+                          </span>
+                        </div>
+                        <div class="bullet-track">
+                          <div class="bullet-fill ${fillCls}" style="width:${fillW.toFixed(1)}%;"></div>
+                          ${tickPos !== null ? `<span class="bullet-target-tick" style="left:${tickPos.toFixed(1)}%;"></span>` : ""}
+                        </div>
+                      </button>
+                    `;
+                  })
+                  .join("")}
+              </div>`
+            : `<div class="empty-state" style="padding:20px 14px;">
+                <h3>Belum ada kategori Non-Harian</h3>
+                <p style="margin-bottom:0;">Ubah tipe kategori di Pengaturan atau Atur Budget untuk memantau pengeluaran Non-Harian.</p>
+              </div>`
+        }
+      `;
+      chartCardEl.querySelector("#btn-lens-adjust-nondaily")?.addEventListener("click", () => {
+        app.navigate("budget", { budgetSubTab: "planner" });
+      });
+      chartCardEl.querySelectorAll("[data-lens-nd-cat]").forEach((btn) => {
+        btn.addEventListener("click", () => openCatDrawer(Number(btn.dataset.lensNdCat)));
+      });
+
+      bottomLeftEl.innerHTML = `
+        <div class="card-title-row">
+          <div>
+            <h2>Kategori Non-Harian</h2>
+            <p class="text-muted" style="font-size:0.78rem;margin:2px 0 0;">Ketuk kategori untuk melihat rincian transaksinya.</p>
+          </div>
+          <button type="button" class="btn btn-subtle btn-xs" id="btn-cat-adjust-planner">Atur Budget</button>
+        </div>
+        <div id="dash-cat-bullet-slot"></div>
+      `;
+      renderCategoryBulletSection(
+        bottomLeftEl.querySelector("#dash-cat-bullet-slot"),
+        catMap,
+        [],
+        { onSelectCategory: openCatDrawer, showTopTransactions: false, scopeFilter: "non_daily" }
+      );
+      bottomLeftEl.querySelector("#btn-cat-adjust-planner")?.addEventListener("click", () => {
+        app.navigate("budget", { budgetSubTab: "planner" });
+      });
+
+      bottomRightEl.innerHTML = `
+        <div class="card-title-row">
+          <div>
+            <h2>Transaksi Non-Harian</h2>
+            <p class="text-muted" style="font-size:0.78rem;margin:2px 0 0;">Daftar pengeluaran Non-Harian periode ini.</p>
+          </div>
+          <button type="button" class="btn btn-ghost btn-xs bento-head-link" id="btn-dash-see-all-tx">Buka halaman penuh -&gt;</button>
+        </div>
+        ${renderTransactionListMarkup(
+          nonDailyExpenseItems,
+          "Belum ada transaksi Non-Harian",
+          "Pengeluaran di kategori Non-Harian atau yang ditandai di luar jatah hari ini akan tampil di sini."
+        )}
+      `;
+      bottomRightEl.querySelector("#btn-dash-see-all-tx")?.addEventListener("click", () => {
+        app.navigate("transactions", { txSubTab: "history", txKind: "non_daily" });
+      });
+      wireTxRows(nonDailyExpenseItems.slice(0, 8), "non_daily");
+    } else {
+      chartCardEl.innerHTML = `
+        <div class="card-title-row" style="margin-bottom:8px;">
+          <div>
+            <h2>Laju Belanja Periode Ini</h2>
+            <p class="text-muted" style="font-size:0.78rem;margin:2px 0 0;">Bandingkan belanja Harian dengan garis rencana ideal.</p>
+          </div>
+          <button type="button" class="btn btn-subtle btn-xs" id="btn-dash-open-analytics">Lihat Analitik Lengkap</button>
+        </div>
+        <div id="dash-burnup-compact-slot"></div>
+        ${proj.projection_message ? `<p class="chart-note">${escapeHtml(proj.projection_message)}</p>` : ""}
+      `;
+      renderPeriodBurnUpChart(
+        chartCardEl.querySelector("#dash-burnup-compact-slot"),
+        dailySeries,
+        proj,
+        { periodExists: Boolean(data.period_exists), compact: false, totalBudget: Number(ms.monthly_budget || 0) }
+      );
+      chartCardEl.querySelector("#btn-dash-open-analytics")?.addEventListener("click", () => {
+        state.dashboardTab = "analytics";
+        renderDashboardView(rootContainer, app);
+      });
+
+      bottomLeftEl.innerHTML = `
         <div class="card-title-row">
           <div>
             <h2>Terpakai vs Rencana</h2>
@@ -345,88 +860,53 @@ function renderDashboardSummaryTab(body, data, recentTxRes, rootContainer, app) 
           <button type="button" class="btn btn-subtle btn-xs" id="btn-cat-adjust-planner">Atur Budget</button>
         </div>
         <div id="dash-cat-bullet-slot"></div>
-      </article>
+      `;
+      renderCategoryBulletSection(
+        bottomLeftEl.querySelector("#dash-cat-bullet-slot"),
+        catMap,
+        [],
+        { onSelectCategory: openCatDrawer, showTopTransactions: false, scopeFilter: "all" }
+      );
+      bottomLeftEl.querySelector("#btn-cat-adjust-planner")?.addEventListener("click", () => {
+        app.navigate("budget", { budgetSubTab: "planner" });
+      });
 
-      <article class="card" id="dashboard-recent-tx-card">
+      bottomRightEl.innerHTML = `
         <div class="card-title-row">
           <div>
-            <h2>Aktivitas Terakhir</h2>
-            <p class="text-muted" style="font-size:0.78rem;margin:2px 0 0;">Transaksi terbaru periode ini tanpa bunga/biaya otomatis.</p>
+            <h2>Pengeluaran Terakhir</h2>
+            <p class="text-muted" style="font-size:0.78rem;margin:2px 0 0;">8 pengeluaran terbaru periode ini tanpa bunga/biaya otomatis.</p>
           </div>
-          <button type="button" class="btn btn-ghost btn-xs" id="btn-dash-see-all-tx">Lihat semua</button>
+          <button type="button" class="btn btn-ghost btn-xs bento-head-link" id="btn-dash-see-all-tx">Buka halaman penuh -&gt;</button>
         </div>
-        ${
-          recentItems.length
-            ? `<div class="list-stack">
-                ${recentItems
-                  .map((item, idx) => {
-                    const titleText =
-                      item.entry_kind === "transfer"
-                        ? item.route_label || `${item.from_account_name || ""} ke ${item.to_account_name || ""}`
-                        : item.description || item.category_name || "Transaksi";
-                    const isTransfer = item.entry_kind === "transfer";
-                    const isIncome = item.direction_sign === "+";
-                    const isNonDaily = Boolean(item.is_non_daily || item.entry_kind === "special" || item.category_budget_scope === "special" || item.is_reward);
-                    const amtClass = isTransfer ? "tx-amount-transfer" : isIncome ? "text-pos" : "";
-                    const amtPrefix = isTransfer ? "" : isIncome ? "+" : "";
-                    const canOpenEdit =
-                      !periodClosed &&
-                      !item.is_deleted &&
-                      item.entity_type === "transaction" &&
-                      !item.split_bill_id &&
-                      item.editable !== false;
-                    return `
-                  <button type="button" class="recent-tx-row" data-recent-idx="${idx}" ${canOpenEdit ? 'data-can-edit="1"' : ""}>
-                    <div class="list-row-main">
-                      <div class="list-row-title">
-                        <span>${escapeHtml(titleText)}</span>
-                        ${isNonDaily ? '<span class="badge badge-terracotta">Non-Harian</span>' : ""}
-                      </div>
-                      <div class="list-row-sub">
-                        ${escapeHtml(item.date_label || "")}
-                        ${item.category_name && !isTransfer && !isIncome ? ` &middot; ${escapeHtml(item.category_name)}` : ""}
-                        ${item.account_name ? ` &middot; ${escapeHtml(item.account_name)}` : ""}
-                      </div>
-                    </div>
-                    <span class="tx-amount num nowrap-val ${amtClass}">${amtPrefix}${escapeHtml(item.amount_formatted || "Rp0")}</span>
-                  </button>
-                `;
-                  })
-                  .join("")}
-              </div>`
-            : `<div class="empty-state" style="padding:20px 14px;">
-                <h3>Belum ada aktivitas</h3>
-                <p style="margin-bottom:0;">Tekan tombol + Catat untuk mencatat transaksi pertamamu.</p>
-              </div>`
-        }
-      </article>
-    </section>
-  `;
+        ${renderTransactionListMarkup(
+          expenseItems,
+          "Belum ada pengeluaran",
+          "Tekan tombol + Catat untuk mencatat transaksi pertamamu."
+        )}
+      `;
+      bottomRightEl.querySelector("#btn-dash-see-all-tx")?.addEventListener("click", () => {
+        app.navigate("transactions", { txSubTab: "history", txKind: "expense" });
+      });
+      wireTxRows(expenseItems.slice(0, 8), "expense");
+    }
 
-  // Wire Bento actions
+    if (isPrivacyMode()) {
+      applyPrivacyMask(body);
+    }
+  }
+
+  // Wire primary anchor actions
   body.querySelector("#btn-bento-quick-add")?.addEventListener("click", () => app.openQuickAdd());
   body.querySelector("#btn-bento-transfer")?.addEventListener("click", () => app.openQuickAdd({ initialTab: "transfer" }));
   body.querySelector("#btn-hero-planner")?.addEventListener("click", () => app.navigate("budget", { budgetSubTab: "planner" }));
-  body.querySelector("#btn-cat-adjust-planner")?.addEventListener("click", () => app.navigate("budget", { budgetSubTab: "planner" }));
   body.querySelector("#btn-dash-qa-wallets")?.addEventListener("click", () => app.navigate("wallets", { walletSubTab: "accounts" }));
-  body.querySelector("#btn-dash-see-all-tx")?.addEventListener("click", () => app.navigate("transactions", { txSubTab: "history", txKind: "all" }));
 
-  body.querySelector("#btn-dash-card-expense")?.addEventListener("click", () => {
-    app.navigate("transactions", { txSubTab: "history", txKind: "expense" });
-  });
-  body.querySelector("#btn-dash-card-income")?.addEventListener("click", () => {
-    app.navigate("transactions", { txSubTab: "history", txKind: "income" });
-  });
-  body.querySelector("#btn-dash-card-normal")?.addEventListener("click", () => {
-    state.dashboardTab = "analytics";
-    renderDashboardView(rootContainer, app);
-  });
-  body.querySelector("#btn-dash-card-special")?.addEventListener("click", () => {
-    app.navigate("budget", { budgetSubTab: "planner" });
-  });
-  body.querySelector("#btn-dash-open-analytics")?.addEventListener("click", () => {
-    state.dashboardTab = "analytics";
-    renderDashboardView(rootContainer, app);
+  // Wire interactive in-place lens cards
+  body.querySelectorAll("[data-dash-lens]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      renderLensPanels(btn.dataset.dashLens);
+    });
   });
 
   body.querySelectorAll("[data-dash-acc-mutasi]").forEach((btn) => {
@@ -523,34 +1003,7 @@ function renderDashboardSummaryTab(body, data, recentTxRes, rootContainer, app) 
     });
   });
 
-  body.querySelectorAll("[data-recent-idx]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const item = recentItems[Number(btn.dataset.recentIdx)];
-      if (!item) return;
-      if (btn.dataset.canEdit === "1") {
-        openTransactionEditor(item, {
-          state,
-          onSaved: () => app.refreshAll(),
-        });
-      } else {
-        app.navigate("transactions", { txSubTab: "history", txKind: "all" });
-      }
-    });
-  });
-
-  renderPeriodBurnUpChart(
-    body.querySelector("#dash-burnup-compact-slot"),
-    dailySeries,
-    proj,
-    { periodExists: Boolean(data.period_exists), compact: true, totalBudget: Number(ms.monthly_budget || 0) }
-  );
-
-  renderCategoryBulletSection(
-    body.querySelector("#dash-cat-bullet-slot"),
-    catMap,
-    [],
-    { onSelectCategory: openCatDrawer, showTopTransactions: false }
-  );
+  renderLensPanels(activeLens);
 }
 
 function renderDashboardAnalyticsTab(body, data, rootContainer, app) {

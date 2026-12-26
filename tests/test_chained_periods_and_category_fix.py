@@ -14,7 +14,9 @@ from services.budget_service import BudgetControlService
 from services.google_sheets_sync import (
     REASON_TABS_MAP,
     TAB_BUDGET_ALLOC,
+    TAB_REIMBURSEMENTS,
     TAB_SETTINGS,
+    TAB_SPLIT_BILLS,
     pull_from_sheets,
     push_to_sheets,
 )
@@ -42,7 +44,12 @@ def test_deleted_categories_do_not_resurrect_after_sheets_sync(
 ) -> None:
     """Kategori terhapus ikut bersih di Alokasi_Budget dan tidak hidup lagi saat pull."""
     tc, db_file = client
-    assert REASON_TABS_MAP["delete_category"] == (TAB_SETTINGS, TAB_BUDGET_ALLOC)
+    assert REASON_TABS_MAP["delete_category"] == (
+        TAB_SETTINGS,
+        TAB_BUDGET_ALLOC,
+        TAB_REIMBURSEMENTS,
+        TAB_SPLIT_BILLS,
+    )
 
     def ensure_cat(name: str, scope: str = "daily") -> dict:
         cats = tc.get("/api/settings").json()["categories"]

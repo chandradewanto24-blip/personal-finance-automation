@@ -1,6 +1,6 @@
 /* Grafik SVG responsif tanpa CDN untuk Ringkasan, Analitik, dan Kekayaan */
 
-import { escapeHtml, formatCompactAxis, formatRupiah } from "./utils.js";
+import { escapeHtml, formatCompactAxis, formatRupiah, isPrivacyMode } from "./utils.js";
 
 function emptyChartHtml(title, subtitle) {
   return `
@@ -88,13 +88,14 @@ export function renderPeriodBurnUpChart(
   const yScale = (val) => pad.top + plotH - (Math.max(0, Number(val || 0)) / niceMax) * plotH;
 
   const ticks = compact ? [0, 0.5, 1] : [0, 0.25, 0.5, 0.75, 1];
+  const yAxisFont = isPrivacyMode() ? "8.5" : compact ? "10" : "11";
   const gridLines = ticks
     .map((t) => {
       const val = Math.round(niceMax * t);
       const y = yScale(val);
       return `
         <line x1="${pad.left}" y1="${y.toFixed(1)}" x2="${(W - pad.right).toFixed(1)}" y2="${y.toFixed(1)}" stroke="var(--chart-grid)" stroke-dasharray="${t === 0 ? "0" : "3 3"}" />
-        <text x="${pad.left - 7}" y="${(y + 4).toFixed(1)}" text-anchor="end" fill="var(--chart-axis)" font-size="${compact ? "10" : "11"}">${escapeHtml(formatCompactAxis(val))}</text>
+        <text x="${pad.left - 7}" y="${(y + 4).toFixed(1)}" text-anchor="end" fill="var(--chart-axis)" font-size="${yAxisFont}">${escapeHtml(formatCompactAxis(val))}</text>
       `;
     })
     .join("");
@@ -269,7 +270,7 @@ export function renderDailyPatternChart(container, dailySeries, dailyStats) {
       const y = yScale(val);
       return `
         <line x1="${pad.left}" y1="${y.toFixed(1)}" x2="${W - pad.right}" y2="${y.toFixed(1)}" stroke="var(--chart-grid)" stroke-dasharray="${t === 0 ? "0" : "3 3"}" />
-        <text x="${pad.left - 8}" y="${(y + 4).toFixed(1)}" text-anchor="end" fill="var(--chart-axis)" font-size="11">${escapeHtml(formatCompactAxis(val))}</text>
+        <text x="${pad.left - 8}" y="${(y + 4).toFixed(1)}" text-anchor="end" fill="var(--chart-axis)" font-size="${isPrivacyMode() ? "8.5" : "11"}">${escapeHtml(formatCompactAxis(val))}</text>
       `;
     })
     .join("");
@@ -397,7 +398,7 @@ export function renderCategoryBulletSection(
   container,
   categoryMap,
   topTransactions,
-  { onSelectCategory = null, showTopTransactions = true } = {}
+  { onSelectCategory = null, showTopTransactions = true, scopeFilter = "all" } = {}
 ) {
   if (!container) return;
   const cmap = categoryMap || {};
@@ -405,11 +406,27 @@ export function renderCategoryBulletSection(
   const nonDailyCats = Array.isArray(cmap.non_daily_categories) ? cmap.non_daily_categories : [];
   const topList = Array.isArray(topTransactions) ? topTransactions : [];
 
-  if (dailyCats.length === 0 && nonDailyCats.length === 0) {
-    container.innerHTML = emptyChartHtml(
-      "Belum ada pengeluaran kategori",
-      "Catat pengeluaran pertama supaya pembagian Harian dan Non-Harian langsung terlihat."
-    );
+  const showDaily = scopeFilter === "all" || scopeFilter === "daily";
+  const showNonDaily = scopeFilter === "all" || scopeFilter === "non_daily";
+
+  if (
+    (scopeFilter === "all" && dailyCats.length === 0 && nonDailyCats.length === 0) ||
+    (scopeFilter === "daily" && dailyCats.length === 0) ||
+    (scopeFilter === "non_daily" && nonDailyCats.length === 0)
+  ) {
+    const emptyTitle =
+      scopeFilter === "daily"
+        ? "Belum ada pengeluaran Harian"
+        : scopeFilter === "non_daily"
+          ? "Belum ada pengeluaran Non-Harian"
+          : "Belum ada pengeluaran kategori";
+    const emptySub =
+      scopeFilter === "daily"
+        ? "Catat belanja harian pertamamu supaya progres kategori Harian tampil di sini."
+        : scopeFilter === "non_daily"
+          ? "Tambahkan kategori Non-Harian atau catat pengeluaran Non-Harian untuk melihat progresnya."
+          : "Catat pengeluaran pertama supaya pembagian Harian dan Non-Harian langsung terlihat.";
+    container.innerHTML = emptyChartHtml(emptyTitle, emptySub);
     return;
   }
 
@@ -532,9 +549,8 @@ export function renderCategoryBulletSection(
       `
       : "";
 
-  container.innerHTML = `
-    ${cmap.top_concentration_summary ? `<p class="chart-note" style="margin-top:0;margin-bottom:14px;">${escapeHtml(cmap.top_concentration_summary)}</p>` : ""}
-    <div class="bullet-groups-stack">
+  const dailyBlockHtml = showDaily
+    ? `
       <div class="bullet-subblock">
         <div class="bullet-group-head">
           <h3>Harian</h3>
@@ -542,7 +558,11 @@ export function renderCategoryBulletSection(
         </div>
         <div class="bullet-list">${renderDailyRows()}</div>
       </div>
+    `
+    : "";
 
+  const nonDailyBlockHtml = showNonDaily
+    ? `
       <div class="bullet-subblock">
         <div class="bullet-group-head">
           <h3>Non-Harian</h3>
@@ -550,7 +570,14 @@ export function renderCategoryBulletSection(
         </div>
         <div class="bullet-list">${renderNonDailyRows()}</div>
       </div>
+    `
+    : "";
 
+  container.innerHTML = `
+    ${scopeFilter === "all" && cmap.top_concentration_summary ? `<p class="chart-note" style="margin-top:0;margin-bottom:14px;">${escapeHtml(cmap.top_concentration_summary)}</p>` : ""}
+    <div class="bullet-groups-stack">
+      ${dailyBlockHtml}
+      ${nonDailyBlockHtml}
       ${topHtml}
     </div>
   `;
@@ -600,7 +627,7 @@ export function renderWeekdayMedianChart(container, weekdayPattern, weekdaySumma
       const y = yScale(val);
       return `
         <line x1="${pad.left}" y1="${y.toFixed(1)}" x2="${W - pad.right}" y2="${y.toFixed(1)}" stroke="var(--chart-grid)" stroke-dasharray="${t === 0 ? "0" : "3 3"}" />
-        <text x="${pad.left - 7}" y="${(y + 4).toFixed(1)}" text-anchor="end" fill="var(--chart-axis)" font-size="10.5">${escapeHtml(formatCompactAxis(val))}</text>
+        <text x="${pad.left - 7}" y="${(y + 4).toFixed(1)}" text-anchor="end" fill="var(--chart-axis)" font-size="${isPrivacyMode() ? "8.5" : "10.5"}">${escapeHtml(formatCompactAxis(val))}</text>
       `;
     })
     .join("");
@@ -714,7 +741,7 @@ export function renderPeriodTrendsChart(container, periodTrends, savedSummary) {
       const y = yScale(val);
       return `
         <line x1="${pad.left}" y1="${y.toFixed(1)}" x2="${W - pad.right}" y2="${y.toFixed(1)}" stroke="var(--chart-grid)" stroke-dasharray="${t === 0 ? "0" : "3 3"}" />
-        <text x="${pad.left - 7}" y="${(y + 4).toFixed(1)}" text-anchor="end" fill="var(--chart-axis)" font-size="10.5">${escapeHtml(formatCompactAxis(val))}</text>
+        <text x="${pad.left - 7}" y="${(y + 4).toFixed(1)}" text-anchor="end" fill="var(--chart-axis)" font-size="${isPrivacyMode() ? "8.5" : "10.5"}">${escapeHtml(formatCompactAxis(val))}</text>
       `;
     })
     .join("");
@@ -861,7 +888,7 @@ export function renderNetWorthTrendChart(container, snapshots) {
       const y = yScale(val);
       return `
         <line x1="${pad.left}" y1="${y}" x2="${W - pad.right}" y2="${y}" stroke="var(--chart-grid)" stroke-dasharray="${t === 0 ? "0" : "3 3"}" />
-        <text x="${pad.left - 6}" y="${y + 4}" text-anchor="end" fill="var(--chart-axis)" font-size="11">${escapeHtml(formatCompactAxis(val))}</text>
+        <text x="${pad.left - 6}" y="${y + 4}" text-anchor="end" fill="var(--chart-axis)" font-size="${isPrivacyMode() ? "8.5" : "11"}">${escapeHtml(formatCompactAxis(val))}</text>
       `;
     })
     .join("");

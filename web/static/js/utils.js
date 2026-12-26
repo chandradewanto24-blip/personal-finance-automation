@@ -190,6 +190,9 @@ export function formatSignedRupiah(amount) {
 }
 
 export function formatCompactAxis(amount) {
+  if (typeof document !== "undefined" && isPrivacyMode()) {
+    return PRIVACY_MASK;
+  }
   const num = Number(amount) || 0;
   const abs = Math.abs(num);
   const sign = num < 0 ? "-" : "";
@@ -471,6 +474,125 @@ export function toggleTheme() {
   return next;
 }
 
+/* Mode Privasi Saldo ala m-Banking */
+const PRIVACY_KEY = "pfa_privacy_mode";
+export const PRIVACY_MASK = "Rp \u2022\u2022\u2022\u2022\u2022\u2022";
+const privacyOrigTextMap = new WeakMap();
+const privacyMaskedTextMap = new WeakMap();
+let privacyMaskingActive = false;
+
+const RUPIAH_TEXT_RE = /[+-]?Rp\.?\s*[+-]?\d[\d.,]*(?:(?:jt|rb)\b)?/gi;
+const SVG_COMPACT_MONEY_RE = /(^|\s)[+-]?\d[\d.,]*(?:jt|rb)\b/gi;
+const PRIVACY_SKIP_TAGS = new Set(["SCRIPT", "STYLE", "INPUT", "TEXTAREA", "SELECT", "OPTION"]);
+
+export function isPrivacyMode() {
+  if (typeof document === "undefined") return false;
+  const attr = document.documentElement.dataset.privacy;
+  if (attr === "on") return true;
+  if (attr === "off") return false;
+  try {
+    return localStorage.getItem(PRIVACY_KEY) === "1";
+  } catch (_err) {
+    return false;
+  }
+}
+
+export function maskMoneyText(text, { isSvgText = false } = {}) {
+  if (typeof text !== "string" || !text) return text;
+  let result = text.replace(RUPIAH_TEXT_RE, PRIVACY_MASK);
+  if (isSvgText) {
+    result = result.replace(SVG_COMPACT_MONEY_RE, `$1${PRIVACY_MASK}`);
+  }
+  return result;
+}
+
+export function applyPrivacyMode(enabled) {
+  const on = Boolean(enabled);
+  const root = document.documentElement;
+  root.dataset.privacy = on ? "on" : "off";
+  try {
+    localStorage.setItem(PRIVACY_KEY, on ? "1" : "0");
+  } catch (_err) {
+    // Abaikan jika penyimpanan browser dibatasi
+  }
+  const btn = document.getElementById("btn-privacy-toggle");
+  const eyeOpen = document.getElementById("privacy-icon-eye");
+  const eyeOff = document.getElementById("privacy-icon-eye-off");
+  if (eyeOpen) eyeOpen.hidden = on;
+  if (eyeOff) eyeOff.hidden = !on;
+  if (btn) {
+    btn.classList.toggle("is-privacy-on", on);
+    btn.setAttribute("aria-pressed", on ? "true" : "false");
+    const label = on ? "Tampilkan saldo dan nominal" : "Sembunyikan saldo dan nominal";
+    btn.setAttribute("aria-label", label);
+    btn.setAttribute("title", on ? "Mode Privasi Aktif (klik untuk tampilkan)" : "Mode Privasi Saldo");
+  }
+  return on;
+}
+
+export function initPrivacyMode() {
+  let saved = false;
+  try {
+    saved = localStorage.getItem(PRIVACY_KEY) === "1";
+  } catch (_err) {
+    saved = false;
+  }
+  return applyPrivacyMode(saved);
+}
+
+export function togglePrivacyMode() {
+  return applyPrivacyMode(!isPrivacyMode());
+}
+
+function shouldSkipPrivacyNode(node) {
+  let cur = node.parentElement;
+  while (cur) {
+    if (PRIVACY_SKIP_TAGS.has(cur.tagName)) return true;
+    if (cur.isContentEditable || cur.hasAttribute("data-privacy-ignore")) return true;
+    cur = cur.parentElement;
+  }
+  return false;
+}
+
+export function applyPrivacyMask(rootEl = document.body) {
+  if (!rootEl || typeof document === "undefined" || privacyMaskingActive) return;
+  const hide = isPrivacyMode();
+  privacyMaskingActive = true;
+  try {
+    const walker = document.createTreeWalker(rootEl, NodeFilter.SHOW_TEXT);
+    let node = walker.nextNode();
+    while (node) {
+      if (!shouldSkipPrivacyNode(node)) {
+        if (hide) {
+          const isSvgText = Boolean(
+            node.parentElement && node.parentElement.namespaceURI === "http://www.w3.org/2000/svg"
+          );
+          const raw = node.nodeValue || "";
+          const base =
+            privacyOrigTextMap.has(node) && raw === privacyMaskedTextMap.get(node)
+              ? privacyOrigTextMap.get(node)
+              : raw;
+          const masked = maskMoneyText(base, { isSvgText });
+          if (masked !== base) {
+            privacyOrigTextMap.set(node, base);
+            privacyMaskedTextMap.set(node, masked);
+            if (raw !== masked) {
+              node.nodeValue = masked;
+            }
+          }
+        } else if (privacyOrigTextMap.has(node)) {
+          node.nodeValue = privacyOrigTextMap.get(node);
+          privacyOrigTextMap.delete(node);
+          privacyMaskedTextMap.delete(node);
+        }
+      }
+      node = walker.nextNode();
+    }
+  } finally {
+    privacyMaskingActive = false;
+  }
+}
+
 /* Toast Notification + Undo */
 export function showToast(message, { type = "success", actionLabel = null, onAction = null, duration = 3600 } = {}) {
   const container = document.getElementById("toast-container");
@@ -550,6 +672,9 @@ export function openDrawer({ title, subtitle = "", html = "", onMount = null, on
 
   if (typeof onMount === "function") {
     onMount(bodyEl);
+  }
+  if (isPrivacyMode()) {
+    applyPrivacyMask(panel);
   }
 }
 

@@ -40,6 +40,7 @@ from web.deps import (
     sanitize_payload,
     serialize_account,
     serialize_category,
+    serialize_income,
     serialize_kpi,
     serialize_ledger_summary,
     serialize_locked_pocket,
@@ -670,6 +671,112 @@ def get_dashboard(
         y, m, as_of_date=ref_date, rich_analytics=rich_analytics
     )
 
+    raw_period_incomes = service.list_period_incomes(y, m, include_deleted=False)
+    active_period_incomes = [
+        inc
+        for inc in raw_period_incomes
+        if not inc.is_deleted
+        and p_start_dt <= inc.entry_date <= p_end_dt
+        and (
+            ms.period_status == "past"
+            or (ms.period_status == "current" and inc.entry_date <= ref_date)
+        )
+    ]
+    active_period_incomes.sort(key=lambda i: (i.entry_date, i.id or 0), reverse=True)
+    period_incomes_payload = [serialize_income(i) for i in active_period_incomes]
+
+    inc_source_totals: dict[str, Decimal] = {}
+    inc_source_counts: dict[str, int] = {}
+    for inc in active_period_incomes:
+        src_label = (inc.source or "").strip() or "Lainnya"
+        inc_source_totals[src_label] = inc_source_totals.get(src_label, Decimal("0.00")) + to_money_decimal(inc.amount)
+        inc_source_counts[src_label] = inc_source_counts.get(src_label, 0) + 1
+    total_income_grouped_d = sum(inc_source_totals.values(), Decimal("0.00"))
+    income_by_source_payload = [
+        {
+            "source": src_label,
+            "total": to_money_number(amt_d),
+            "total_formatted": format_rupiah(amt_d),
+            "pct": (
+                round(float((amt_d * Decimal("100")) / total_income_grouped_d), 1)
+                if total_income_grouped_d > Decimal("0.00")
+                else 0.0
+            ),
+            "count": inc_source_counts[src_label],
+        }
+        for src_label, amt_d in sorted(
+            inc_source_totals.items(),
+            key=lambda kv: (-kv[1], kv[0].lower()),
+        )
+    ]
+
+    daily_budget_total_d = to_money_decimal(monthly_budget_display)
+    daily_budget_spent_d = to_money_decimal(ms.core_budget_expense)
+    daily_budget_remaining_d = daily_budget_total_d - daily_budget_spent_d
+    daily_budget_status = "over" if daily_budget_remaining_d < Decimal("0.00") else "safe"
+    if ms.period_status == "past":
+        pbs_remaining_days = 0
+    elif ms.period_status == "future":
+        pbs_remaining_days = active_days_val
+    else:
+        eff_today = max(p_start_dt, ref_date)
+        pbs_remaining_days = (
+            max(1, min(active_days_val, (p_end_dt - eff_today).days + 1))
+            if eff_today <= p_end_dt
+            else 0
+        )
+    safe_daily_remaining_d = max(
+        Decimal("0.00"),
+        daily_budget_remaining_d / Decimal(max(1, pbs_remaining_days)),
+    )
+    total_inflow_d = to_money_decimal(ms.total_cash_inflow)
+    total_all_spent_d = to_money_decimal(ms.total_cash_outflow)
+    net_cashflow_d = total_inflow_d - total_all_spent_d
+    net_cashflow_status = (
+        "surplus"
+        if net_cashflow_d > Decimal("0.00")
+        else ("deficit" if net_cashflow_d < Decimal("0.00") else "even")
+    )
+    total_wallet_balance_d = (
+        to_money_decimal(snapshot.ledger_summary.liquid_balance)
+        if snapshot.ledger_summary is not None
+        else Decimal("0.00")
+    )
+    non_daily_remaining_total_d = sum(
+        (
+            max(Decimal("0.00"), to_money_decimal(item["allocated_amount"]) - to_money_decimal(item["spent_amount"]))
+            for item in category_allocations_payload
+            if item["budget_scope"] == "special" and to_money_decimal(item["allocated_amount"]) > Decimal("0.00")
+        ),
+        Decimal("0.00"),
+    )
+    free_unallocated_cash_d = (
+        total_wallet_balance_d
+        - max(Decimal("0.00"), daily_budget_remaining_d)
+        - max(Decimal("0.00"), non_daily_remaining_total_d)
+    )
+    period_balance_summary = {
+        "daily_budget_total": to_money_number(daily_budget_total_d),
+        "daily_budget_total_formatted": format_rupiah(daily_budget_total_d),
+        "daily_budget_spent": to_money_number(daily_budget_spent_d),
+        "daily_budget_spent_formatted": format_rupiah(daily_budget_spent_d),
+        "daily_budget_remaining": to_money_number(daily_budget_remaining_d),
+        "daily_budget_remaining_formatted": format_rupiah(daily_budget_remaining_d),
+        "daily_budget_status": daily_budget_status,
+        "remaining_days": int(pbs_remaining_days),
+        "safe_daily_remaining": to_money_number(safe_daily_remaining_d),
+        "safe_daily_remaining_formatted": format_rupiah(safe_daily_remaining_d),
+        "net_cashflow": to_money_number(net_cashflow_d),
+        "net_cashflow_formatted": format_signed_rupiah(net_cashflow_d),
+        "net_cashflow_status": net_cashflow_status,
+        "total_wallet_balance": to_money_number(total_wallet_balance_d),
+        "total_wallet_balance_formatted": format_rupiah(total_wallet_balance_d),
+        "non_daily_remaining_total": to_money_number(non_daily_remaining_total_d),
+        "non_daily_remaining_total_formatted": format_rupiah(non_daily_remaining_total_d),
+        "free_unallocated_cash": to_money_number(free_unallocated_cash_d),
+        "free_unallocated_cash_formatted": format_rupiah(free_unallocated_cash_d),
+    }
+
     return sanitize_payload(
         {
             "period": serialize_period(bp, exists=period_exists),
@@ -713,6 +820,9 @@ def get_dashboard(
             "category_allocations": category_allocations_payload,
             "unified_categories": unified_categories,
             "special_budget_summary": special_budget_summary,
+            "period_balance_summary": period_balance_summary,
+            "income_by_source": income_by_source_payload,
+            "period_incomes": period_incomes_payload,
             "locked_pockets": [serialize_locked_pocket(p) for p in locked_pockets],
             "monthly_summary": monthly_summary_payload,
             "ledger_summary": ledger_payload,

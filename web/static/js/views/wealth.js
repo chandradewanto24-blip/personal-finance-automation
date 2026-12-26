@@ -369,7 +369,7 @@ function renderNetWorthTab(body, data, app) {
           <div class="comp-seg-invest" style="width:${nw.investment_share_pct}%;"></div>
           <div class="comp-seg-fixed" style="width:${nw.fixed_share_pct}%;"></div>
         </div>
-        <div class="hero-meta-row" style="margin-top:8px;font-size:0.76rem;color:rgba(255,255,255,0.85);">
+        <div class="hero-meta-row text-secondary" style="margin-top:8px;font-size:0.76rem;">
           <span>Aset Kas ${nw.cash_share_pct}% (${escapeHtml(nw.cash_assets_formatted)})</span>
           <span>Investasi ${nw.investment_share_pct}% (${escapeHtml(nw.investment_assets_formatted)})</span>
           <span>Aset Tetap ${nw.fixed_share_pct}% (${escapeHtml(nw.fixed_assets_formatted)})</span>

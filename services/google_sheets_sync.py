@@ -374,7 +374,7 @@ REASON_TABS_MAP: dict[str, tuple[str, ...]] = {
     "recurring_record": (TAB_SUMMARY, TAB_CALENDAR, TAB_TRANSACTIONS, TAB_ACCOUNTS, TAB_SETTINGS, TAB_LOCKED_POCKETS),
     "create_category": (TAB_SETTINGS,),
     "update_category": (TAB_SETTINGS, TAB_TRANSACTIONS),
-    "delete_category": (TAB_SETTINGS, TAB_BUDGET_ALLOC),
+    "delete_category": (TAB_SETTINGS, TAB_BUDGET_ALLOC, TAB_REIMBURSEMENTS, TAB_SPLIT_BILLS),
     "category_keywords": (TAB_SETTINGS,),
     "update_transaction_category": (TAB_SUMMARY, TAB_CALENDAR, TAB_TRANSACTIONS, TAB_ACCOUNTS),
     "locked_pocket": (TAB_LOCKED_POCKETS, TAB_SUMMARY),
@@ -421,6 +421,18 @@ def resolve_tabs_for_reason(reason: str | None) -> tuple[str, ...]:
     if not reason:
         return ALL_TABS
     return REASON_TABS_MAP.get(reason, ALL_TABS)
+
+
+def _parse_deleted_categories_json(raw: str | None) -> set[str]:
+    if not raw or not str(raw).strip():
+        return set()
+    try:
+        parsed = json.loads(str(raw))
+    except (ValueError, TypeError):
+        return set()
+    if not isinstance(parsed, list):
+        return set()
+    return {str(item).strip().lower() for item in parsed if str(item).strip()}
 
 
 def _get_debounce_seconds(override: float | None = None) -> float:
@@ -1279,6 +1291,10 @@ def _build_sheet_payloads(
         settings_rows.append([SECTION_META_MARKER])
         settings_rows.append(["Kunci", "Nilai"])
         settings_rows.append(["sandbox_mode", sandbox_mode])
+        deleted_cats_sorted = sorted(service.get_deleted_categories())
+        settings_rows.append(
+            ["deleted_categories", json.dumps(deleted_cats_sorted, ensure_ascii=False)]
+        )
         if ai_override:
             settings_rows.append(["gemini_model_override", ai_override])
         settings_rows.append(
@@ -2964,21 +2980,31 @@ def pull_from_sheets(
                         _clear_postgres_operational_tables()
 
 
-                    # 1. Sinkronisasi Kategori
+                    # 1. Sinkronisasi Kategori & Gabung Daftar Hitam
+                    local_deleted_cats = svc.get_deleted_categories()
+                    sheets_deleted_cats = _parse_deleted_categories_json(meta_map.get("deleted_categories"))
+                    deleted_categories: set[str] = local_deleted_cats | sheets_deleted_cats
+
                     existing_cats = {c.name.lower(): c for c in svc.list_categories(active_only=False)}
                     if parsed_categories:
                         parsed_cat_names_lower = {
                             cat_info["name"].strip().lower()
                             for cat_info in parsed_categories
                             if str(cat_info.get("name") or "").strip()
+                            and cat_info["name"].strip().lower() not in deleted_categories
                         }
                         for lower_name, local_cat in list(existing_cats.items()):
-                            if lower_name not in parsed_cat_names_lower and local_cat.id is not None:
+                            if (
+                                (lower_name not in parsed_cat_names_lower or lower_name in deleted_categories)
+                                and local_cat.id is not None
+                            ):
                                 svc.category_repo.delete(int(local_cat.id))
                                 existing_cats.pop(lower_name, None)
 
                         for cat_info in parsed_categories:
-                            lower = cat_info["name"].lower()
+                            lower = cat_info["name"].strip().lower()
+                            if not lower or lower in deleted_categories:
+                                continue
                             scope_val = "special" if cat_info.get("budget_scope") == "special" else "daily"
                             if lower in existing_cats and existing_cats[lower].id is not None:
                                 svc.update_category(
@@ -3003,6 +3029,8 @@ def pull_from_sheets(
                         )
                     elif not existing_cats:
                         for default_name, _ in DEFAULT_CATEGORIES:
+                            if default_name.strip().lower() in deleted_categories:
+                                continue
                             svc.create_category(default_name)
 
                     synced_cats_by_lower: dict[str, int] = {
@@ -3021,16 +3049,19 @@ def pull_from_sheets(
                         for kw_info in parsed_keywords:
                             kw_text = kw_info["keyword"].strip().lower()
                             target_cname = kw_info["category_name"].strip()
+                            target_lower = target_cname.lower()
                             if not kw_text or not target_cname:
                                 continue
-                            cid = kw_cat_map.get(target_cname.lower())
+                            if target_lower in deleted_categories:
+                                continue
+                            cid = kw_cat_map.get(target_lower)
                             if cid is None:
                                 if parsed_categories:
                                     continue
                                 created_kw_cat = svc.create_category(target_cname)
                                 assert created_kw_cat.id is not None
                                 cid = int(created_kw_cat.id)
-                                kw_cat_map[target_cname.lower()] = cid
+                                kw_cat_map[target_lower] = cid
                             svc.keyword_repo.upsert(kw_text, cid)
 
                     # 2. Sinkronisasi Target Budget (semua dibuat terbuka dulu agar transaksi bulan tutup bisa masuk)
@@ -3089,6 +3120,17 @@ def pull_from_sheets(
                         assert created_cat.id is not None
                         cat_map[key] = int(created_cat.id)
                         return cat_map[key]
+
+                    def _resolve_optional_category_id(name: str) -> int | None:
+                        clean = _clean_text(name)
+                        if not clean:
+                            return None
+                        key = clean.lower()
+                        if key in deleted_categories:
+                            return None
+                        if parsed_categories:
+                            return synced_cats_by_lower.get(key)
+                        return _ensure_category_id(clean)
 
                     def _ensure_account_id(name: str, *, required: bool = False) -> int | None:
                         clean = _clean_text(name)
@@ -3200,7 +3242,15 @@ def pull_from_sheets(
                                     }
                                 )
                             else:
-                                cat_id = _ensure_category_id(entry["category"])
+                                raw_cat_name = _clean_text(entry["category"])
+                                raw_cat_lower = raw_cat_name.lower()
+                                if (
+                                    (raw_cat_lower and raw_cat_lower in deleted_categories and raw_cat_lower not in synced_cats_by_lower)
+                                    or (not raw_cat_lower and "lainnya" in deleted_categories and "lainnya" not in synced_cats_by_lower)
+                                ):
+                                    cat_id = synced_cats_by_lower.get("lainnya") or cat_map.get("lainnya")
+                                else:
+                                    cat_id = _ensure_category_id(entry["category"])
                                 acc_id = _ensure_account_id(entry["primary_account"], required=False)
                                 pocket_id = _ensure_pocket_id(entry.get("locked_pocket_name", ""))
                                 svc.record_expense(
@@ -3210,6 +3260,7 @@ def pull_from_sheets(
                                     description=entry["description"],
                                     is_reward=bool(entry["is_reward"]),
                                     is_complete=True,
+                                    require_category=cat_id is not None,
                                     account_id=acc_id,
                                     locked_pocket_id=pocket_id,
                                 )
@@ -3232,8 +3283,10 @@ def pull_from_sheets(
                     if svc.planner_repo is not None:
                         allocs_by_ym: dict[tuple[int, int], list[BudgetAllocation]] = {}
                         for al in parsed_allocs:
+                            al_key = _clean_text(al["category"]).lower()
+                            if not al_key or al_key in deleted_categories:
+                                continue
                             if parsed_categories:
-                                al_key = _clean_text(al["category"]).lower()
                                 cat_id_opt = synced_cats_by_lower.get(al_key)
                                 if cat_id_opt is None:
                                     continue
@@ -3304,7 +3357,7 @@ def pull_from_sheets(
                     if svc.split_bill_repo is not None:
                         for sb_entry in parsed_splits:
                             try:
-                                cat_id = _ensure_category_id(sb_entry["category"]) if sb_entry["category"] else None
+                                cat_id = _resolve_optional_category_id(sb_entry["category"])
                                 acc_id = (
                                     _ensure_account_id(sb_entry["account_name"], required=True)
                                     if sb_entry["payer_type"] == "self"
@@ -3364,7 +3417,7 @@ def pull_from_sheets(
                                         else matched_entry.account_id
                                     )
                                     sync_cat_id = (
-                                        _ensure_category_id(r_entry["category"])
+                                        _resolve_optional_category_id(r_entry["category"])
                                         if r_entry["category"]
                                         else matched_entry.category_id
                                     )
@@ -3397,7 +3450,7 @@ def pull_from_sheets(
                                         )
 
                                 if matched_entry is None:
-                                    cat_id = _ensure_category_id(r_entry["category"]) if r_entry["category"] else None
+                                    cat_id = _resolve_optional_category_id(r_entry["category"])
                                     # Jangan pernah mengarang rekening fiktif "Dompet Utama" jika account_name kosong
                                     acc_id = _ensure_account_id(r_entry["account_name"], required=False)
                                     has_payments = bool(r_entry.get("payments"))
@@ -3715,7 +3768,11 @@ def pull_from_sheets(
                                         if matched_tx is not None and matched_tx.id is not None:
                                             linked_tx_id = int(matched_tx.id)
                                         else:
-                                            fee_cat_id = _ensure_category_id("Tagihan")
+                                            fee_cat_id = (
+                                                _resolve_optional_category_id("Tagihan")
+                                                or synced_cats_by_lower.get("tagihan & utilitas")
+                                                or synced_cats_by_lower.get("lainnya")
+                                            )
                                             created_fee_tx = svc.transaction_repo.create(
                                                 Transaction(
                                                     id=None,
@@ -3788,11 +3845,7 @@ def pull_from_sheets(
                         tpl_id_by_name: dict[str, int] = {}
                         for t_info in parsed_rec_templates:
                             try:
-                                cat_id = (
-                                    _ensure_category_id(t_info["category_name"])
-                                    if t_info["category_name"]
-                                    else None
-                                )
+                                cat_id = _resolve_optional_category_id(t_info["category_name"])
                                 acc_id = (
                                     _ensure_account_id(t_info["account_name"], required=False)
                                     if t_info["account_name"]
@@ -3875,6 +3928,21 @@ def pull_from_sheets(
                         set_sandbox_mode(resolved_db, target_mode)
                     else:
                         svc.set_sandbox_mode(target_mode)
+
+                    # 7. Sapu bersih kategori terhapus yang tidak terpakai & simpan daftar hitam
+                    for local_cat in svc.list_categories(active_only=False):
+                        if (
+                            local_cat.id is not None
+                            and local_cat.name.strip().lower() in deleted_categories
+                            and svc.category_repo.count_usage(int(local_cat.id)) == 0
+                        ):
+                            svc.category_repo.delete(int(local_cat.id))
+                    svc.save_deleted_categories(deleted_categories)
+                    svc.settings_repo.upsert(
+                        "categories_seeded",
+                        "1",
+                        description="Penanda bahwa kategori bawaan sudah pernah diinisialisasi.",
+                    )
 
                     if refresh_derived_tabs:
                         derived_payloads = _build_sheet_payloads(svc, as_of_date=as_of_date, tabs=derived_tabs)

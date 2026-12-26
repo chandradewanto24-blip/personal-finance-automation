@@ -28,7 +28,7 @@ const MUTATION_TYPE_LABELS = [
   { value: "reward", label: "Reward" },
   { value: "income", label: "Pemasukan" },
   { value: "transfer", label: "Transfer" },
-  { value: "locked", label: "Pos Terkunci" },
+  { value: "locked", label: "Non-Harian" },
   { value: "settlement", label: "Utang & Piutang" },
   { value: "wealth", label: "Kekayaan & Target" },
   { value: "reconciliation", label: "Samakan dengan Bank" },
@@ -358,7 +358,7 @@ export async function openAccountMutationsDrawer({
                     <span class="sep">|</span>
                     <span class="${Number(res.free_amount || 0) < 0 ? "text-neg" : "text-pos"}">Bebas ${escapeHtml(res.free_amount_formatted)}</span>
                   </div>`
-                : `<div class="text-muted" style="font-size:0.75rem;margin-top:4px;">Tidak ada Pos Terkunci yang tertaut</div>`
+                : `<div class="text-muted" style="font-size:0.75rem;margin-top:4px;">Tidak ada catatan Non-Harian yang tertaut</div>`
             }
           </div>
           <div class="mutasi-quick-actions">
