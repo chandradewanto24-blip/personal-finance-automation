@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import json
 import re
+import struct
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from PIL import Image
 
 from web.main import create_app
 
@@ -129,13 +129,19 @@ def test_png_icons_valid_solid_rgb_dimensions() -> None:
         "icon-192.png": (192, 192),
         "icon-512.png": (512, 512),
     }
+    png_signature = b"\x89PNG\r\n\x1a\n"
     for filename, size in expected.items():
         path = ICONS_DIR / filename
         assert path.exists(), f"{filename} belum dibuat"
-        with Image.open(path) as img:
-            assert img.format == "PNG"
-            assert img.mode == "RGB"
-            assert img.size == size
+        data = path.read_bytes()
+        assert data.startswith(png_signature), f"{filename} bukan file PNG valid"
+        assert data[12:16] == b"IHDR", f"{filename} tidak memiliki header IHDR valid"
+        width, height = struct.unpack(">II", data[16:24])
+        bit_depth = data[24]
+        color_type = data[25]
+        assert (width, height) == size, f"{filename} berdimensi {width}x{height}, seharusnya {size}"
+        assert bit_depth == 8, f"{filename} bit depth {bit_depth}, seharusnya 8"
+        assert color_type == 2, f"{filename} color type {color_type}, seharusnya 2 (RGB solid)"
 
 
 def test_apple_hig_typography_scale_css_vars_and_no_long_dashes() -> None:
