@@ -111,6 +111,14 @@
   --wallet-savings: #0F766E;
   --wallet-reward: #C2410C;
 
+  /* Skala tipografi 6 tangga Apple iOS HIG (lantai minimum 12px, puncak maksimum 28px) */
+  --fs-caption: 0.75rem;
+  --fs-subhead: 0.8125rem;
+  --fs-body: 0.875rem;
+  --fs-headline: 0.9375rem;
+  --fs-title: 1.25rem;
+  --fs-hero: 1.75rem;
+
   /* Radius terukur, tipografi, dan ukuran shell */
   --radius-sm: 10px;
   --radius-md: 12px;
@@ -123,6 +131,16 @@
   --target-size-desktop: 36px;
   --target-size-mobile: 44px;
   --motion-fast: 140ms;
+}
+
+@media (max-width: 1023px) {
+  :root,
+  [data-theme="light"],
+  [data-theme="dark"] {
+    --fs-title: 1.125rem;
+    --fs-hero: 1.625rem;
+    --topbar-height: 52px;
+  }
 }
 
 [data-theme="dark"] {

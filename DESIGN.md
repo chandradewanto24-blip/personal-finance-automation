@@ -20,11 +20,24 @@ Dial: ENERGY 1 / RHYTHM 2 / MOTION 1
 - **Dark Anchor Pill (`#1C2120` light / `#E8ECEA` dark)**: High-contrast active pill in the Top Pill Nav and `+ Catat` action creates a clear focal anchor without flooding the whole chrome with bright emerald.
 - **Top Pill Navigation on Desktop (`>= 1024px`)**: Replacing the wide 240px left sidebar with a single clean horizontal header frees full width for the 3-column summary Bento and side-by-side statistical charts.
 - **Bottom Bar with Central `+` FAB on Mobile (`<= 1023px`)**: Keeping primary navigation within thumb reach and elevating quick entry to the center button cuts friction when logging expenses on a phone (`>= 44px` tap targets, `16px` input font).
-- **Typography (`Plus Jakarta Sans` + Tabular Numerals)**: Clean humanist proportions keep Indonesian daily copy friendly and legible while mandatory `font-variant-numeric: tabular-nums` aligns Rupiah figures vertically across lists, bullets, and chart tooltips.
-- **Measured Border Radii**: `18px` on primary cards distinguishes major containers from `12px` inner inputs/chips and `999px` reserved strictly for nav pills, filter pills, and status badges.
+- **Typography (`Plus Jakarta Sans` + Tabular Numerals + Apple iOS HIG 6-Step Scale)**: Root `html { font-size: 100%; }` (`1rem = 16px`) anchors a strict 6-step scale with a `12px` floor and `28px` ceiling:
+  - `--fs-hero`: `1.75rem` (**28px** desktop; `1.625rem` / **26px** mobile), `700`, `1.18`, `-0.025em` for primary hero figures (*Boleh Belanja Hari Ini*, *Total Keluar* analytics, Net Worth).
+  - `--fs-title`: `1.25rem` (**20px** desktop; `1.125rem` / **18px** mobile), `700`, `1.25`, `-0.02em` for page `<h1>` titles and 4 KPI card numbers.
+  - `--fs-headline`: `0.9375rem` (**15px**), `600`, `1.33`, `-0.01em` for card titles (`<h2>`).
+  - `--fs-body`: `0.875rem` (**14px**), `500` (amounts `600`), `1.43` for list rows, categories, wallet amounts, and standard buttons.
+  - `--fs-subhead`: `0.8125rem` (**13px**), `500`, `1.38` for KPI labels, subtitles, card links, and small buttons.
+  - `--fs-caption`: `0.75rem` (**12px** minimum floor), `500`, `1.33` for metadata dates, badges, brief notes, and SVG chart labels.
+- **Saku Terukur Geometric Brand Mark**: Solid `#0F766E` squircle containing two balanced capsules (`#F5F6F4` for Harian, `#CCFBF1` for Non-Harian) and one warm amber-gold dot (`#FBBF24`), exported cleanly as SVG, `apple-touch-icon.png` (180x180 solid RGB), `icon-192.png`, and `icon-512.png` with `manifest.webmanifest`.
+- **Single-Line Card Headers & Selective Right Arrow**: Card headers align title and action on one baseline (`align-items: baseline`) using typographic right arrow (`→`) strictly as directional navigation links (`Analitik →`, `Lihat semua →`).
+- **Measured Border Radii & Zero Nested Boxes**: `18px` on primary cards distinguishes major containers from `12px` inner inputs and `999px` reserved strictly for nav pills, filter pills, and status badges. Inside cards, list rows (`.bullet-row`, `.recent-tx-row`, `.top-tx-row`) use hairline bottom dividers rather than stacked bordered boxes.
 - **Plain Everyday Indonesian Copy**: Zero statistical jargon or long dashes in visible UI text so users read natural phrases like *Boleh Belanja Hari Ini*, *Belanja normal/hari*, *Hari lonjakan*, *Perkiraan akhir periode*, *Perlu Dicek*, *Samakan dengan Bank*, and *Kunci Periode*.
 
 ## 3. WCAG AA Verification (Verified via `.agents/skills/antislop-human/contrast-check.py`)
+
+### Brand Icon Mark (Saku Terukur)
+- Top capsule `#F5F6F4` on `#0F766E` = `5.05:1` PASS.
+- Bottom capsule `#CCFBF1` on `#0F766E` = `4.86:1` PASS.
+- Accent dot `#FBBF24` on `#0F766E` = `3.28:1` PASS (non-text graphics >= `3:1`).
 
 ### Light Mode
 - Primary text `#181B1A` on `#FFFFFF` = `17.35:1` PASS, on `#F5F6F4` = `16.00:1` PASS.
@@ -137,6 +150,13 @@ Dial: ENERGY 1 / RHYTHM 2 / MOTION 1
   --chart-tooltip-bg: #181B1A;
   --chart-tooltip-text: #FFFFFF;
 
+  --fs-caption: 0.75rem;
+  --fs-subhead: 0.8125rem;
+  --fs-body: 0.875rem;
+  --fs-headline: 0.9375rem;
+  --fs-title: 1.25rem;
+  --fs-hero: 1.75rem;
+
   --radius-sm: 10px;
   --radius-md: 12px;
   --radius-lg: 18px;
@@ -148,6 +168,16 @@ Dial: ENERGY 1 / RHYTHM 2 / MOTION 1
   --target-size-desktop: 36px;
   --target-size-mobile: 44px;
   --motion-fast: 140ms;
+}
+
+@media (max-width: 1023px) {
+  :root,
+  [data-theme="light"],
+  [data-theme="dark"] {
+    --fs-title: 1.125rem;
+    --fs-hero: 1.625rem;
+    --topbar-height: 52px;
+  }
 }
 
 [data-theme="dark"] {

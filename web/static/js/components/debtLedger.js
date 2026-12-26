@@ -668,7 +668,7 @@ export function openMergePersonDrawer({
                           <input id="merge-src-${idx}" type="checkbox" name="source_check" value="${escapeHtml(c.display_name)}" ${isChecked ? "checked" : ""} />
                           <span>
                             <strong>${escapeHtml(c.display_name)}</strong>
-                            ${metaLabel ? `<span class="text-muted" style="display:block;font-size:0.74rem;">${escapeHtml(metaLabel)}</span>` : ""}
+                            ${metaLabel ? `<span class="text-muted" style="display:block;font-size:var(--fs-caption);">${escapeHtml(metaLabel)}</span>` : ""}
                           </span>
                         </label>
                       `;

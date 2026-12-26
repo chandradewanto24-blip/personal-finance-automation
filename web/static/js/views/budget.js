@@ -1,6 +1,7 @@
 /* Menu 2: Budget (Kalender Harian | Atur Budget) */
 
 import { renderBudgetPlanner } from "../components/budgetPlanner.js";
+import { applyPrivacyMask, isPrivacyMode } from "../utils.js";
 import { renderCalendarView } from "./calendar.js";
 
 export async function renderBudgetView(container, app) {
@@ -35,5 +36,8 @@ export async function renderBudgetView(container, app) {
     await renderBudgetPlanner(subSlot, app, { idPrefix: "budget-bp" });
   } else {
     await renderCalendarView(subSlot, app, { embeddedInBudget: true });
+  }
+  if (isPrivacyMode()) {
+    applyPrivacyMask(container);
   }
 }

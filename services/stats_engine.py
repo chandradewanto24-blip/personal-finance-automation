@@ -22,6 +22,7 @@ from utils.date_utils import (
 from utils.formatting import (
     format_rupiah,
     format_signed_rupiah,
+    round_rupiah_half_up,
     to_money_decimal,
     to_money_number,
 )
@@ -321,7 +322,7 @@ def compute_daily_series_and_projection(
         )
         proj_end_num = to_money_number(proj_end_d)
         proj_var_num = to_money_number(proj_var_d)
-        safe_rem_num = to_money_number(safe_rem_d)
+        safe_rem_num = to_money_number(Decimal(round_rupiah_half_up(safe_rem_d)))
         if proj_var_d >= Decimal("0.00"):
             status = "hemat"
             projection_message = (

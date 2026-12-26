@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
+import mimetypes
+import re
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, Request
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.base import BaseHTTPMiddleware
 
@@ -39,8 +42,41 @@ from web.routers import (
     wealth,
 )
 
+mimetypes.add_type("application/manifest+json", ".webmanifest")
+
 logger = logging.getLogger(__name__)
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+ICONS_DIR = STATIC_DIR / "icons"
+
+_STATIC_ASSET_ATTR_RE = re.compile(
+    r'((?:href|src)="/static/(?:css/[^"]+\.css|js/app\.js))(?:\?v=[^"]*)?(")'
+)
+
+
+class NoCacheStaticFiles(StaticFiles):
+    """StaticFiles dengan header validasi ulang otomatis untuk file .js dan .css."""
+
+    async def get_response(self, path: str, scope) -> Response:
+        response = await super().get_response(path, scope)
+        if path.lower().endswith((".js", ".css")):
+            response.headers["Cache-Control"] = "no-cache, must-revalidate"
+        return response
+
+
+def _compute_asset_version(static_dir: Path = STATIC_DIR) -> str:
+    """Menghitung hash pendek 8 karakter dari seluruh file CSS & JS saat startup untuk cache-busting."""
+    if not static_dir.exists():
+        return APP_VERSION
+    digest = hashlib.sha256()
+    files = sorted(
+        p for p in static_dir.rglob("*") if p.is_file() and p.suffix.lower() in {".css", ".js"}
+    )
+    if not files:
+        return APP_VERSION
+    for file_path in files:
+        digest.update(str(file_path.relative_to(static_dir)).encode("utf-8"))
+        digest.update(file_path.read_bytes())
+    return digest.hexdigest()[:8]
 
 
 class SecurityHeadersMiddleware(BaseHTTPMiddleware):
@@ -139,24 +175,49 @@ def create_app() -> FastAPI:
     def healthcheck() -> dict[str, str]:
         return {"status": "ok", "backend": get_database_backend()}
 
+    asset_version = _compute_asset_version(STATIC_DIR)
+    application.state.asset_version = asset_version
+
     if STATIC_DIR.exists():
-        application.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+        application.mount("/static", NoCacheStaticFiles(directory=str(STATIC_DIR)), name="static")
 
     @application.get("/favicon.ico", include_in_schema=False)
     def serve_favicon() -> Response:
+        icon_svg_path = ICONS_DIR / "icon.svg"
+        if icon_svg_path.exists():
+            return FileResponse(
+                path=str(icon_svg_path),
+                media_type="image/svg+xml",
+                headers={"Cache-Control": "public, max-age=86400"},
+            )
         svg = (
-            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28">'
-            '<rect width="28" height="28" rx="8" fill="#0F766E"/>'
-            '<path d="M7 18l5-5 4 4 5-7" stroke="#ffffff" stroke-width="2.4" fill="none" '
-            'stroke-linecap="round" stroke-linejoin="round"/></svg>'
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">'
+            '<rect width="512" height="512" rx="112" fill="#0F766E"/>'
+            '<rect x="116" y="156" width="280" height="76" rx="38" fill="#F5F6F4"/>'
+            '<rect x="116" y="280" width="184" height="76" rx="38" fill="#CCFBF1"/>'
+            '<circle cx="358" cy="318" r="38" fill="#FBBF24"/></svg>'
         )
         return Response(content=svg, media_type="image/svg+xml", headers={"Cache-Control": "public, max-age=86400"})
 
+    @application.get("/apple-touch-icon.png", include_in_schema=False)
+    @application.get("/apple-touch-icon-precomposed.png", include_in_schema=False)
+    def serve_apple_touch_icon() -> Response:
+        touch_icon_path = ICONS_DIR / "apple-touch-icon.png"
+        if touch_icon_path.exists():
+            return FileResponse(
+                path=str(touch_icon_path),
+                media_type="image/png",
+                headers={"Cache-Control": "public, max-age=86400"},
+            )
+        return Response(status_code=404)
+
     @application.get("/", include_in_schema=False)
-    def serve_index() -> FileResponse:
+    def serve_index() -> HTMLResponse:
         index_path = STATIC_DIR / "index.html"
-        return FileResponse(
-            path=str(index_path),
+        html = index_path.read_text(encoding="utf-8")
+        versioned_html = _STATIC_ASSET_ATTR_RE.sub(rf"\1?v={asset_version}\2", html)
+        return HTMLResponse(
+            content=versioned_html,
             headers={"Cache-Control": "no-cache, no-store, must-revalidate"},
         )
 

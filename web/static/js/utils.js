@@ -190,9 +190,6 @@ export function formatSignedRupiah(amount) {
 }
 
 export function formatCompactAxis(amount) {
-  if (typeof document !== "undefined" && isPrivacyMode()) {
-    return PRIVACY_MASK;
-  }
   const num = Number(amount) || 0;
   const abs = Math.abs(num);
   const sign = num < 0 ? "-" : "";
@@ -548,7 +545,13 @@ function shouldSkipPrivacyNode(node) {
   let cur = node.parentElement;
   while (cur) {
     if (PRIVACY_SKIP_TAGS.has(cur.tagName)) return true;
-    if (cur.isContentEditable || cur.hasAttribute("data-privacy-ignore")) return true;
+    if (
+      cur.isContentEditable ||
+      cur.hasAttribute("data-privacy-ignore") ||
+      cur.hasAttribute("data-privacy-raw")
+    ) {
+      return true;
+    }
     cur = cur.parentElement;
   }
   return false;
@@ -559,6 +562,16 @@ export function applyPrivacyMask(rootEl = document.body) {
   const hide = isPrivacyMode();
   privacyMaskingActive = true;
   try {
+    if (typeof rootEl.querySelectorAll === "function") {
+      rootEl.querySelectorAll("[data-privacy-raw]").forEach((el) => {
+        const rawText = el.getAttribute("data-privacy-raw") || "";
+        const maskedText = el.getAttribute("data-privacy-mask") || PRIVACY_MASK;
+        const nextText = hide ? maskedText : rawText;
+        if (el.textContent !== nextText) {
+          el.textContent = nextText;
+        }
+      });
+    }
     const walker = document.createTreeWalker(rootEl, NodeFilter.SHOW_TEXT);
     let node = walker.nextNode();
     while (node) {
