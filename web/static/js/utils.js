@@ -684,7 +684,16 @@ export function openDrawer({ title, subtitle = "", html = "", onMount = null, on
   });
 
   if (typeof onMount === "function") {
-    onMount(bodyEl);
+    const mountResult = onMount(bodyEl);
+    if (mountResult && typeof mountResult.then === "function") {
+      mountResult
+        .then(() => {
+          if (isPrivacyMode() && panel.isConnected) {
+            applyPrivacyMask(panel);
+          }
+        })
+        .catch(() => {});
+    }
   }
   if (isPrivacyMode()) {
     applyPrivacyMask(panel);

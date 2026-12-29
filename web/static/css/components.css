@@ -705,6 +705,7 @@
   display: block;
   width: 100%;
   height: auto;
+  max-height: 290px;
   user-select: none;
 }
 
@@ -5812,3 +5813,398 @@ button.dash-summary-card:focus-visible {
     grid-template-columns: 1fr;
   }
 }
+
+/* PR #20: Tombol Sudah Benar pada Perlu Dicek, sakelar Semua Periode, chip tanggal, aliran uang & disiplin harian */
+.check-hint-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+
+.analytics-scope-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+
+.analytics-scope-meta {
+  font-size: var(--fs-subhead);
+  color: var(--text-secondary);
+}
+
+.money-flow-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.money-flow-bar {
+  display: flex;
+  width: 100%;
+  height: 16px;
+  border-radius: var(--radius-pill);
+  overflow: hidden;
+  background: var(--bg-surface-soft);
+  gap: 2px;
+}
+
+.money-flow-seg {
+  height: 100%;
+  min-width: 2px;
+  transition: width 0.2s ease;
+}
+
+.money-flow-seg.is-daily {
+  background: var(--chart-daily);
+}
+
+.money-flow-seg.is-nondaily {
+  background: var(--chart-terracotta);
+}
+
+.money-flow-seg.is-saved {
+  background: var(--chart-saved);
+}
+
+.money-flow-seg.is-deficit {
+  background: var(--chart-spike);
+}
+
+.money-flow-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  padding-top: 2px;
+}
+
+.money-flow-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  padding-left: 12px;
+  border-left: 1px solid var(--border-subtle);
+}
+
+.money-flow-metric:first-child {
+  padding-left: 0;
+  border-left: none;
+}
+
+.money-flow-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-caption);
+  color: var(--text-secondary);
+  font-weight: 600;
+}
+
+.money-flow-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-pill);
+  flex-shrink: 0;
+}
+
+.money-flow-dot.is-income {
+  background: var(--chart-income);
+}
+
+.money-flow-dot.is-daily {
+  background: var(--chart-daily);
+}
+
+.money-flow-dot.is-nondaily {
+  background: var(--chart-terracotta);
+}
+
+.money-flow-dot.is-saved {
+  background: var(--chart-saved);
+}
+
+.money-flow-dot.is-deficit {
+  background: var(--chart-spike);
+}
+
+.money-flow-val {
+  font-size: var(--fs-headline);
+  font-weight: 700;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.money-flow-pct {
+  font-size: var(--fs-caption);
+  color: var(--text-muted);
+}
+
+.money-flow-note {
+  margin: 0;
+  font-size: var(--fs-subhead);
+  color: var(--text-secondary);
+}
+
+.money-flow-note.is-deficit {
+  color: var(--tone-red-text);
+  font-weight: 600;
+}
+
+.discipline-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.discipline-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.discipline-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  padding-left: 12px;
+  border-left: 1px solid var(--border-subtle);
+}
+
+.discipline-metric:first-child {
+  padding-left: 0;
+  border-left: none;
+}
+
+.discipline-metric-label {
+  font-size: var(--fs-caption);
+  color: var(--text-secondary);
+  font-weight: 600;
+}
+
+.discipline-metric-val {
+  font-size: var(--fs-headline);
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.discipline-metric-sub {
+  font-size: var(--fs-caption);
+  color: var(--text-muted);
+}
+
+.discipline-strip-wrap {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.discipline-strip-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.discipline-strip-title {
+  font-size: var(--fs-subhead);
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.discipline-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(16px, 1fr));
+  gap: 4px;
+  width: 100%;
+}
+
+.discipline-tile {
+  appearance: none;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  height: 28px;
+  min-width: 12px;
+  padding: 0;
+  cursor: pointer;
+  background: var(--bg-surface-soft);
+  transition: transform 0.12s ease, border-color 0.12s ease;
+}
+
+.discipline-tile:hover,
+.discipline-tile:focus-visible {
+  transform: translateY(-1px);
+  border-color: var(--text-primary);
+  outline: none;
+}
+
+.discipline-tile.is-zero {
+  background: var(--chart-saved);
+}
+
+.discipline-tile.is-safe {
+  background: var(--chart-daily-soft);
+}
+
+.discipline-tile.is-over {
+  background: var(--tone-red-bar);
+}
+
+.discipline-tile.is-future {
+  background: var(--bg-surface-soft);
+  border-color: var(--border-subtle);
+}
+
+.discipline-tooltip {
+  font-size: var(--fs-caption);
+  color: var(--text-secondary);
+  min-height: 18px;
+}
+
+.tx-scope-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.tx-date-filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px 4px 12px;
+  border-radius: var(--radius-pill);
+  background: var(--brand-accent-soft);
+  color: var(--brand-accent-soft-text);
+  font-size: var(--fs-caption);
+  font-weight: 700;
+}
+
+.tx-date-filter-clear {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-size: var(--fs-body);
+  font-weight: 700;
+  line-height: 1;
+  padding: 2px 4px;
+  min-width: 24px;
+  min-height: 24px;
+  cursor: pointer;
+  border-radius: var(--radius-pill);
+}
+
+.tx-date-filter-clear:hover,
+.tx-date-filter-clear:focus-visible {
+  background: var(--bg-surface);
+  outline: none;
+}
+
+.bp-close-period-section {
+  margin-top: 20px;
+  padding-top: 18px;
+  border-top: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.bp-close-period-title {
+  margin: 0;
+  font-size: var(--fs-headline);
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.bp-close-period-sub {
+  margin: 3px 0 0;
+  font-size: var(--fs-subhead);
+  color: var(--text-secondary);
+}
+
+@media (max-width: 960px) {
+  .money-flow-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .money-flow-metric:nth-child(3) {
+    padding-left: 0;
+    border-left: none;
+  }
+
+  .discipline-metrics {
+    grid-template-columns: 1fr;
+  }
+
+  .discipline-metric {
+    padding-left: 0;
+    padding-top: 10px;
+    border-left: none;
+    border-top: 1px solid var(--border-subtle);
+  }
+
+  .discipline-metric:first-child {
+    padding-top: 0;
+    border-top: none;
+  }
+}
+
+@media (max-width: 767px) {
+  .check-hint-actions {
+    width: 100%;
+    justify-content: flex-start;
+  }
+
+  .discipline-strip {
+    grid-template-columns: repeat(auto-fill, minmax(22px, 1fr));
+  }
+
+  .discipline-tile {
+    height: 32px;
+  }
+
+  .tx-date-filter-clear {
+    min-width: 32px;
+    min-height: 32px;
+  }
+
+  .bp-close-period-section {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}
+
+@media (max-width: 480px) {
+  .money-flow-metrics {
+    grid-template-columns: 1fr;
+  }
+
+  .money-flow-metric {
+    padding-left: 0;
+    padding-top: 8px;
+    border-left: none;
+    border-top: 1px solid var(--border-subtle);
+  }
+
+  .money-flow-metric:first-child {
+    padding-top: 0;
+    border-top: none;
+  }
+}
+

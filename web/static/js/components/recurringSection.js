@@ -2,10 +2,12 @@
 
 import { api } from "../api.js";
 import {
+  applyPrivacyMask,
   closeDrawer,
   confirmDialog,
   escapeHtml,
   formatNominalInputValue,
+  isPrivacyMode,
   openDrawer,
   showToast,
 } from "../utils.js";
@@ -182,6 +184,10 @@ export async function renderRecurringSection(subBody, app) {
       }
     });
   });
+
+  if (isPrivacyMode()) {
+    applyPrivacyMask(subBody);
+  }
 }
 
 function openRecurringTemplateDrawer(tpl, { state, categories, accounts, pockets, onSaved }) {
@@ -279,6 +285,9 @@ function openRecurringTemplateDrawer(tpl, { state, categories, accounts, pockets
       syncTypeFields();
       typeSel.addEventListener("change", syncTypeFields);
       panel.querySelector("#rec-cancel-btn")?.addEventListener("click", closeDrawer);
+      if (isPrivacyMode()) {
+        applyPrivacyMask(panel);
+      }
 
       form?.addEventListener("submit", async (ev) => {
         ev.preventDefault();

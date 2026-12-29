@@ -369,6 +369,7 @@ REASON_TABS_MAP: dict[str, tuple[str, ...]] = {
     "save_defaults": (TAB_SETTINGS,),
     "ai_config": (TAB_SETTINGS,),
     "save_checkup_assumptions": (TAB_SETTINGS,),
+    "dismiss_data_check_hint": (TAB_SETTINGS,),
     "save_wealth_settings": (TAB_SETTINGS, TAB_WEALTH),
     "recurring_transaction": (TAB_SETTINGS,),
     "recurring_record": (TAB_SUMMARY, TAB_CALENDAR, TAB_TRANSACTIONS, TAB_ACCOUNTS, TAB_SETTINGS, TAB_LOCKED_POCKETS),
@@ -433,6 +434,19 @@ def _parse_deleted_categories_json(raw: str | None) -> set[str]:
     if not isinstance(parsed, list):
         return set()
     return {str(item).strip().lower() for item in parsed if str(item).strip()}
+
+
+def _parse_dismissed_hints_json(raw: str | None) -> list[str]:
+    if not raw or not str(raw).strip():
+        return []
+    try:
+        parsed = json.loads(str(raw))
+    except (ValueError, TypeError):
+        return []
+    if not isinstance(parsed, list):
+        return []
+    cleaned = [str(item).strip() for item in parsed if str(item).strip()]
+    return list(dict.fromkeys(cleaned))[-200:]
 
 
 def _get_debounce_seconds(override: float | None = None) -> float:
@@ -1294,6 +1308,10 @@ def _build_sheet_payloads(
         deleted_cats_sorted = sorted(service.get_deleted_categories())
         settings_rows.append(
             ["deleted_categories", json.dumps(deleted_cats_sorted, ensure_ascii=False)]
+        )
+        dismissed_hints = service.get_dismissed_data_check_hints()
+        settings_rows.append(
+            ["dismissed_data_check_hints", json.dumps(dismissed_hints, ensure_ascii=False)]
         )
         if ai_override:
             settings_rows.append(["gemini_model_override", ai_override])
@@ -2985,6 +3003,14 @@ def pull_from_sheets(
                     sheets_deleted_cats = _parse_deleted_categories_json(meta_map.get("deleted_categories"))
                     deleted_categories: set[str] = local_deleted_cats | sheets_deleted_cats
 
+                    local_dismissed_hints = svc.get_dismissed_data_check_hints()
+                    sheets_dismissed_hints = _parse_dismissed_hints_json(
+                        meta_map.get("dismissed_data_check_hints")
+                    )
+                    merged_dismissed_hints = list(
+                        dict.fromkeys([*sheets_dismissed_hints, *local_dismissed_hints])
+                    )[-200:]
+
                     existing_cats = {c.name.lower(): c for c in svc.list_categories(active_only=False)}
                     if parsed_categories:
                         parsed_cat_names_lower = {
@@ -3938,6 +3964,7 @@ def pull_from_sheets(
                         ):
                             svc.category_repo.delete(int(local_cat.id))
                     svc.save_deleted_categories(deleted_categories)
+                    svc.save_dismissed_data_check_hints(merged_dismissed_hints)
                     svc.settings_repo.upsert(
                         "categories_seeded",
                         "1",

@@ -1,7 +1,17 @@
 /* Panel Samping Geser / Bottom Sheet untuk Edit Instan (Transaksi, Akun, Budget, Kategori) */
 
 import { api } from "../api.js";
-import { closeDrawer, escapeHtml, formatNominalInputValue, formatRupiah, openDrawer, parseNominal, showToast } from "../utils.js";
+import {
+  applyPrivacyMask,
+  closeDrawer,
+  escapeHtml,
+  formatNominalInputValue,
+  formatRupiah,
+  isPrivacyMode,
+  openDrawer,
+  parseNominal,
+  showToast,
+} from "../utils.js";
 
 const INDO_MONTHS_SHORT = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"];
 
@@ -151,6 +161,9 @@ export function openTransactionEditor(tx, { state, onSaved }) {
       </form>
     `,
     onMount(bodyEl) {
+      if (isPrivacyMode()) {
+        applyPrivacyMask(bodyEl);
+      }
       bodyEl.querySelector('[data-action="cancel"]').addEventListener("click", closeDrawer);
       bodyEl.querySelector("#drawer-edit-tx-form").addEventListener("submit", async (ev) => {
         ev.preventDefault();
@@ -384,6 +397,9 @@ export function openBudgetPeriodEditor(period, { onSaved }) {
               ? `${days} hari aktif (${rangeText}, rata-rata ${formatRupiah(autoDaily)}/hari). Kosong = tanggal 1 sampai akhir bulan; bebas lintas bulan.`
               : `${days} hari aktif (${rangeText}). Kosong = tanggal 1 sampai akhir bulan; bebas lintas bulan.`;
         }
+        if (isPrivacyMode()) {
+          applyPrivacyMask(bodyEl);
+        }
       }
 
       startEl?.addEventListener("change", () => updateRangePreview({ recalcDaily: true }));
@@ -544,6 +560,9 @@ export function openStartNewPeriodDrawer({ app, onCreated } = {}) {
             trimNote.hidden = true;
             trimNote.textContent = "";
           }
+        }
+        if (isPrivacyMode()) {
+          applyPrivacyMask(bodyEl);
         }
       }
 

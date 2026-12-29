@@ -9,7 +9,9 @@ import { openCategoryDetailDrawer } from "../components/categoryDrawer.js";
 import { openTransactionEditor } from "../components/editors.js";
 import {
   renderCategoryBulletSection,
+  renderDailyDisciplineStrip,
   renderDailyPatternChart,
+  renderMoneyFlowBar,
   renderPeriodBurnUpChart,
   renderPeriodTrendsChart,
   renderWeekdayMedianChart,
@@ -17,7 +19,6 @@ import {
 import {
   applyPrivacyMask,
   badgeClass,
-  confirmDialog,
   escapeHtml,
   formatCompactAxis,
   formatRupiah,
@@ -104,6 +105,7 @@ export async function renderDashboardView(container, app) {
   `;
 
   const body = container.querySelector("#dash-body-slot");
+  const analyticsState = { allPeriodsCache: null };
   const switchDashboardTab = (nextTab) => {
     const normalized = nextTab === "analytics" ? "analytics" : "summary";
     state.dashboardTab = normalized;
@@ -113,7 +115,7 @@ export async function renderDashboardView(container, app) {
       b.setAttribute("aria-selected", isAct ? "true" : "false");
     });
     if (normalized === "analytics") {
-      renderDashboardAnalyticsTab(body, data, container, app);
+      renderDashboardAnalyticsTab(body, data, container, app, analyticsState);
     } else {
       renderDashboardSummaryTab(body, data, recentTxRes, container, app, switchDashboardTab);
     }
@@ -442,12 +444,15 @@ function renderDashboardSummaryTab(body, data, recentTxRes, rootContainer, app, 
               ${hints
                 .map(
                   (h, idx) => `
-                <article class="check-hint-card" data-check-code="${escapeHtml(h.code || "")}">
+                <article class="check-hint-card" data-check-code="${escapeHtml(h.code || "")}" data-check-key="${escapeHtml(h.hint_key || "")}">
                   <div class="check-hint-body">
                     <div class="check-hint-title">${escapeHtml(h.title || "Perlu Dicek")}</div>
                     <p class="check-hint-msg">${escapeHtml(h.message || "")}</p>
                   </div>
-                  <button type="button" class="btn btn-subtle btn-xs" data-check-idx="${idx}">${escapeHtml(h.action_label || "Cek Sekarang")}</button>
+                  <div class="check-hint-actions">
+                    <button type="button" class="btn btn-subtle btn-xs" data-check-idx="${idx}">${escapeHtml(h.action_label || "Cek Sekarang")}</button>
+                    ${h.hint_key ? `<button type="button" class="btn btn-ghost btn-xs" data-check-dismiss="${idx}">Sudah Benar</button>` : ""}
+                  </div>
                 </article>
               `
                 )
@@ -909,6 +914,7 @@ function renderDashboardSummaryTab(body, data, recentTxRes, rootContainer, app, 
           showTopTransactions: false,
           scopeFilter: "all",
           elapsedDays: elapsedDaysVal,
+          showSummaryNote: true,
         }
       );
       bottomLeftEl.querySelector("#btn-cat-adjust-planner")?.addEventListener("click", () => {
@@ -1027,12 +1033,26 @@ function renderDashboardSummaryTab(body, data, recentTxRes, rootContainer, app, 
             category_id: h.category_id ? String(h.category_id) : "",
             account_id: "",
             search: "",
+            date_from: "",
+            date_to: "",
+            scope: "period",
           },
         });
         return;
       }
       if (h.action_type === "review_duplicate") {
-        app.navigate("transactions", { txSubTab: "history", txKind: "expense" });
+        app.navigate("transactions", {
+          txSubTab: "history",
+          txFilters: {
+            kind: "expense",
+            category_id: "",
+            account_id: "",
+            search: "",
+            date_from: h.date || "",
+            date_to: h.date || "",
+            scope: "period",
+          },
+        });
         return;
       }
       if (h.action_type === "open_reconcile") {
@@ -1044,243 +1064,481 @@ function renderDashboardSummaryTab(body, data, recentTxRes, rootContainer, app, 
     });
   });
 
+  body.querySelectorAll("[data-check-dismiss]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const h = hints[Number(btn.dataset.checkDismiss)];
+      if (!h || !h.hint_key) return;
+      btn.disabled = true;
+      try {
+        await api.dismissDataCheckHint(h.hint_key);
+        showToast("Peringatan ditandai sudah benar.", { type: "success" });
+        if (Array.isArray(data.data_check_hints)) {
+          data.data_check_hints = data.data_check_hints.filter((item) => item.hint_key !== h.hint_key);
+        }
+        const card = btn.closest(".check-hint-card");
+        card?.remove();
+        const section = body.querySelector("#dash-data-checks");
+        if (section) {
+          const remaining = section.querySelectorAll(".check-hint-card").length;
+          if (remaining === 0) {
+            section.remove();
+          } else {
+            const heading = section.querySelector("h2");
+            if (heading) heading.textContent = `Perlu Dicek (${remaining})`;
+          }
+        }
+      } catch (err) {
+        showToast(err.message || "Gagal menyimpan konfirmasi.", { type: "error" });
+        btn.disabled = false;
+      }
+    });
+  });
+
   renderLensPanels(activeLens);
 }
 
-function renderDashboardAnalyticsTab(body, data, rootContainer, app) {
+function renderDashboardAnalyticsTab(body, data, rootContainer, app, analyticsState = {}) {
   const { state } = app;
-  const ms = data.monthly_summary || {};
-  const rw = data.reward || {};
-  const rich = data.rich_analytics || {};
-  const dailyStats = rich.daily_stats || {};
-  const dailySeries = rich.daily_series || [];
-  const proj = rich.projection || {};
-  const catMap = rich.category_map || {};
-  const topTransactions = rich.top_transactions || [];
-  const weekdayPattern = rich.weekday_pattern || [];
-  const weekdaySummary = rich.weekday_summary || "";
-  const periodTrends = rich.period_trends || [];
-  const savedSummary = rich.current_period_saved_summary || "";
+  let scope = state.analyticsScope === "all" ? "all" : "period";
+  state.analyticsScope = scope;
 
-  const dailyPct = Number(catMap.daily_pct || 0);
-  const nonDailyPct = Number(catMap.non_daily_pct || 0);
+  const renderScopeBar = (metaText = "") => `
+    <div class="analytics-scope-bar">
+      <div class="tabs-bar" role="group" aria-label="Cakupan analitik">
+        <button type="button" class="tab-btn ${scope === "period" ? "is-active" : ""}" data-an-scope="period" aria-pressed="${scope === "period"}">Periode Ini</button>
+        <button type="button" class="tab-btn ${scope === "all" ? "is-active" : ""}" data-an-scope="all" aria-pressed="${scope === "all"}">Semua Periode</button>
+      </div>
+      ${metaText ? `<span class="analytics-scope-meta">${escapeHtml(metaText)}</span>` : ""}
+    </div>
+  `;
 
-  const highestWeekday = weekdayPattern.find((w) => w.is_highest) || null;
-  const highestSingle = findHighestSingleDay(dailySeries);
-  const topDayVal = highestWeekday
-    ? highestWeekday.weekday_label
-    : highestSingle
-      ? highestSingle.day_label
-      : "Belum ada";
-  const topDaySub = highestWeekday
-    ? `Normal ${highestWeekday.median_spent_formatted}/hari`
-    : highestSingle
-      ? `${highestSingle.daily_spent_formatted || ""}`
-      : "Butuh lebih banyak catatan";
-
-  const projVal = proj.has_enough_data
-    ? proj.projected_end_daily_formatted || "Rp0"
-    : "Belum cukup data";
-  const projSub = proj.has_enough_data
-    ? proj.status === "lewat"
-      ? `Lewat ${proj.projected_variance_formatted || "Rp0"}`
-      : `Sisa ${proj.projected_variance_formatted || "Rp0"}`
-    : "Minimal 3 hari berjalan";
-
-  const safeDayVal =
-    proj.safe_daily_remaining !== null && proj.safe_daily_remaining !== undefined
-      ? `${proj.safe_daily_remaining_formatted}/hari`
-      : `${Number(proj.remaining_days ?? ms.remaining_days ?? 0)} hari tersisa`;
-  const safeDaySub = `${Number(proj.remaining_days ?? ms.remaining_days ?? 0)} hari tersisa di periode ini`;
-
-  const openCatDrawer = (catId) => {
-    if (!catId) return;
-    openCategoryDetailDrawer({
-      categoryId: Number(catId),
-      app,
-      onMutated: () => app.refreshAll(),
+  const bindScopeSwitch = () => {
+    body.querySelectorAll("[data-an-scope]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const nextScope = btn.dataset.anScope === "all" ? "all" : "period";
+        if (nextScope === scope) return;
+        scope = nextScope;
+        state.analyticsScope = nextScope;
+        renderCurrentScope();
+      });
     });
   };
 
-  body.innerHTML = `
-    <!-- Strip Ringkasan Atas: Total Keluar + Proporsi Harian/Non-Harian + 4 Insight Cepat -->
-    <section class="section-block card analytics-summary-card" aria-label="Ringkasan analitik periode ini">
-      <div class="analytics-total-head">
-        <div>
-          <span class="bento-card-kicker">Total Keluar ${escapeHtml(ms.month_label || "")}</span>
-          <div class="analytics-total-val num nowrap-val">${escapeHtml(catMap.total_spent_formatted || "Rp0")}</div>
-        </div>
-        <div class="analytics-prop-legend num">
-          <span class="legend-item"><i class="legend-swatch" style="background:var(--chart-daily)"></i>Harian ${escapeHtml(catMap.daily_spent_formatted || "Rp0")} (${dailyPct.toLocaleString("id-ID", { maximumFractionDigits: 1 })}%)</span>
-          <span class="legend-item"><i class="legend-swatch" style="background:var(--chart-terracotta)"></i>Non-Harian ${escapeHtml(catMap.non_daily_spent_formatted || "Rp0")} (${nonDailyPct.toLocaleString("id-ID", { maximumFractionDigits: 1 })}%)</span>
-        </div>
-      </div>
+  const renderPeriodScope = () => {
+    const ms = data.monthly_summary || {};
+    const rich = data.rich_analytics || {};
+    const dailyStats = rich.daily_stats || {};
+    const dailySeries = rich.daily_series || [];
+    const proj = rich.projection || {};
+    const catMap = rich.category_map || {};
+    const topTransactions = rich.top_transactions || [];
+    const weekdayPattern = rich.weekday_pattern || [];
+    const weekdaySummary = rich.weekday_summary || "";
+    const periodTrends = rich.period_trends || [];
+    const savedSummary = rich.current_period_saved_summary || "";
+    const moneyFlow = rich.money_flow || null;
+    const discipline = rich.discipline || null;
+    const behavior = {
+      scope_split: rich.scope_split || {},
+      top_mover: rich.top_mover || null,
+    };
 
-      <div class="proportion-bar" role="img" aria-label="Proporsi belanja Harian ${dailyPct}% dan Non-Harian ${nonDailyPct}%">
-        ${dailyPct > 0 ? `<div class="proportion-seg" style="width:${dailyPct}%;background:var(--chart-daily);"></div>` : ""}
-        ${nonDailyPct > 0 ? `<div class="proportion-seg" style="width:${nonDailyPct}%;background:var(--chart-terracotta);"></div>` : ""}
-      </div>
+    const dailyPct = Number(catMap.daily_pct || 0);
+    const nonDailyPct = Number(catMap.non_daily_pct || 0);
 
-      <div class="analytics-stat-grid">
-        <div class="compact-stat-box">
-          <div class="compact-stat-label">Belanja normal/hari</div>
-          <div class="analytics-stat-val num nowrap-val">${escapeHtml(dailyStats.median_daily_formatted || "Rp0")}</div>
-          <div class="compact-stat-sub num">
-            ${dailyStats.mean_median_divergent ? `Rata-rata ${escapeHtml(dailyStats.mean_daily_formatted || "Rp0")}` : `${Number(dailyStats.spike_count || 0)} hari lonjakan`}
+    const highestWeekday = weekdayPattern.find((w) => w.is_highest) || null;
+    const highestSingle = findHighestSingleDay(dailySeries);
+    const topDayVal = highestWeekday
+      ? highestWeekday.weekday_label
+      : highestSingle
+        ? highestSingle.day_label
+        : "Belum ada";
+    const topDaySub = highestWeekday
+      ? `Normal ${highestWeekday.median_spent_formatted}/hari`
+      : highestSingle
+        ? `${highestSingle.daily_spent_formatted || ""}`
+        : "Butuh lebih banyak catatan";
+
+    const projVal = proj.has_enough_data
+      ? proj.projected_end_daily_formatted || "Rp0"
+      : "Belum cukup data";
+    const projSub = proj.has_enough_data
+      ? proj.status === "lewat"
+        ? `Lewat ${proj.projected_variance_formatted || "Rp0"}`
+        : `Sisa ${proj.projected_variance_formatted || "Rp0"}`
+      : "Minimal 4 hari berjalan";
+
+    const safeDayVal =
+      proj.safe_daily_remaining !== null && proj.safe_daily_remaining !== undefined
+        ? `${proj.safe_daily_remaining_formatted}/hari`
+        : `${Number(proj.remaining_days ?? ms.remaining_days ?? 0)} hari tersisa`;
+    const safeDaySub = `${Number(proj.remaining_days ?? ms.remaining_days ?? 0)} hari tersisa di periode ini`;
+
+    const openCatDrawer = (catId) => {
+      if (!catId) return;
+      openCategoryDetailDrawer({
+        categoryId: Number(catId),
+        app,
+        scope: "period",
+        onMutated: () => app.refreshAll(),
+      });
+    };
+
+    body.innerHTML = `
+      ${renderScopeBar(formatShortPeriodRange(ms))}
+
+      <!-- Strip Ringkasan Atas: Total Keluar + Proporsi Harian/Non-Harian + 4 Insight Cepat + Aliran Uang -->
+      <section class="section-block card analytics-summary-card" aria-label="Ringkasan analitik periode ini">
+        <div class="analytics-total-head">
+          <div>
+            <span class="bento-card-kicker">Total Keluar ${escapeHtml(ms.month_label || "")}</span>
+            <div class="analytics-total-val num nowrap-val">${escapeHtml(catMap.total_spent_formatted || "Rp0")}</div>
+          </div>
+          <div class="analytics-prop-legend num">
+            <span class="legend-item"><i class="legend-swatch" style="background:var(--chart-daily)"></i>Harian ${escapeHtml(catMap.daily_spent_formatted || "Rp0")} (${dailyPct.toLocaleString("id-ID", { maximumFractionDigits: 1 })}%)</span>
+            <span class="legend-item"><i class="legend-swatch" style="background:var(--chart-terracotta)"></i>Non-Harian ${escapeHtml(catMap.non_daily_spent_formatted || "Rp0")} (${nonDailyPct.toLocaleString("id-ID", { maximumFractionDigits: 1 })}%)</span>
           </div>
         </div>
-        <div class="compact-stat-box">
-          <div class="compact-stat-label">Perkiraan akhir periode</div>
-          <div class="analytics-stat-val num nowrap-val ${proj.status === "lewat" ? "text-neg" : ""}">${escapeHtml(projVal)}</div>
-          <div class="compact-stat-sub num">${escapeHtml(projSub)}</div>
+
+        <div class="proportion-bar" role="img" aria-label="Proporsi belanja Harian ${dailyPct}% dan Non-Harian ${nonDailyPct}%">
+          ${dailyPct > 0 ? `<div class="proportion-seg" style="width:${dailyPct}%;background:var(--chart-daily);"></div>` : ""}
+          ${nonDailyPct > 0 ? `<div class="proportion-seg" style="width:${nonDailyPct}%;background:var(--chart-terracotta);"></div>` : ""}
         </div>
-        <div class="compact-stat-box">
-          <div class="compact-stat-label">Hari paling tinggi</div>
-          <div class="analytics-stat-val">${escapeHtml(topDayVal)}</div>
-          <div class="compact-stat-sub num">${escapeHtml(topDaySub)}</div>
+
+        <div class="analytics-stat-grid">
+          <div class="compact-stat-box">
+            <div class="compact-stat-label">Belanja normal/hari</div>
+            <div class="analytics-stat-val num nowrap-val">${escapeHtml(dailyStats.median_daily_formatted || "Rp0")}</div>
+            <div class="compact-stat-sub num">
+              ${dailyStats.mean_median_divergent ? `Rata-rata ${escapeHtml(dailyStats.mean_daily_formatted || "Rp0")}` : `${Number(dailyStats.spike_count || 0)} hari lonjakan`}
+            </div>
+          </div>
+          <div class="compact-stat-box">
+            <div class="compact-stat-label">Perkiraan akhir periode</div>
+            <div class="analytics-stat-val num nowrap-val ${proj.status === "lewat" ? "text-neg" : ""}">${escapeHtml(projVal)}</div>
+            <div class="compact-stat-sub num">${escapeHtml(projSub)}</div>
+          </div>
+          <div class="compact-stat-box">
+            <div class="compact-stat-label">Hari paling tinggi</div>
+            <div class="analytics-stat-val">${escapeHtml(topDayVal)}</div>
+            <div class="compact-stat-sub num">${escapeHtml(topDaySub)}</div>
+          </div>
+          <div class="compact-stat-box">
+            <div class="compact-stat-label">Sisa hari &amp; batas aman/hari</div>
+            <div class="analytics-stat-val num nowrap-val">${escapeHtml(safeDayVal)}</div>
+            <div class="compact-stat-sub num">${escapeHtml(safeDaySub)}</div>
+          </div>
         </div>
-        <div class="compact-stat-box">
-          <div class="compact-stat-label">Sisa hari & batas aman/hari</div>
-          <div class="analytics-stat-val num nowrap-val">${escapeHtml(safeDayVal)}</div>
-          <div class="compact-stat-sub num">${escapeHtml(safeDaySub)}</div>
-        </div>
-      </div>
-    </section>
 
-    <!-- Visual 1: Laju Belanja Periode Ini -->
-    <section class="section-block card">
-      <div class="card-title-row is-single-line">
-        <h2>Laju Belanja Periode Ini</h2>
-      </div>
-      <p class="card-sub-note">Perbandingan total belanja Harian sampai hari ini terhadap target ideal dan perkiraan akhir periode.</p>
-      <div id="an-burnup-slot"></div>
-      ${proj.projection_message ? `<p class="chart-note">${escapeHtml(proj.projection_message)}</p>` : ""}
-    </section>
+        ${
+          moneyFlow
+            ? `
+          <div style="margin-top:18px;padding-top:16px;border-top:1px solid var(--border-subtle);">
+            <div class="card-title-row is-single-line" style="margin-bottom:8px;">
+              <h3>Aliran Uang Periode Ini</h3>
+              <span class="text-muted" style="font-size:var(--fs-caption);">Masuk &rarr; Harian &rarr; Non-Harian &rarr; Tersimpan</span>
+            </div>
+            <div id="an-money-flow-slot"></div>
+          </div>
+        `
+            : ""
+        }
+      </section>
 
-    <!-- Visual 2: Pola Belanja Harian -->
-    <section class="section-block card">
-      <div class="card-title-row is-single-line">
-        <h2>Pola Belanja Harian</h2>
-      </div>
-      <p class="card-sub-note">Garis arah kebiasaan, batas belanja normal, serta penanda hari lonjakan dan belanja Non-Harian.</p>
-      <div id="an-daily-pattern-slot"></div>
-    </section>
+      <!-- Visual Baru: Disiplin Harian & 3 Ringkasan Perilaku -->
+      ${
+        discipline
+          ? `
+        <section class="section-block card" aria-label="Disiplin harian dan perilaku belanja">
+          <div class="card-title-row is-single-line">
+            <h2>Disiplin Harian &amp; Ringkasan Perilaku</h2>
+          </div>
+          <p class="card-sub-note">Gambaran cepat hari Rp0, hari aman, dan kategori yang lajunya paling berubah dibanding periode lalu.</p>
+          <div id="an-discipline-slot"></div>
+        </section>
+      `
+          : ""
+      }
 
-    <!-- Visual 3: Pengeluaran per Kategori & 5 Pengeluaran Terbesar -->
-    <section class="section-block card">
-      <div class="card-title-row is-single-line">
-        <h2>Pengeluaran per Kategori &amp; 5 Pengeluaran Terbesar</h2>
-      </div>
-      <p class="card-sub-note">${escapeHtml(catMap.top_concentration_summary || "Perbandingan belanja Harian dan Non-Harian terhadap rencana.")}</p>
-      <div id="an-cat-bullet-slot"></div>
-    </section>
-
-    <!-- Visual 4: Pola Hari & Tren Antar Periode -->
-    <section class="section-block grid-2">
-      <article class="card">
+      <!-- Visual 1: Laju Belanja Periode Ini -->
+      <section class="section-block card">
         <div class="card-title-row is-single-line">
-          <h2>Pola Hari</h2>
+          <h2>Laju Belanja Periode Ini</h2>
         </div>
-        <p class="card-sub-note">Belanja normal tiap hari Senin sampai Minggu beserta rentang umumnya.</p>
-        <div id="an-weekday-slot"></div>
-      </article>
+        <p class="card-sub-note">Perbandingan total belanja Harian sampai hari ini terhadap target ideal dan perkiraan akhir periode.</p>
+        <div id="an-burnup-slot"></div>
+        ${proj.projection_message ? `<p class="chart-note">${escapeHtml(proj.projection_message)}</p>` : ""}
+      </section>
 
-      <article class="card">
+      <!-- Visual 2: Pola Belanja Harian -->
+      <section class="section-block card">
+        <div class="card-title-row is-single-line">
+          <h2>Pola Belanja Harian</h2>
+        </div>
+        <p class="card-sub-note">Garis arah kebiasaan, batas belanja normal, serta penanda hari lonjakan dan belanja Non-Harian.</p>
+        <div id="an-daily-pattern-slot"></div>
+      </section>
+
+      <!-- Visual 3: Pengeluaran per Kategori & 5 Pengeluaran Terbesar -->
+      <section class="section-block card">
+        <div class="card-title-row is-single-line">
+          <h2>Pengeluaran per Kategori &amp; 5 Pengeluaran Terbesar</h2>
+        </div>
+        <p class="card-sub-note">${escapeHtml(catMap.top_concentration_summary || "Perbandingan belanja Harian dan Non-Harian terhadap rencana.")}</p>
+        <div id="an-cat-bullet-slot"></div>
+      </section>
+
+      <!-- Visual 4: Pola Hari & Tren Antar Periode -->
+      <section class="section-block grid-2">
+        <article class="card">
+          <div class="card-title-row is-single-line">
+            <h2>Pola Hari</h2>
+          </div>
+          <p class="card-sub-note">Belanja normal tiap hari Senin sampai Minggu beserta rentang umumnya.</p>
+          <div id="an-weekday-slot"></div>
+        </article>
+
+        <article class="card">
+          <div class="card-title-row is-single-line">
+            <h2>Tren Antar Periode</h2>
+          </div>
+          <p class="card-sub-note">Perbandingan Harian, Non-Harian, dan Pemasukan beberapa periode terakhir.</p>
+          <div id="an-trends-slot"></div>
+        </article>
+      </section>
+    `;
+
+    bindScopeSwitch();
+
+    if (moneyFlow) {
+      renderMoneyFlowBar(body.querySelector("#an-money-flow-slot"), moneyFlow);
+    }
+    if (discipline) {
+      renderDailyDisciplineStrip(body.querySelector("#an-discipline-slot"), discipline, behavior);
+    }
+
+    renderPeriodBurnUpChart(
+      body.querySelector("#an-burnup-slot"),
+      dailySeries,
+      proj,
+      { periodExists: Boolean(data.period_exists), compact: false, totalBudget: Number(ms.monthly_budget || 0) }
+    );
+
+    renderDailyPatternChart(
+      body.querySelector("#an-daily-pattern-slot"),
+      dailySeries,
+      dailyStats
+    );
+
+    renderCategoryBulletSection(
+      body.querySelector("#an-cat-bullet-slot"),
+      catMap,
+      topTransactions,
+      {
+        onSelectCategory: openCatDrawer,
+        showTopTransactions: true,
+        elapsedDays: Number(dailyStats.elapsed_days ?? ms.elapsed_days ?? 0),
+        showSummaryNote: false,
+      }
+    );
+
+    renderWeekdayMedianChart(
+      body.querySelector("#an-weekday-slot"),
+      weekdayPattern,
+      weekdaySummary
+    );
+
+    renderPeriodTrendsChart(
+      body.querySelector("#an-trends-slot"),
+      periodTrends,
+      savedSummary
+    );
+
+    if (isPrivacyMode()) {
+      applyPrivacyMask(body);
+    }
+  };
+
+  const renderAllPeriodsScope = async () => {
+    if (!analyticsState.allPeriodsCache) {
+      body.innerHTML = `
+        ${renderScopeBar("Memuat gabungan seluruh periode...")}
+        <section class="section-block card">
+          <p class="card-sub-note" style="margin:0;">Mengumpulkan catatan dari semua periode yang tercatat...</p>
+        </section>
+      `;
+      bindScopeSwitch();
+      try {
+        analyticsState.allPeriodsCache = await api.getAllPeriodsAnalytics({
+          as_of_date: state.asOfDate,
+        });
+      } catch (err) {
+        if (scope !== "all" || !body.isConnected) return;
+        body.innerHTML = `
+          ${renderScopeBar("")}
+          <section class="section-block card">
+            <div class="empty-state">
+              <h3>Gagal memuat Semua Periode</h3>
+              <p>${escapeHtml(err.message || "Terjadi kendala saat mengambil data.")}</p>
+            </div>
+          </section>
+        `;
+        bindScopeSwitch();
+        return;
+      }
+    }
+    if (scope !== "all" || !body.isConnected) return;
+
+    const allData = analyticsState.allPeriodsCache || {};
+    const catMap = allData.category_map || {};
+    const topTransactions = allData.top_transactions || [];
+    const periodTrends = allData.period_trends || [];
+    const weekdayPattern = allData.weekday_pattern || [];
+    const weekdaySummary = allData.weekday_summary || "";
+    const moneyFlow = allData.money_flow || null;
+    const discSum = allData.discipline_summary || {};
+    const dailyStats = allData.daily_stats || {};
+    const periodCount = Number(allData.period_count || 0);
+    const rangeLabel = allData.date_range_label || "Belum ada periode tercatat";
+    const metaLabel = periodCount > 0 ? `${periodCount} periode tercatat (${rangeLabel})` : rangeLabel;
+
+    const compliantDays = Number(discSum.compliant_days ?? (Number(discSum.safe_days || 0) + Number(discSum.zero_spend_days || 0)));
+    const elapsedDaysTotal = Number(discSum.elapsed_days || 0);
+    const highestWeekday = weekdayPattern.find((w) => w.is_highest) || null;
+    const savedNote = moneyFlow?.summary_label || "";
+
+    const openAllCatDrawer = (catId) => {
+      if (!catId) return;
+      openCategoryDetailDrawer({
+        categoryId: Number(catId),
+        app,
+        scope: "all",
+        onMutated: () => app.refreshAll(),
+      });
+    };
+
+    body.innerHTML = `
+      ${renderScopeBar(metaLabel)}
+
+      <section class="section-block card analytics-summary-card" aria-label="Ringkasan semua periode">
+        <div class="analytics-total-head">
+          <div>
+            <span class="bento-card-kicker">Ringkasan Semua Periode</span>
+            <div class="analytics-total-val num nowrap-val">${escapeHtml(catMap.total_spent_formatted || "Rp0")}</div>
+          </div>
+          <div class="analytics-prop-legend num">
+            <span class="legend-item"><i class="legend-swatch" style="background:var(--chart-daily)"></i>Harian ${escapeHtml(catMap.daily_spent_formatted || "Rp0")} (${Number(catMap.daily_pct || 0).toLocaleString("id-ID", { maximumFractionDigits: 1 })}%)</span>
+            <span class="legend-item"><i class="legend-swatch" style="background:var(--chart-terracotta)"></i>Non-Harian ${escapeHtml(catMap.non_daily_spent_formatted || "Rp0")} (${Number(catMap.non_daily_pct || 0).toLocaleString("id-ID", { maximumFractionDigits: 1 })}%)</span>
+          </div>
+        </div>
+
+        <div class="analytics-stat-grid">
+          <div class="compact-stat-box">
+            <div class="compact-stat-label">Periode tercatat</div>
+            <div class="analytics-stat-val num nowrap-val">${periodCount} periode</div>
+            <div class="compact-stat-sub">${escapeHtml(rangeLabel)}</div>
+          </div>
+          <div class="compact-stat-box">
+            <div class="compact-stat-label">Belanja normal/hari</div>
+            <div class="analytics-stat-val num nowrap-val">${escapeHtml(dailyStats.median_daily_formatted || "Rp0")}</div>
+            <div class="compact-stat-sub num">${elapsedDaysTotal} hari tercatat</div>
+          </div>
+          <div class="compact-stat-box">
+            <div class="compact-stat-label">Hari Aman &amp; Rp0</div>
+            <div class="analytics-stat-val num nowrap-val">${elapsedDaysTotal > 0 ? `${compliantDays} / ${elapsedDaysTotal}` : "Belum ada"}</div>
+            <div class="compact-stat-sub num">${Number(discSum.zero_spend_days || 0)} hari Rp0 &middot; ${Number(discSum.over_days || 0)} lewat</div>
+          </div>
+          <div class="compact-stat-box">
+            <div class="compact-stat-label">Hari paling tinggi</div>
+            <div class="analytics-stat-val">${escapeHtml(highestWeekday ? highestWeekday.weekday_label : "Belum ada")}</div>
+            <div class="compact-stat-sub num">${escapeHtml(highestWeekday ? `Normal ${highestWeekday.median_spent_formatted}/hari` : "Butuh lebih banyak catatan")}</div>
+          </div>
+        </div>
+
+        ${
+          moneyFlow
+            ? `
+          <div style="margin-top:18px;padding-top:16px;border-top:1px solid var(--border-subtle);">
+            <div class="card-title-row is-single-line" style="margin-bottom:8px;">
+              <h3>Aliran Uang Gabungan</h3>
+              <span class="text-muted" style="font-size:var(--fs-caption);">Masuk &rarr; Harian &rarr; Non-Harian &rarr; Tersimpan</span>
+            </div>
+            <div id="an-all-money-flow-slot"></div>
+          </div>
+        `
+            : ""
+        }
+      </section>
+
+      <section class="section-block card">
         <div class="card-title-row is-single-line">
           <h2>Tren Antar Periode</h2>
         </div>
-        <p class="card-sub-note">Perbandingan Harian, Non-Harian, dan Pemasukan beberapa periode terakhir.</p>
-        <div id="an-trends-slot"></div>
-      </article>
-    </section>
+        <p class="card-sub-note">Seluruh periode yang tercatat diurutkan dari awal sampai terbaru.</p>
+        <div id="an-all-trends-slot"></div>
+      </section>
 
-    <!-- Kunci Periode -->
-    <section class="section-block card" id="dash-close-period-card">
-      <div class="card-title-row is-single-line">
-        <h2>Kunci Periode (${escapeHtml(ms.month_label || "")})</h2>
-        <span class="badge ${rw.period_closed ? "badge-neutral" : "badge-green"}">${rw.period_closed ? "Terkunci" : "Terbuka"}</span>
-      </div>
-      <p class="card-sub-note">
-        ${rw.period_closed ? "Periode ini sudah dikunci. Buka kembali jika perlu mengubah transaksi." : "Kunci transaksi periode ini setelah seluruh catatan selesai dicek."}
-      </p>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-        ${rw.can_close ? `<button type="button" class="btn btn-primary btn-sm" id="btn-close-period">Kunci Periode</button>` : ""}
-        ${rw.can_reopen ? `<button type="button" class="btn btn-subtle btn-sm" id="btn-reopen-period">Buka Kunci Periode</button>` : ""}
-        ${
-          !rw.can_close && !rw.can_reopen
-            ? `<span class="text-muted" style="font-size:var(--fs-subhead);">Tombol Kunci Periode aktif setelah periode berakhir.</span>`
-            : ""
-        }
-      </div>
-    </section>
-  `;
+      <section class="section-block card">
+        <div class="card-title-row is-single-line">
+          <h2>Pengeluaran per Kategori &amp; 5 Pengeluaran Terbesar</h2>
+        </div>
+        <p class="card-sub-note">${escapeHtml(catMap.top_concentration_summary || "Gabungan seluruh belanja Harian dan Non-Harian sepanjang waktu.")}</p>
+        <div id="an-all-cat-bullet-slot"></div>
+      </section>
 
-  renderPeriodBurnUpChart(
-    body.querySelector("#an-burnup-slot"),
-    dailySeries,
-    proj,
-    { periodExists: Boolean(data.period_exists), compact: false, totalBudget: Number(ms.monthly_budget || 0) }
-  );
+      <section class="section-block card">
+        <div class="card-title-row is-single-line">
+          <h2>Pola Hari</h2>
+        </div>
+        <p class="card-sub-note">Belanja normal tiap hari Senin sampai Minggu dari seluruh hari yang tercatat.</p>
+        <div id="an-all-weekday-slot"></div>
+      </section>
+    `;
 
-  renderDailyPatternChart(
-    body.querySelector("#an-daily-pattern-slot"),
-    dailySeries,
-    dailyStats
-  );
+    bindScopeSwitch();
 
-  renderCategoryBulletSection(
-    body.querySelector("#an-cat-bullet-slot"),
-    catMap,
-    topTransactions,
-    {
-      onSelectCategory: openCatDrawer,
-      showTopTransactions: true,
-      elapsedDays: Number(dailyStats.elapsed_days ?? ms.elapsed_days ?? 0),
+    if (moneyFlow) {
+      renderMoneyFlowBar(body.querySelector("#an-all-money-flow-slot"), moneyFlow);
     }
-  );
 
-  renderWeekdayMedianChart(
-    body.querySelector("#an-weekday-slot"),
-    weekdayPattern,
-    weekdaySummary
-  );
+    renderPeriodTrendsChart(
+      body.querySelector("#an-all-trends-slot"),
+      periodTrends,
+      savedNote,
+      { fullWidth: true }
+    );
 
-  renderPeriodTrendsChart(
-    body.querySelector("#an-trends-slot"),
-    periodTrends,
-    savedSummary
-  );
+    renderCategoryBulletSection(
+      body.querySelector("#an-all-cat-bullet-slot"),
+      catMap,
+      topTransactions,
+      {
+        onSelectCategory: openAllCatDrawer,
+        showTopTransactions: true,
+        elapsedDays: 0,
+        showSummaryNote: false,
+      }
+    );
 
-  body.querySelector("#btn-close-period")?.addEventListener("click", async () => {
-    const ok = await confirmDialog({
-      title: `Kunci periode ${ms.month_label || ""}?`,
-      message: "Transaksi pada periode yang terkunci tidak bisa diubah sebelum dibuka kembali.",
-      okLabel: "Ya, Kunci Periode",
-    });
-    if (!ok) return;
-    try {
-      const res = await api.closePeriod(data.period.year, data.period.month, {
-        confirmed: true,
-        as_of_date: state.asOfDate,
-      });
-      showToast(res.message, { type: "success" });
-      await app.refreshAll();
-    } catch (err) {
-      showToast(err.message, { type: "error" });
+    renderWeekdayMedianChart(
+      body.querySelector("#an-all-weekday-slot"),
+      weekdayPattern,
+      weekdaySummary,
+      { fullWidth: true }
+    );
+
+    if (isPrivacyMode()) {
+      applyPrivacyMask(body);
     }
-  });
+  };
 
-  body.querySelector("#btn-reopen-period")?.addEventListener("click", async () => {
-    try {
-      const res = await api.reopenPeriod(data.period.year, data.period.month);
-      showToast(res.message, { type: "success" });
-      await app.refreshAll();
-    } catch (err) {
-      showToast(err.message, { type: "error" });
+  const renderCurrentScope = () => {
+    if (scope === "all") {
+      renderAllPeriodsScope();
+    } else {
+      renderPeriodScope();
     }
-  });
+  };
 
-  if (isPrivacyMode()) {
-    applyPrivacyMask(body);
-  }
+  renderCurrentScope();
 }

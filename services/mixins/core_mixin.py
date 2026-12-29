@@ -918,6 +918,44 @@ class BudgetCoreMixin:
         )
         return normalized
 
+    def get_dismissed_data_check_hints(self) -> list[str]:
+        """Mengembalikan daftar kunci peringatan Perlu Dicek yang sudah dikonfirmasi benar."""
+        setting = self.settings_repo.get("dismissed_data_check_hints")
+        if setting is None or not str(setting.value or "").strip():
+            return []
+        try:
+            parsed = json.loads(setting.value)
+        except (ValueError, TypeError):
+            return []
+        if not isinstance(parsed, list):
+            return []
+        cleaned = [str(item).strip() for item in parsed if str(item).strip()]
+        return list(dict.fromkeys(cleaned))[-200:]
+
+    def save_dismissed_data_check_hints(self, hint_keys: list[str] | set[str]) -> list[str]:
+        """Menyimpan daftar unik kunci peringatan Perlu Dicek (maksimal 200 terbaru)."""
+        cleaned = [str(item).strip() for item in hint_keys if str(item).strip()]
+        normalized = list(dict.fromkeys(cleaned))[-200:]
+        self.settings_repo.upsert(
+            "dismissed_data_check_hints",
+            json.dumps(normalized, ensure_ascii=False),
+            description="Daftar kunci peringatan Perlu Dicek yang sudah ditandai benar.",
+        )
+        return normalized
+
+    def dismiss_data_check_hint(self, hint_key: str) -> list[str]:
+        """Menandai satu peringatan Perlu Dicek sebagai sudah benar secara permanen."""
+        clean_key = str(hint_key or "").strip()
+        if not clean_key:
+            raise ValidationError("Kunci peringatan tidak boleh kosong.")
+        if len(clean_key) > 200:
+            raise ValidationError("Kunci peringatan terlalu panjang.")
+        current = self.get_dismissed_data_check_hints()
+        if clean_key in current:
+            return current
+        current.append(clean_key)
+        return self.save_dismissed_data_check_hints(current)
+
     def list_categories(self, *, active_only: bool = True) -> list[Category]:
         return self.category_repo.list_all(active_only=active_only)
 

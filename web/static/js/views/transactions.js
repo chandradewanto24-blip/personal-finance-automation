@@ -163,8 +163,32 @@ async function renderHistoryTab(subBody, app) {
     kind: normalizedKind,
     include_deleted: Boolean(rawFilters.include_deleted),
     hide_auto_bank: rawFilters.hide_auto_bank !== false,
+    date_from: rawFilters.date_from || "",
+    date_to: rawFilters.date_to || "",
+    scope: rawFilters.scope === "all" ? "all" : "period",
   };
   state.txFilters = filters;
+
+  const SHORT_ID_MONTHS = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"];
+  const formatShortDateChip = (iso) => {
+    const m = String(iso || "").match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!m) return String(iso || "");
+    const idx = Number(m[2]) - 1;
+    return `${Number(m[3])} ${SHORT_ID_MONTHS[idx] || m[2]} ${m[1]}`;
+  };
+
+  const renderDateChipHtml = () => {
+    if (!filters.date_from && !filters.date_to) return "";
+    const label =
+      filters.date_from && filters.date_to && filters.date_from === filters.date_to
+        ? `Tanggal: ${formatShortDateChip(filters.date_from)}`
+        : filters.date_from && filters.date_to
+          ? `Tanggal: ${formatShortDateChip(filters.date_from)} s.d. ${formatShortDateChip(filters.date_to)}`
+          : filters.date_from
+            ? `Mulai: ${formatShortDateChip(filters.date_from)}`
+            : `Sampai: ${formatShortDateChip(filters.date_to)}`;
+    return `<span class="tx-date-filter-chip">${escapeHtml(label)}<button type="button" class="tx-date-filter-clear" id="btn-tx-clear-date" aria-label="Hapus filter tanggal">&times;</button></span>`;
+  };
 
   const kindPills = [
     { id: "all", label: "Semua" },
@@ -180,6 +204,14 @@ async function renderHistoryTab(subBody, app) {
     <section class="section-block grid-4" id="tx-totals-cards"></section>
 
     <section class="section-block card">
+      <div class="tx-scope-bar">
+        <div class="tabs-bar" role="group" aria-label="Rentang riwayat transaksi">
+          <button type="button" class="tab-btn ${filters.scope === "period" ? "is-active" : ""}" data-tx-scope="period" aria-pressed="${filters.scope === "period"}">Periode Ini</button>
+          <button type="button" class="tab-btn ${filters.scope === "all" ? "is-active" : ""}" data-tx-scope="all" aria-pressed="${filters.scope === "all"}">Semua Periode</button>
+        </div>
+        <div id="tx-active-date-chip-slot">${renderDateChipHtml()}</div>
+      </div>
+
       <div class="tx-filter-controls">
         <input type="search" id="tx-search-input" class="input" placeholder="Cari catatan, kategori, atau dompet..." value="${escapeHtml(filters.search)}" aria-label="Cari transaksi" />
         <select id="tx-cat-filter" class="select" aria-label="Filter kategori">
@@ -219,6 +251,19 @@ async function renderHistoryTab(subBody, app) {
     </section>
   `;
 
+  const syncDateChip = () => {
+    const slot = subBody.querySelector("#tx-active-date-chip-slot");
+    if (!slot) return;
+    slot.innerHTML = renderDateChipHtml();
+    slot.querySelector("#btn-tx-clear-date")?.addEventListener("click", () => {
+      filters.date_from = "";
+      filters.date_to = "";
+      state.txFilters = { ...filters };
+      syncDateChip();
+      loadList();
+    });
+  };
+
   const loadList = async () => {
     const res = await api.listTransactions({
       year: state.year,
@@ -230,6 +275,9 @@ async function renderHistoryTab(subBody, app) {
       search: filters.search,
       include_deleted: filters.include_deleted ? "true" : "false",
       hide_auto_bank: filters.hide_auto_bank ? "true" : "false",
+      date_from: filters.date_from || undefined,
+      date_to: filters.date_to || undefined,
+      scope: filters.scope,
     });
 
     const totalsEl = subBody.querySelector("#tx-totals-cards");
@@ -286,6 +334,9 @@ async function renderHistoryTab(subBody, app) {
         ${autoBankToggleHtml}
       `;
       bindAutoBankToggle();
+      if (isPrivacyMode()) {
+        applyPrivacyMask(subBody);
+      }
       return;
     }
 
@@ -316,7 +367,7 @@ async function renderHistoryTab(subBody, app) {
     const activeCategories = state.meta?.categories || [];
 
     const renderCategoryChipOrDropdown = (item) => {
-      if (item.entity_type !== "transaction" || item.is_deleted || res.period_closed) {
+      if (item.entity_type !== "transaction" || item.is_deleted || res.period_closed || !item.editable) {
         return item.category_name && item.entry_kind !== "transfer" && item.entry_kind !== "income"
           ? `<span class="badge badge-neutral">${escapeHtml(item.category_name)}</span>`
           : "";
@@ -446,7 +497,7 @@ async function renderHistoryTab(subBody, app) {
       .join("");
 
     listEl.innerHTML = `
-      ${res.period_closed ? '<div class="callout" style="margin-bottom:10px;">Periode ini sudah dikunci. Buka kembali lewat Ringkasan (Analitik) jika perlu mengubah transaksi.</div>' : ""}
+      ${res.period_closed ? '<div class="callout" style="margin-bottom:10px;">Periode ini sudah dikunci. Buka kembali lewat Budget (Atur Budget) jika perlu mengubah transaksi.</div>' : ""}
       ${groupedHtml}
       ${autoBankToggleHtml}
     `;
@@ -637,6 +688,10 @@ async function renderHistoryTab(subBody, app) {
         }
       });
     });
+
+    if (isPrivacyMode()) {
+      applyPrivacyMask(subBody);
+    }
   };
 
   renderQuickInputWidget(subBody.querySelector("#tx-quick-slot"), {
@@ -649,6 +704,21 @@ async function renderHistoryTab(subBody, app) {
   });
 
   const debouncedReload = debounce(loadList, 200);
+  syncDateChip();
+  subBody.querySelectorAll("[data-tx-scope]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const nextScope = btn.dataset.txScope === "all" ? "all" : "period";
+      if (filters.scope === nextScope) return;
+      filters.scope = nextScope;
+      state.txFilters = { ...filters };
+      subBody.querySelectorAll("[data-tx-scope]").forEach((b) => {
+        const active = b.dataset.txScope === filters.scope;
+        b.classList.toggle("is-active", active);
+        b.setAttribute("aria-pressed", String(active));
+      });
+      loadList();
+    });
+  });
   subBody.querySelector("#tx-search-input").addEventListener("input", (ev) => {
     filters.search = ev.target.value;
     debouncedReload();
