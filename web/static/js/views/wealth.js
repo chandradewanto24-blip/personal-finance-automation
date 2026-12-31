@@ -1,4 +1,4 @@
-/* Mode Kekayaan & Financial Checkup (Kategori Custom, Top-Up/Tarik/Revaluasi Aset, Setor Target, Integrasi Utang/Piutang) */
+/* Mode Kekayaan & Cek Kesehatan Keuangan (Kategori Custom, Top-Up/Tarik/Revaluasi Aset, Setor Target, Integrasi Utang/Piutang) */
 
 import { api } from "../api.js";
 import {
@@ -207,7 +207,7 @@ function renderCashFlowTab(body, data, app) {
       <div class="card-title-row">
         <div>
           <h2>Diagram Aliran Uang</h2>
-          <p class="text-muted" style="font-size:0.78rem;margin-top:2px;">${escapeHtml(cf.summary_note || "")}</p>
+          <p class="text-muted" style="font-size:var(--fs-subhead);margin-top:2px;">${escapeHtml(cf.summary_note || "")}</p>
         </div>
       </div>
       <div id="cashflow-diagram-slot"></div>
@@ -268,7 +268,7 @@ function renderNetWorthTab(body, data, app) {
             .map((a) => {
               const assetMoves = movements.filter((m) => m.asset_id === a.id).slice(0, 5);
               return `
-            <div class="list-row" style="padding:11px 13px;align-items:flex-start;" data-asset-row="${a.id}">
+            <div class="list-row" style="align-items:flex-start;" data-asset-row="${a.id}">
               <div class="list-row-main">
                 <div class="list-row-title">
                   <span>${escapeHtml(a.name)}</span>
@@ -311,7 +311,7 @@ function renderNetWorthTab(body, data, app) {
             })
             .join("")}
         </div>`
-      : `<p class="text-muted" style="font-size:0.84rem;">${escapeHtml(emptyText)}</p>`;
+      : `<p class="text-muted" style="font-size:var(--fs-body);">${escapeHtml(emptyText)}</p>`;
 
   const renderLiabList = (items, emptyText) =>
     items.length
@@ -319,7 +319,7 @@ function renderNetWorthTab(body, data, app) {
           ${items
             .map(
               (l) => `
-            <div class="list-row" style="padding:11px 13px;" data-liab-row="${l.id}">
+            <div class="list-row" data-liab-row="${l.id}">
               <div class="list-row-main">
                 <div class="list-row-title">
                   <span>${escapeHtml(l.name)}</span>
@@ -343,7 +343,7 @@ function renderNetWorthTab(body, data, app) {
             )
             .join("")}
         </div>`
-      : `<p class="text-muted" style="font-size:0.84rem;">${escapeHtml(emptyText)}</p>`;
+      : `<p class="text-muted" style="font-size:var(--fs-body);">${escapeHtml(emptyText)}</p>`;
 
   body.innerHTML = `
     <!-- Hero Kekayaan Bersih -->
@@ -374,7 +374,7 @@ function renderNetWorthTab(body, data, app) {
           <div class="comp-seg-invest" style="width:${nw.investment_share_pct}%;"></div>
           <div class="comp-seg-fixed" style="width:${nw.fixed_share_pct}%;"></div>
         </div>
-        <div class="hero-meta-row text-secondary" style="margin-top:8px;font-size:0.76rem;">
+        <div class="hero-meta-row text-secondary" style="margin-top:8px;font-size:var(--fs-caption);">
           <span>Aset Kas ${nw.cash_share_pct}% (${escapeHtml(nw.cash_assets_formatted)})</span>
           <span>Investasi ${nw.investment_share_pct}% (${escapeHtml(nw.investment_assets_formatted)})</span>
           <span>Aset Tetap ${nw.fixed_share_pct}% (${escapeHtml(nw.fixed_assets_formatted)})</span>
@@ -387,7 +387,7 @@ function renderNetWorthTab(body, data, app) {
       <div class="card-title-row">
         <div>
           <h2>Komposisi Aset</h2>
-          <p class="text-muted" style="font-size:0.78rem;margin-top:2px;">Seberapa besar porsi kas, investasi produktif, dan aset tetapmu.</p>
+          <p class="text-muted" style="font-size:var(--fs-subhead);margin-top:2px;">Seberapa besar porsi kas, investasi produktif, dan aset tetapmu.</p>
         </div>
       </div>
       <div id="wealth-composition-slot"></div>
@@ -398,7 +398,7 @@ function renderNetWorthTab(body, data, app) {
       <div class="card-title-row">
         <div>
           <h2>Target Finansial</h2>
-          <p class="text-muted" style="font-size:0.78rem;margin-top:2px;">Tambah dana langsung ke target atau tautkan ke dompet atau aset.</p>
+          <p class="text-muted" style="font-size:var(--fs-subhead);margin-top:2px;">Tambah dana langsung ke target atau tautkan ke dompet atau aset.</p>
         </div>
         <button type="button" class="btn btn-primary btn-xs" id="btn-add-goal">+ Tambah Target</button>
       </div>
@@ -412,13 +412,13 @@ function renderNetWorthTab(body, data, app) {
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
             <h2>Kas Likuid, Piutang & Utang Otomatis</h2>
             <span class="badge badge-teal">${escapeHtml(data.daily_sync?.sync_label || "Tersinkron dari Mode Harian")}</span>
-            <span class="badge badge-neutral">Read-only</span>
+            <span class="badge badge-neutral">Hanya Baca</span>
           </div>
-          <p class="text-muted" style="font-size:0.78rem;margin-top:4px;">
+          <p class="text-muted" style="font-size:var(--fs-subhead);margin-top:4px;">
             Saldo rekening Mode Harian & posisi bersih Utang & Piutang aktif otomatis masuk ke Net Worth. Tidak perlu input ulang atau duplikat di aset manual (saham/reksa dana/emas tetap di Aset Investasi).
           </p>
         </div>
-        <strong class="num" style="font-size:1.05rem;">${escapeHtml(nw.cash_assets_formatted)}</strong>
+        <strong class="num" style="font-size:var(--fs-headline);">${escapeHtml(nw.cash_assets_formatted)}</strong>
       </div>
       <div class="grid-3" style="margin-bottom:12px;">
         <div class="compact-stat-box">
@@ -431,7 +431,7 @@ function renderNetWorthTab(body, data, app) {
         <div class="compact-stat-box">
           <div class="compact-stat-label">Piutang Aktif (${recSum.count} orang)</div>
           <div class="compact-stat-value text-pos">${escapeHtml(recSum.total_formatted)}</div>
-          <label class="checkbox-row" style="margin-top:6px;font-size:0.76rem;">
+          <label class="checkbox-row" style="margin-top:6px;font-size:var(--fs-caption);">
             <input type="checkbox" id="toggle-wealth-rec" ${integration.include_receivables ? "checked" : ""} />
             <span>Masukkan ke Total Aset</span>
           </label>
@@ -439,7 +439,7 @@ function renderNetWorthTab(body, data, app) {
         <div class="compact-stat-box">
           <div class="compact-stat-label">Utang Aktif (${paySum.count} orang)</div>
           <div class="compact-stat-value text-neg">${escapeHtml(paySum.total_formatted)}</div>
-          <label class="checkbox-row" style="margin-top:6px;font-size:0.76rem;">
+          <label class="checkbox-row" style="margin-top:6px;font-size:var(--fs-caption);">
             <input type="checkbox" id="toggle-wealth-pay" ${integration.include_payables ? "checked" : ""} />
             <span>Gabungkan ke Kewajiban</span>
           </label>
@@ -474,7 +474,7 @@ function renderNetWorthTab(body, data, app) {
           : ""
       }
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding-top:10px;border-top:1px solid var(--border-subtle);">
-        <span class="text-muted" style="font-size:0.78rem;">Aset Kas Manual tambahan (${(data.liquid_assets || []).length} item):</span>
+        <span class="text-muted" style="font-size:var(--fs-subhead);">Aset Kas Manual tambahan (${(data.liquid_assets || []).length} item):</span>
         <div style="display:flex;gap:8px;">
           <button type="button" class="btn btn-subtle btn-xs" id="btn-wealth-go-debts">Buka Buku Utang/Piutang</button>
           <button type="button" class="btn btn-primary btn-xs" id="btn-add-liquid-asset">+ Tambah Aset Kas</button>
@@ -489,7 +489,7 @@ function renderNetWorthTab(body, data, app) {
         <div class="card-title-row">
           <div>
             <h2>Aset Investasi</h2>
-            <p class="text-muted" style="font-size:0.78rem;margin-top:2px;">Total: <strong class="num">${escapeHtml(nw.investment_assets_formatted)}</strong></p>
+            <p class="text-muted" style="font-size:var(--fs-subhead);margin-top:2px;">Total: <strong class="num">${escapeHtml(nw.investment_assets_formatted)}</strong></p>
           </div>
           <button type="button" class="btn btn-primary btn-xs" id="btn-add-invest-asset">+ Tambah Investasi</button>
         </div>
@@ -500,7 +500,7 @@ function renderNetWorthTab(body, data, app) {
         <div class="card-title-row">
           <div>
             <h2>Aset Tetap</h2>
-            <p class="text-muted" style="font-size:0.78rem;margin-top:2px;">Total: <strong class="num">${escapeHtml(nw.fixed_assets_formatted)}</strong></p>
+            <p class="text-muted" style="font-size:var(--fs-subhead);margin-top:2px;">Total: <strong class="num">${escapeHtml(nw.fixed_assets_formatted)}</strong></p>
           </div>
           <button type="button" class="btn btn-primary btn-xs" id="btn-add-fixed-asset">+ Tambah Aset Tetap</button>
         </div>
@@ -514,7 +514,7 @@ function renderNetWorthTab(body, data, app) {
         <div class="card-title-row">
           <div>
             <h2>Utang Jangka Pendek</h2>
-            <p class="text-muted" style="font-size:0.78rem;margin-top:2px;">Total: <strong class="num text-neg">${escapeHtml(nw.short_term_liabilities_formatted)}</strong></p>
+            <p class="text-muted" style="font-size:var(--fs-subhead);margin-top:2px;">Total: <strong class="num text-neg">${escapeHtml(nw.short_term_liabilities_formatted)}</strong></p>
           </div>
           <button type="button" class="btn btn-subtle btn-xs" id="btn-add-short-liab">+ Tambah Utang</button>
         </div>
@@ -532,7 +532,7 @@ function renderNetWorthTab(body, data, app) {
         <div class="card-title-row">
           <div>
             <h2>Utang Jangka Panjang</h2>
-            <p class="text-muted" style="font-size:0.78rem;margin-top:2px;">Total: <strong class="num text-neg">${escapeHtml(nw.long_term_liabilities_formatted)}</strong></p>
+            <p class="text-muted" style="font-size:var(--fs-subhead);margin-top:2px;">Total: <strong class="num text-neg">${escapeHtml(nw.long_term_liabilities_formatted)}</strong></p>
           </div>
           <button type="button" class="btn btn-subtle btn-xs" id="btn-add-long-liab">+ Tambah Utang</button>
         </div>
@@ -787,7 +787,7 @@ function renderProgressTab(body, data, app) {
       <div class="card-title-row">
         <div>
           <h2>Aset, Utang & Net Worth per Bulan</h2>
-          <p class="text-muted" style="font-size:0.78rem;margin-top:2px;">Bandingkan total aset, total utang, dan garis net worth setiap bulan.</p>
+          <p class="text-muted" style="font-size:var(--fs-subhead);margin-top:2px;">Bandingkan total aset, total utang, dan garis net worth setiap bulan.</p>
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
           <button type="button" class="btn btn-primary btn-sm" id="btn-prog-capture">Simpan Snapshot ${escapeHtml(data.month_label)}</button>
@@ -807,7 +807,7 @@ function renderProgressTab(body, data, app) {
               <table class="data-table" id="progress-summary-table">
                 <thead><tr>
                   <th>Bulan</th><th class="num-col">Kas</th><th class="num-col">Investasi</th><th class="num-col">Aset Tetap</th>
-                  <th class="num-col">Total Aset</th><th class="num-col">Utang</th><th class="num-col">Net Worth</th><th class="num-col">% Growth</th><th></th>
+                  <th class="num-col">Total Aset</th><th class="num-col">Utang</th><th class="num-col">Net Worth</th><th class="num-col">% Tumbuh</th><th></th>
                 </tr></thead>
                 <tbody>
                   ${[...snaps]
@@ -829,7 +829,7 @@ function renderProgressTab(body, data, app) {
                 </tbody>
               </table>
             </div>`
-          : `<p class="text-muted" style="font-size:0.84rem;">Belum ada snapshot tersimpan.</p>`
+          : `<p class="text-muted" style="font-size:var(--fs-body);">Belum ada snapshot tersimpan.</p>`
       }
     </section>
   `;
@@ -895,7 +895,7 @@ function renderCheckupTab(body, data, app) {
             <span class="${ratioBadgeClass(ck.overall_status)}">${escapeHtml(ck.overall_label)}</span>
             ${hasAnyOverride ? '<span class="badge badge-teal">Asumsi Kustom Aktif</span>' : '<span class="badge badge-neutral">Otomatis</span>'}
           </div>
-          <p class="text-secondary" style="font-size:0.88rem;line-height:1.5;">${escapeHtml(ck.summary_text)}</p>
+          <p class="text-secondary" style="font-size:var(--fs-body);line-height:1.5;">${escapeHtml(ck.summary_text)}</p>
           <div class="grid-2-fixed">
             <div class="metric-card" style="padding:10px 12px;">
               <div class="metric-label">Pendapatan Bulanan ${ck.using_income_override ? "(Kustom)" : ""}</div>
@@ -920,10 +920,10 @@ function renderCheckupTab(body, data, app) {
 
     <section class="section-block assumptions-panel" id="checkup-assumptions-card">
       <details ${hasAnyOverride ? "open" : ""}>
-        <summary style="cursor:pointer;font-weight:700;font-size:0.9rem;color:var(--text-primary);">
-          Sesuaikan Asumsi Financial Checkup (Dana Darurat, Pendapatan, & Setoran Investasi)
+        <summary style="cursor:pointer;font-weight:700;font-size:var(--fs-body);color:var(--text-primary);">
+          Sesuaikan Asumsi Cek Kesehatan Keuangan (Dana Darurat, Pendapatan, & Setoran Investasi)
         </summary>
-        <p class="text-muted" style="font-size:0.78rem;margin:6px 0 12px;">
+        <p class="text-muted" style="font-size:var(--fs-subhead);margin:6px 0 12px;">
           Kosongkan input mana saja untuk kembali ke perhitungan otomatis.
         </p>
         <form id="checkup-assumptions-form">
@@ -955,8 +955,8 @@ function renderCheckupTab(body, data, app) {
 
     <section class="section-block">
       <div class="section-head">
-        <h2>6 Rasio Financial Checkup</h2>
-        <span class="text-muted" style="font-size:0.78rem;">Cicilan bulanan aktif: <strong class="num">${escapeHtml(ck.monthly_debt_payment_formatted)}</strong></span>
+        <h2>6 Rasio Cek Kesehatan Keuangan</h2>
+        <span class="text-muted" style="font-size:var(--fs-subhead);">Cicilan bulanan aktif: <strong class="num">${escapeHtml(ck.monthly_debt_payment_formatted)}</strong></span>
       </div>
       <div class="ratio-grid" id="checkup-ratios-grid">
         ${ck.ratios
@@ -971,8 +971,8 @@ function renderCheckupTab(body, data, app) {
               <span class="${ratioBadgeClass(r.status)}">${escapeHtml(r.status_label)}</span>
             </div>
             <div class="ratio-value num">${escapeHtml(r.value_display)}</div>
-            <p class="text-secondary" style="font-size:0.8rem;line-height:1.45;">${escapeHtml(r.explanation)}</p>
-            <div class="callout" style="padding:8px 10px;font-size:0.77rem;">${escapeHtml(r.advice)}</div>
+            <p class="text-secondary" style="font-size:var(--fs-subhead);line-height:1.45;">${escapeHtml(r.explanation)}</p>
+            <div class="callout" style="padding:8px 10px;font-size:var(--fs-caption);">${escapeHtml(r.advice)}</div>
           </article>
         `
           )
@@ -1074,7 +1074,7 @@ function openCustomCategoriesManagerDrawer({ customCats, onSaved }) {
                 ${customCats
                   .map(
                     (c) => `
-                  <div class="list-row" style="padding:9px 11px;">
+                  <div class="list-row">
                     <div class="list-row-main">
                       <div class="list-row-title">${escapeHtml(c.name)}</div>
                       <div class="list-row-sub">${escapeHtml(c.parent_group_label)}</div>
@@ -1085,7 +1085,7 @@ function openCustomCategoriesManagerDrawer({ customCats, onSaved }) {
                   )
                   .join("")}
               </div>`
-            : `<p class="text-muted" style="font-size:0.82rem;">Belum ada kategori custom. Semua kategori bawaan tetap aktif.</p>`
+            : `<p class="text-muted" style="font-size:var(--fs-subhead);">Belum ada kategori custom. Semua kategori bawaan tetap aktif.</p>`
         }
       </div>
     `,
@@ -1408,7 +1408,7 @@ function openLiabilityEditorDrawer(item, defaultGroup, { state, categoriesByGrou
             <input id="lb-notes" name="notes" type="text" class="input" value="${escapeHtml(item?.notes || "")}" />
           </div>
         </div>
-        <p class="form-hint" style="margin-top:8px;">Catatan: Jika pinjaman langsung cair ke dompet/rekening harian, catat lewat Transaksi -> Utang &amp; Piutang agar saldo dompet dan mutasi otomatis tercatat.</p>
+        <p class="form-hint" style="margin-top:8px;">Catatan: Jika pinjaman langsung cair ke dompet/rekening harian, catat lewat Transaksi &rarr; Utang &amp; Piutang agar saldo dompet dan mutasi otomatis tercatat.</p>
         <div class="form-actions">
           <button type="submit" class="btn btn-primary btn-block">${isEdit ? "Simpan Perubahan" : "Tambah Utang"}</button>
         </div>

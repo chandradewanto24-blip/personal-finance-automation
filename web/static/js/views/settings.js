@@ -99,7 +99,7 @@ function renderCategoriesTab(subBody, data, app) {
       <div class="card-title-row">
         <div>
           <h2>Kategori Transaksi (${data.categories.length})</h2>
-          <p class="text-muted" style="font-size:0.8rem;margin-top:2px;">Ketuk nama kategori untuk melihat daftar transaksinya periode ini, atau ubah sifat Harian dan Non-Harian.</p>
+          <p class="text-muted" style="font-size:var(--fs-subhead);margin-top:2px;">Ketuk nama kategori untuk melihat daftar transaksinya periode ini, atau ubah sifat Harian dan Non-Harian.</p>
         </div>
         <button type="button" class="btn btn-subtle btn-sm" id="btn-set-goto-budget-planner">Atur Budget Periode</button>
       </div>
@@ -113,7 +113,7 @@ function renderCategoriesTab(subBody, data, app) {
         <button type="submit" class="btn btn-primary btn-sm">+ Tambah Kategori</button>
       </form>
 
-      <div class="grid-3">
+      <div class="list-stack settings-cat-list">
         ${data.categories
           .map(
             (cat) => `
@@ -147,7 +147,7 @@ function renderCategoriesTab(subBody, data, app) {
       <div class="card-title-row">
         <div>
           <h2>Kamus Kata Otomatis (${keywords.length})</h2>
-          <p class="text-muted" style="font-size:0.8rem;margin-top:2px;">Aturan kata pribadi yang diprioritaskan oleh Catat Cepat agar transaksi otomatis masuk ke kategori tepat.</p>
+          <p class="text-muted" style="font-size:var(--fs-subhead);margin-top:2px;">Aturan kata pribadi yang diprioritaskan oleh Catat Cepat agar transaksi otomatis masuk ke kategori tepat.</p>
         </div>
       </div>
 
@@ -175,7 +175,7 @@ function renderCategoriesTab(subBody, data, app) {
                 )
                 .join("")}
             </div>`
-          : `<p class="text-muted" style="font-size:0.8rem;margin:12px 0 0;">Belum ada aturan kata otomatis. Tambah di sini atau lewat tombol simpan saat mengganti kategori transaksi.</p>`
+          : `<p class="text-muted" style="font-size:var(--fs-subhead);margin:12px 0 0;">Belum ada aturan kata otomatis. Tambah di sini atau lewat tombol simpan saat mengganti kategori transaksi.</p>`
       }
     </section>
   `;
@@ -401,31 +401,10 @@ function renderSheetsExportTab(subBody, data, sync, syncBadgeClass, ap, app) {
       <div class="card">
         <div class="card-title-row">
           <div>
-            <h2>AI Scan Struk &amp; Ekspor Excel</h2>
-            <p class="text-muted" style="font-size:var(--fs-subhead);margin-top:2px;">Status Gemini Vision &amp; unduh laporan .xlsx (presisi 2 desimal).</p>
+            <h2>Ekspor Excel</h2>
+            <p class="text-muted" style="font-size:var(--fs-subhead);margin-top:2px;">Unduh laporan keuangan ke file .xlsx (presisi 2 desimal).</p>
           </div>
-          <span class="badge ${aiConfig.configured ? "badge-green" : "badge-neutral"}" id="settings-ai-status-badge">
-            ${aiConfig.configured ? "AI Aktif" : "AI Belum Diatur"}
-          </span>
         </div>
-
-        <div class="callout ${aiConfig.configured ? "callout-ok" : ""}" style="margin-bottom:10px;">
-          ${
-            aiConfig.configured
-              ? `Model aktif: <strong>${escapeHtml(aiConfig.active_model)}</strong> (Cadangan otomatis: ${escapeHtml((aiConfig.fallback_models || []).join(", ") || "tidak ada")}).`
-              : `Pasang variabel lingkungan <code>GEMINI_API_KEY</code> (default <code>${escapeHtml(aiConfig.default_model)}</code>) di pengaturan server untuk mengaktifkan scan otomatis.`
-          }
-        </div>
-
-        <form id="settings-ai-form" class="form-grid" style="align-items:end;margin-bottom:12px;">
-          <div class="field">
-            <label for="ai-model-override">Override Model AI (Opsional)</label>
-            <input id="ai-model-override" name="model_override" type="text" class="input" value="${escapeHtml(aiConfig.model_override || "")}" placeholder="Kosong = default (${escapeHtml(aiConfig.default_model)})" />
-          </div>
-          <div class="field">
-            <button type="submit" class="btn btn-subtle btn-block" id="btn-save-ai-config">Simpan Model AI</button>
-          </div>
-        </form>
 
         <div class="form-grid" style="align-items:end;">
           <div class="field">
@@ -444,43 +423,78 @@ function renderSheetsExportTab(subBody, data, sync, syncBadgeClass, ap, app) {
       </div>
     </section>
 
-    <section class="section-block card" id="card-apps-script">
-      <div class="card-title-row">
-        <div>
-          <h2>Google Apps Script &amp; Webhook (Edit Sheets Real-Time)</h2>
-          <p class="text-muted" style="font-size:var(--fs-subhead);margin-top:2px;">
-            Pasang di Google Sheets agar edit manual pada tab langsung ikut tersinkron ke aplikasi web.
-          </p>
-        </div>
-        <button type="button" class="btn btn-subtle btn-sm" id="btn-copy-apps-script">
-          Salin Script
-        </button>
-      </div>
-      <ol class="sync-steps">
-        <li>Siapkan Google Spreadsheet, lalu bagikan akses <b>Editor</b> ke alamat <code>client_email</code> Service Account kamu.</li>
-        <li>Pasang <code>GOOGLE_SHEET_ID</code>, <code>GOOGLE_SERVICE_ACCOUNT_JSON</code>, dan <code>SYNC_SECRET</code> di server.</li>
-        <li>Di Google Sheets, buka <b>Extensions &rarr; Apps Script</b>, tempel kode di bawah, lalu cocokkan <code>SYNC_SECRET</code>.</li>
-        <li>Buka <b>Triggers</b> &rarr; <b>Add Trigger</b> &rarr; fungsi <code>onEditSync</code>, sumber <b>From spreadsheet</b>, jenis <b>On edit</b> &rarr; <b>Save</b>.</li>
-      </ol>
-      <pre class="code-snippet-box"><code id="apps-script-code">${escapeHtml(sync.apps_script_code)}</code></pre>
-    </section>
+    <details class="section-block card settings-advanced-details" id="settings-advanced-details">
+      <summary class="settings-advanced-summary">Pengaturan Lanjutan (Model AI, Webhook, Data Contoh)</summary>
+      <div class="settings-advanced-body">
+        <div class="settings-advanced-section" id="card-ai-config">
+          <div class="card-title-row">
+            <div>
+              <h3>Override Model AI</h3>
+              <p class="text-muted" style="font-size:var(--fs-subhead);margin-top:2px;">Status Gemini Vision dan pilihan model alternatif untuk scan struk.</p>
+            </div>
+            <span class="badge ${aiConfig.configured ? "badge-green" : "badge-neutral"}" id="settings-ai-status-badge">
+              ${aiConfig.configured ? "AI Aktif" : "AI Belum Diatur"}
+            </span>
+          </div>
 
-    <section class="section-block card adv-danger-zone">
-      <div class="card-title-row">
-        <div>
-          <h2>Data Contoh & Reset Database</h2>
-          <p class="text-muted" style="font-size:0.78rem;margin-top:2px;">Isi 4 bulan data simulasi untuk mencoba fitur, atau kosongkan seluruh angka ke 0.</p>
+          <div class="callout ${aiConfig.configured ? "callout-ok" : ""}" style="margin-bottom:10px;">
+            ${
+              aiConfig.configured
+                ? `Model aktif: <strong>${escapeHtml(aiConfig.active_model)}</strong> (Cadangan otomatis: ${escapeHtml((aiConfig.fallback_models || []).join(", ") || "tidak ada")}).`
+                : `Pasang variabel lingkungan <code>GEMINI_API_KEY</code> (default <code>${escapeHtml(aiConfig.default_model)}</code>) di pengaturan server untuk mengaktifkan scan otomatis.`
+            }
+          </div>
+
+          <form id="settings-ai-form" class="form-grid" style="align-items:end;">
+            <div class="field">
+              <label for="ai-model-override">Override Model AI (Opsional)</label>
+              <input id="ai-model-override" name="model_override" type="text" class="input" value="${escapeHtml(aiConfig.model_override || "")}" placeholder="Kosong = default (${escapeHtml(aiConfig.default_model)})" />
+            </div>
+            <div class="field">
+              <button type="submit" class="btn btn-subtle btn-block" id="btn-save-ai-config">Simpan Model AI</button>
+            </div>
+          </form>
+        </div>
+
+        <div class="settings-advanced-section" id="card-apps-script">
+          <div class="card-title-row">
+            <div>
+              <h3>Google Apps Script &amp; Webhook (Edit Sheets Real-Time)</h3>
+              <p class="text-muted" style="font-size:var(--fs-subhead);margin-top:2px;">
+                Pasang di Google Sheets agar edit manual pada tab langsung ikut tersinkron ke aplikasi web.
+              </p>
+            </div>
+            <button type="button" class="btn btn-subtle btn-sm" id="btn-copy-apps-script">
+              Salin Script
+            </button>
+          </div>
+          <ol class="sync-steps">
+            <li>Siapkan Google Spreadsheet, lalu bagikan akses <b>Editor</b> ke alamat <code>client_email</code> Service Account kamu.</li>
+            <li>Pasang <code>GOOGLE_SHEET_ID</code>, <code>GOOGLE_SERVICE_ACCOUNT_JSON</code>, dan <code>SYNC_SECRET</code> di server.</li>
+            <li>Di Google Sheets, buka <b>Extensions &rarr; Apps Script</b>, tempel kode di bawah, lalu cocokkan <code>SYNC_SECRET</code>.</li>
+            <li>Buka <b>Triggers</b> &rarr; <b>Add Trigger</b> &rarr; fungsi <code>onEditSync</code>, sumber <b>From spreadsheet</b>, jenis <b>On edit</b> &rarr; <b>Save</b>.</li>
+          </ol>
+          <pre class="code-snippet-box"><code id="apps-script-code">${escapeHtml(sync.apps_script_code)}</code></pre>
+        </div>
+
+        <div class="settings-advanced-section adv-danger-zone-inline">
+          <div class="card-title-row">
+            <div>
+              <h3>Data Contoh &amp; Reset Database</h3>
+              <p class="text-muted" style="font-size:var(--fs-subhead);margin-top:2px;">Isi 4 bulan data simulasi untuk mencoba fitur, atau kosongkan seluruh angka ke 0.</p>
+            </div>
+          </div>
+          <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:10px;">
+            <button type="button" class="btn btn-subtle btn-sm" id="btn-settings-load-demo" ${storage.can_reset_sandbox ? "" : "disabled"}>
+              Isi Data Contoh (4 Bulan)
+            </button>
+            <button type="button" class="btn btn-danger-soft btn-sm" id="btn-settings-reset-zero" ${storage.can_reset_sandbox ? "" : "disabled"}>
+              Reset ke 0 (Mode Bersih)
+            </button>
+          </div>
         </div>
       </div>
-      <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:10px;">
-        <button type="button" class="btn btn-subtle btn-sm" id="btn-settings-load-demo" ${storage.can_reset_sandbox ? "" : "disabled"}>
-          Isi Data Contoh (4 Bulan)
-        </button>
-        <button type="button" class="btn btn-danger-soft btn-sm" id="btn-settings-reset-zero" ${storage.can_reset_sandbox ? "" : "disabled"}>
-          Reset ke 0 (Mode Bersih)
-        </button>
-      </div>
-    </section>
+    </details>
   `;
 
   subBody.querySelectorAll("[data-theme-choice]").forEach((btn) => {

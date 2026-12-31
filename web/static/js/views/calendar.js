@@ -1,4 +1,4 @@
-/* Menu 2 -> Kalender Harian Dinamis (Jatah Custom per Tanggal, Multi-Select, Weekday/Weekend Preset) */
+/* Menu 2: Kalender Harian Dinamis (Jatah Custom per Tanggal, Multi-Select, Preset Hari Kerja/Akhir Pekan) */
 
 import { api } from "../api.js";
 import { openIncomeDrawer } from "../components/accountMutationsDrawer.js";
@@ -174,7 +174,7 @@ export async function renderCalendarView(container, app, { embeddedInBudget = fa
                 : `<span class="badge badge-neutral">Otomatis rata</span>`
             }
           </div>
-          <p class="text-muted" style="font-size:0.78rem;margin:2px 0 0;">
+          <p class="text-muted" style="font-size:var(--fs-subhead);margin:2px 0 0;">
             Ubah jatah pada tanggal tertentu atau aktifkan pilih banyak tanggal. Sisa target periode otomatis dibagi rata ke hari lain.
           </p>
         </div>
@@ -183,7 +183,7 @@ export async function renderCalendarView(container, app, { embeddedInBudget = fa
             ${multiSelectMode ? `Selesai Pilih (${selectedSet.size})` : "Pilih Banyak Tanggal"}
           </button>
           <button type="button" class="btn btn-subtle btn-sm" id="btn-cal-preset-ww" ${data.period_closed ? "disabled" : ""}>
-            Atur Pola Weekday vs Weekend
+            Atur Pola Hari Kerja vs Akhir Pekan
           </button>
           ${
             dyn.override_count > 0
@@ -202,23 +202,23 @@ export async function renderCalendarView(container, app, { embeddedInBudget = fa
       }
 
       <div class="grid-4 cal-rebalance-grid">
-        <div class="metric-card" style="padding:10px 12px;">
+        <div class="metric-card">
           <div class="metric-label">Target Periode</div>
-          <div class="num" style="font-weight:800;font-size:0.96rem;">${escapeHtml(dyn.monthly_budget_formatted)}</div>
+          <div class="num" style="font-weight:800;font-size:var(--fs-headline);">${escapeHtml(dyn.monthly_budget_formatted)}</div>
         </div>
-        <div class="metric-card" style="padding:10px 12px;">
+        <div class="metric-card">
           <div class="metric-label">Total Terkunci Custom</div>
-          <div class="num" style="font-weight:800;font-size:0.96rem;">${escapeHtml(dyn.override_total_formatted)}</div>
+          <div class="num" style="font-weight:800;font-size:var(--fs-headline);">${escapeHtml(dyn.override_total_formatted)}</div>
           <div class="metric-sub">${dyn.override_count} dari ${dyn.active_days_count} hari aktif</div>
         </div>
-        <div class="metric-card" style="padding:10px 12px;">
+        <div class="metric-card">
           <div class="metric-label">Sisa Target Periode</div>
-          <div class="num" style="font-weight:800;font-size:0.96rem;">${escapeHtml(dyn.remaining_for_non_overrides_formatted)}</div>
+          <div class="num" style="font-weight:800;font-size:var(--fs-headline);">${escapeHtml(dyn.remaining_for_non_overrides_formatted)}</div>
           <div class="metric-sub">Untuk ${dyn.non_override_active_days} hari otomatis</div>
         </div>
-        <div class="metric-card" style="padding:10px 12px;">
+        <div class="metric-card">
           <div class="metric-label">Jatah / Hari Otomatis</div>
-          <div class="num text-pos" style="font-weight:800;font-size:0.96rem;">${escapeHtml(dyn.auto_rebalanced_daily_formatted)}</div>
+          <div class="num text-pos" style="font-weight:800;font-size:var(--fs-headline);">${escapeHtml(dyn.auto_rebalanced_daily_formatted)}</div>
           <div class="metric-sub">Dibagi rata ke sisa hari</div>
         </div>
       </div>
@@ -228,7 +228,7 @@ export async function renderCalendarView(container, app, { embeddedInBudget = fa
           ? `<div class="cal-multiselect-bar" id="cal-multiselect-bar">
               <div class="cal-ms-info">
                 <strong>${selectedSet.size} tanggal dipilih</strong>
-                <span class="text-muted" style="font-size:0.78rem;">Ketuk tanggal pada kalender untuk menambah atau melepas pilihan.</span>
+                <span class="text-muted" style="font-size:var(--fs-subhead);">Ketuk tanggal pada kalender untuk menambah atau melepas pilihan.</span>
               </div>
               <form id="cal-multiselect-form" class="cal-ms-form">
                 <input type="text" id="cal-ms-amount" class="input num" placeholder="Nominal jatah/hari (Rp)" inputmode="decimal" data-nominal ${selectedSet.size === 0 ? "disabled" : ""} />
@@ -407,7 +407,7 @@ function openWeekdayWeekendPresetDrawer(calData, calContainer, app, embeddedInBu
       : baseDaily;
 
   openDrawer({
-    title: `Atur Pola Weekday vs Weekend (${calData.month_label})`,
+    title: `Atur Pola Hari Kerja vs Akhir Pekan (${calData.month_label})`,
     subtitle: `${wdCount} hari kerja (Sen-Jum) & ${weCount} hari akhir pekan (Sab-Min).`,
     html: `
       <div class="live-free-banner" id="ww-preview-banner">
@@ -421,19 +421,19 @@ function openWeekdayWeekendPresetDrawer(calData, calContainer, app, embeddedInBu
       <form id="ww-preset-form">
         <div class="form-grid">
           <div class="field">
-            <label for="ww-weekday">Jatah Weekday / Sen-Jum (Rp)</label>
-            <input id="ww-weekday" name="weekday_amount" type="text" class="input num" inputmode="decimal" data-nominal value="${escapeHtml(formatNominalInputValue(suggestedWd))}" placeholder="Kosongkan untuk auto-rebalance" />
+            <label for="ww-weekday">Jatah Hari Kerja / Sen-Jum (Rp)</label>
+            <input id="ww-weekday" name="weekday_amount" type="text" class="input num" inputmode="decimal" data-nominal value="${escapeHtml(formatNominalInputValue(suggestedWd))}" placeholder="Kosongkan untuk bagi rata otomatis" />
             <div class="form-hint">${wdCount} hari kerja aktif</div>
           </div>
           <div class="field">
-            <label for="ww-weekend">Jatah Weekend / Sab-Min (Rp)</label>
-            <input id="ww-weekend" name="weekend_amount" type="text" class="input num" inputmode="decimal" data-nominal value="${escapeHtml(formatNominalInputValue(suggestedWe))}" placeholder="Kosongkan untuk auto-rebalance" />
+            <label for="ww-weekend">Jatah Akhir Pekan / Sab-Min (Rp)</label>
+            <input id="ww-weekend" name="weekend_amount" type="text" class="input num" inputmode="decimal" data-nominal value="${escapeHtml(formatNominalInputValue(suggestedWe))}" placeholder="Kosongkan untuk bagi rata otomatis" />
             <div class="form-hint">${weCount} hari akhir pekan aktif</div>
           </div>
         </div>
 
         <div style="margin-top:8px;">
-          <button type="button" class="btn btn-subtle btn-xs" id="btn-ww-fit-target">Hitung Pas Target Bulanan (Weekend +40%)</button>
+          <button type="button" class="btn btn-subtle btn-xs" id="btn-ww-fit-target">Hitung Pas Target Bulanan (Akhir Pekan +40%)</button>
         </div>
 
         <div class="form-actions" style="margin-top:16px;">
@@ -468,13 +468,13 @@ function openWeekdayWeekendPresetDrawer(calData, calContainer, app, embeddedInBu
           const autoWd = wdCount > 0 ? Math.floor(rem / wdCount) : 0;
           totEl.textContent = formatRupiah(monthlyBudget);
           bannerEl.classList.toggle("is-deficit", we * weCount > monthlyBudget && monthlyBudget > 0);
-          hintEl.textContent = `Auto-rebalance Weekday: ${formatRupiah(autoWd)}/hari`;
+          hintEl.textContent = `Bagi otomatis Hari Kerja: ${formatRupiah(autoWd)}/hari`;
         } else if (wd !== null && wdCount > 0) {
           const rem = Math.max(0, monthlyBudget - wd * wdCount);
           const autoWe = weCount > 0 ? Math.floor(rem / weCount) : 0;
           totEl.textContent = formatRupiah(monthlyBudget);
           bannerEl.classList.toggle("is-deficit", wd * wdCount > monthlyBudget && monthlyBudget > 0);
-          hintEl.textContent = `Auto-rebalance Weekend: ${formatRupiah(autoWe)}/hari`;
+          hintEl.textContent = `Bagi otomatis Akhir Pekan: ${formatRupiah(autoWe)}/hari`;
         }
       };
 
@@ -495,7 +495,7 @@ function openWeekdayWeekendPresetDrawer(calData, calContainer, app, embeddedInBu
         const wd = String(wdInput.value || "").trim() ? parseNominal(wdInput.value) : null;
         const we = String(weInput.value || "").trim() ? parseNominal(weInput.value) : null;
         if (wd === null && we === null) {
-          showToast("Isi minimal nominal Weekday atau Weekend.", { type: "error" });
+          showToast("Isi minimal nominal Hari Kerja atau Akhir Pekan.", { type: "error" });
           return;
         }
         const btn = ev.currentTarget.querySelector('button[type="submit"]');
@@ -553,7 +553,7 @@ async function openCalendarDayDrawer(dateStr, calContainer, app, embeddedInBudge
     : (dayData.expenses || []).filter((t) => isNonDailyTx(t));
 
   const renderExpenseRow = (tx, showNonDailyBadge = false) => `
-    <div class="list-row" style="padding:10px 12px;">
+    <div class="list-row">
       <div class="list-row-main">
         <div class="list-row-title">
           <span>${escapeHtml(tx.description || tx.category_name)}</span>
@@ -578,7 +578,7 @@ async function openCalendarDayDrawer(dateStr, calContainer, app, embeddedInBudge
 
   const dailyExpensesHtml = dailyExpenses.length
     ? dailyExpenses.map((tx) => renderExpenseRow(tx, false)).join("")
-    : `<p class="text-muted" style="font-size:0.84rem;">Belum ada belanja Harian di tanggal ini.</p>`;
+    : `<p class="text-muted" style="font-size:var(--fs-body);">Belum ada belanja Harian di tanggal ini.</p>`;
 
   const nonDailyExpensesHtml = nonDailyExpenses.length
     ? `
@@ -599,7 +599,7 @@ async function openCalendarDayDrawer(dateStr, calContainer, app, embeddedInBudge
           ${dayData.incomes
             .map(
               (inc) => `
-            <div class="list-row" style="padding:10px 12px;">
+            <div class="list-row">
               <div class="list-row-main">
                 <div class="list-row-title">
                   <span>${escapeHtml(inc.source)}</span>
@@ -641,36 +641,36 @@ async function openCalendarDayDrawer(dateStr, calContainer, app, embeddedInBudge
       ${
         !dayData.period_exists || ds.is_elapsed
           ? `<div class="grid-2-fixed" style="margin-bottom:14px;">
-              <div class="metric-card" style="padding:10px 12px;">
+              <div class="metric-card">
                 <div class="metric-label">Jatah Hari Ini</div>
-                <div class="num" style="font-weight:800;font-size:0.96rem;">${escapeHtml(ds.effective_available_formatted)}</div>
+                <div class="num" style="font-weight:800;font-size:var(--fs-headline);">${escapeHtml(ds.effective_available_formatted)}</div>
                 <div class="metric-sub">Dasar ${escapeHtml(ds.daily_base_formatted)}</div>
               </div>
-              <div class="metric-card" style="padding:10px 12px;">
+              <div class="metric-card">
                 <div class="metric-label">Terpakai</div>
-                <div class="num" style="font-weight:800;font-size:0.96rem;">${escapeHtml(ds.actual_formatted)}</div>
+                <div class="num" style="font-weight:800;font-size:var(--fs-headline);">${escapeHtml(ds.actual_formatted)}</div>
                 <div class="metric-sub">Dari jatah harian</div>
               </div>
-              <div class="metric-card" style="padding:10px 12px;">
+              <div class="metric-card">
                 <div class="metric-label">Sisa Kemarin</div>
-                <div class="num ${ds.usable_opening_rollover < 0 ? "text-neg" : ds.usable_opening_rollover > 0 ? "text-pos" : ""}" style="font-weight:800;font-size:0.96rem;">${escapeHtml(ds.usable_opening_formatted)}</div>
+                <div class="num ${ds.usable_opening_rollover < 0 ? "text-neg" : ds.usable_opening_rollover > 0 ? "text-pos" : ""}" style="font-weight:800;font-size:var(--fs-headline);">${escapeHtml(ds.usable_opening_formatted)}</div>
                 <div class="metric-sub">Sisa hari sebelumnya</div>
               </div>
-              <div class="metric-card" style="padding:10px 12px;">
+              <div class="metric-card">
                 <div class="metric-label">Sisa ke Besok</div>
-                <div class="num ${ds.closing_rollover < 0 ? "text-neg" : ds.closing_rollover > 0 ? "text-pos" : ""}" style="font-weight:800;font-size:0.96rem;">${escapeHtml(ds.closing_rollover_formatted)}</div>
+                <div class="num ${ds.closing_rollover < 0 ? "text-neg" : ds.closing_rollover > 0 ? "text-pos" : ""}" style="font-weight:800;font-size:var(--fs-headline);">${escapeHtml(ds.closing_rollover_formatted)}</div>
                 <div class="metric-sub">Non-Harian: ${escapeHtml(ds.non_daily_spent_formatted || ds.special_budget_spending_formatted || ds.reward_formatted || "Rp0")}</div>
               </div>
             </div>`
           : `<div class="grid-2-fixed" style="margin-bottom:14px;">
-              <div class="metric-card" style="padding:10px 12px;">
+              <div class="metric-card">
                 <div class="metric-label">Jatah Harian Tanggal Ini</div>
-                <div class="num" style="font-weight:800;font-size:0.96rem;">${escapeHtml(ds.daily_base_formatted)}</div>
+                <div class="num" style="font-weight:800;font-size:var(--fs-headline);">${escapeHtml(ds.daily_base_formatted)}</div>
                 <div class="metric-sub">${ds.is_custom_override ? "Dikunci custom" : "Hasil pembagian otomatis"}</div>
               </div>
-              <div class="metric-card" style="padding:10px 12px;">
+              <div class="metric-card">
                 <div class="metric-label">Status</div>
-                <div style="font-weight:800;font-size:0.96rem;">${ds.is_after_cutoff || ds.is_before_cutoff ? "Di luar rentang periode" : "Belum jalan"}</div>
+                <div style="font-weight:800;font-size:var(--fs-headline);">${ds.is_after_cutoff || ds.is_before_cutoff ? "Di luar batas periode" : "Belum jalan"}</div>
                 <div class="metric-sub">${ds.is_before_cutoff || ds.is_after_cutoff ? "Tidak dihitung dalam jatah harian periode ini" : "Tanggal belum dimulai"}</div>
               </div>
             </div>`
@@ -704,7 +704,7 @@ async function openCalendarDayDrawer(dateStr, calContainer, app, embeddedInBudge
         <h3 style="margin-bottom:10px;">Tambah Pengeluaran di Tanggal Ini</h3>
         ${
           dayData.period_closed
-            ? '<div class="callout">Periode ini sudah dikunci. Buka kembali periode di Ringkasan (Analitik) jika ingin menambah transaksi.</div>'
+            ? '<div class="callout">Periode ini sudah dikunci. Buka kembali periode di Budget (Atur Budget) jika ingin menambah transaksi.</div>'
             : `
           <form id="drawer-cal-add-form">
             <div class="form-grid">

@@ -4,7 +4,6 @@ import { api } from "../api.js";
 import {
   openAccountMutationsDrawer,
   openIncomeDrawer,
-  openTransferDrawer,
 } from "../components/accountMutationsDrawer.js";
 import { openAccountEditor } from "../components/editors.js";
 import {
@@ -36,7 +35,6 @@ export async function renderWalletsView(container, app) {
   state.walletFilter = walletFilter;
 
   const activeAccounts = (data.accounts || []).filter((a) => a.is_active);
-  const incomeSources = state.meta?.income_sources || ["Gaji Bulanan", "Bonus", "Cashback", "Lainnya"];
 
   container.innerHTML = `
     <div class="page-header">
@@ -45,40 +43,21 @@ export async function renderWalletsView(container, app) {
         <p class="page-header-sub">Saldo m-Banking tetap utuh. Ketuk kartu rekening mana saja untuk melihat mutasi lengkap.</p>
       </div>
       <div class="wallet-quick-actions">
-        <button type="button" class="btn btn-subtle btn-sm" id="btn-w-open-income">Catat Pemasukan</button>
-        <button type="button" class="btn btn-subtle btn-sm" id="btn-w-open-transfer">Transfer</button>
         <button type="button" class="btn btn-primary btn-sm" id="btn-add-account">+ Tambah Akun</button>
       </div>
     </div>
 
-    <section class="section-block card">
-      <div class="card-title-row" style="margin-bottom:14px;">
-        <div class="tabs-bar" role="tablist" aria-label="Menu Dompet">
-          <button type="button" class="tab-btn ${subTab === "accounts" ? "is-active" : ""}" data-wtab="accounts" id="tab-wallet-accounts">Rekening (${(data.accounts || []).length})</button>
-          <button type="button" class="tab-btn ${subTab === "reconcile" ? "is-active" : ""}" data-wtab="reconcile" id="tab-wallet-reconcile">Samakan dengan Bank</button>
-        </div>
+    <div class="section-block" style="margin-bottom:14px;">
+      <div class="tabs-bar" role="tablist" aria-label="Menu Dompet">
+        <button type="button" class="tab-btn ${subTab === "accounts" ? "is-active" : ""}" data-wtab="accounts" id="tab-wallet-accounts">Rekening (${(data.accounts || []).length})</button>
+        <button type="button" class="tab-btn ${subTab === "reconcile" ? "is-active" : ""}" data-wtab="reconcile" id="tab-wallet-reconcile">Samakan dengan Bank</button>
       </div>
-      <div id="wallet-sub-slot"></div>
-    </section>
+    </div>
+    <div id="wallet-sub-slot"></div>
   `;
 
   container.querySelector("#btn-add-account")?.addEventListener("click", () => {
     openAccountEditor(null, { state, onSaved: () => app.refreshAll() });
-  });
-  container.querySelector("#btn-w-open-income")?.addEventListener("click", () => {
-    openIncomeDrawer({
-      accounts: activeAccounts,
-      incomeSources,
-      state,
-      onSaved: () => app.refreshAll(),
-    });
-  });
-  container.querySelector("#btn-w-open-transfer")?.addEventListener("click", () => {
-    openTransferDrawer({
-      accounts: activeAccounts,
-      state,
-      onSaved: () => app.refreshAll(),
-    });
   });
 
   container.querySelectorAll("[data-wtab]").forEach((btn) => {
@@ -143,13 +122,10 @@ function renderAccountsSubTab(slot, data, walletFilter, rootContainer, app) {
         <button type="button" class="tab-btn ${walletFilter === "liquid" ? "is-active" : ""}" data-af="liquid">Harian</button>
         <button type="button" class="tab-btn ${walletFilter === "savings" ? "is-active" : ""}" data-af="savings">Tabungan</button>
       </div>
-      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-        <button type="button" class="btn btn-subtle btn-xs" id="btn-run-automation">Proses Bunga/Biaya Sekarang</button>
-      </div>
     </div>
     ${
       filtered.length
-        ? `<div class="grid-auto-wallets">
+        ? `<div class="section-block grid-auto-wallets">
             ${filtered
               .map((acc) => {
                 const intSum = acc.interest_summary || {};
@@ -160,7 +136,7 @@ function renderAccountsSubTab(slot, data, walletFilter, rootContainer, app) {
                 <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
                   <div style="min-width:0;">
                     <h3 style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(acc.name)}</h3>
-                    <span class="text-muted" style="font-size:0.75rem;">${escapeHtml(acc.account_type_label)}</span>
+                    <span class="text-muted" style="font-size:var(--fs-caption);">${escapeHtml(acc.account_type_label)}</span>
                   </div>
                   <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:flex-end;">
                     <span class="badge badge-teal wallet-mutasi-pill">Lihat Mutasi</span>
@@ -205,21 +181,23 @@ function renderAccountsSubTab(slot, data, walletFilter, rootContainer, app) {
               })
               .join("")}
           </div>`
-        : `<div class="empty-state">
-            <h3>Belum ada akun di kategori ini</h3>
-            <p>Ubah filter di atas atau ketuk <b>+ Tambah Akun</b> di pojok kanan atas.</p>
-          </div>`
+        : `<section class="section-block card">
+            <div class="empty-state">
+              <h3>Belum ada akun di kategori ini</h3>
+              <p>Ubah filter di atas atau ketuk <b>+ Tambah Akun</b> di pojok kanan atas.</p>
+            </div>
+          </section>`
     }
-    <div style="margin-top:20px;padding-top:16px;border-top:1px solid var(--border-subtle);" id="wallet-incomes-section">
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+    <section class="section-block card" id="wallet-incomes-section">
+      <div class="card-title-row">
         <div>
           <h3 style="margin-bottom:2px;">Pemasukan ${escapeHtml(data.month_label || "Bulan Ini")} (${incomes.length})</h3>
-          <p class="text-muted" style="font-size:0.78rem;">Total masuk bulan ini: <strong class="num text-pos">${escapeHtml(data.incomes_total_formatted || "Rp0")}</strong>. Edit atau hapus langsung dari sini.</p>
+          <p class="text-muted" style="font-size:var(--fs-subhead);">Total masuk bulan ini: <strong class="num text-pos">${escapeHtml(data.incomes_total_formatted || "Rp0")}</strong>. Edit atau hapus langsung dari sini.</p>
         </div>
       </div>
       ${
         data.period_closed && incomes.length > 0
-          ? '<div class="callout" style="margin-bottom:10px;">Periode ini sudah dikunci. Buka kembali lewat Ringkasan (Analitik) jika perlu mengubah pemasukan.</div>'
+          ? '<div class="callout" style="margin-bottom:10px;">Periode ini sudah dikunci. Buka kembali lewat Budget (Atur Budget) jika perlu mengubah pemasukan.</div>'
           : ""
       }
       ${
@@ -228,7 +206,7 @@ function renderAccountsSubTab(slot, data, walletFilter, rootContainer, app) {
               ${visibleIncomes
                 .map(
                   (inc) => `
-                <div class="list-row" style="padding:10px 12px;" data-wallet-inc="${inc.id}">
+                <div class="list-row" data-wallet-inc="${inc.id}">
                   <div class="list-row-main">
                     <div class="list-row-title">
                       <span>${escapeHtml(inc.source)}</span>
@@ -263,15 +241,16 @@ function renderAccountsSubTab(slot, data, walletFilter, rootContainer, app) {
                   </div>`
                 : ""
             }`
-          : `<p class="text-muted" style="font-size:0.84rem;">Belum ada pemasukan tercatat di ${escapeHtml(data.month_label || "bulan ini")}.</p>`
+          : `<p class="text-muted" style="font-size:var(--fs-body);">Belum ada pemasukan tercatat di ${escapeHtml(data.month_label || "bulan ini")}.</p>`
       }
-    </div>
-    <div style="margin-top:20px;padding-top:16px;border-top:1px solid var(--border-subtle);">
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+    </section>
+    <section class="section-block card" id="wallet-automation-section">
+      <div class="card-title-row">
         <div>
           <h3 style="margin-bottom:2px;">Riwayat Bunga & Biaya Otomatis</h3>
-          <p class="text-muted" style="font-size:0.78rem;">Bunga menambah saldo rekening tanpa mengganggu budget harian. Entri yang dihapus ditandai skip agar tidak muncul lagi.</p>
+          <p class="text-muted" style="font-size:var(--fs-subhead);">Bunga menambah saldo rekening tanpa mengganggu budget harian. Entri yang dihapus ditandai skip agar tidak muncul lagi.</p>
         </div>
+        <button type="button" class="btn btn-subtle btn-xs" id="btn-run-automation">Proses Bunga/Biaya Sekarang</button>
       </div>
       ${
         automationLogs.length
@@ -280,7 +259,7 @@ function renderAccountsSubTab(slot, data, walletFilter, rootContainer, app) {
                 .slice(0, 12)
                 .map(
                   (log) => `
-                <div class="list-row" style="padding:10px 12px;gap:10px;flex-wrap:wrap;" data-auto-log="${log.id}">
+                <div class="list-row" style="gap:10px;flex-wrap:wrap;" data-auto-log="${log.id}">
                   <div class="list-row-main">
                     <div class="list-row-title" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
                       <span>${escapeHtml(log.account_name || "-")}</span>
@@ -302,30 +281,23 @@ function renderAccountsSubTab(slot, data, walletFilter, rootContainer, app) {
                 )
                 .join("")}
             </div>`
-          : `<p class="text-muted" style="font-size:0.84rem;">Belum ada bunga atau biaya admin otomatis yang tercatat.</p>`
+          : `<p class="text-muted" style="font-size:var(--fs-body);">Belum ada bunga atau biaya admin otomatis yang tercatat.</p>`
       }
-    </div>
+    </section>
   `;
 
   slot.querySelectorAll("[data-af]").forEach((btn) => {
     btn.addEventListener("click", () => {
       state.walletFilter = btn.dataset.af;
       renderAccountsSubTab(slot, data, state.walletFilter, rootContainer, app);
-    });
-  });
-
-  slot.querySelector("#btn-w-sub-add-income")?.addEventListener("click", () => {
-    openIncomeDrawer({
-      accounts: data.accounts || [],
-      incomeSources,
-      state,
-      onSaved: () => app.refreshAll(),
+      if (isPrivacyMode()) applyPrivacyMask(slot);
     });
   });
 
   slot.querySelector("#btn-w-toggle-incomes")?.addEventListener("click", () => {
     state.showAllWalletIncomes = !showAllIncomes;
     renderAccountsSubTab(slot, data, state.walletFilter, rootContainer, app);
+    if (isPrivacyMode()) applyPrivacyMask(slot);
   });
 
   slot.querySelectorAll("[data-edit-wallet-inc]").forEach((btn) => {
@@ -631,7 +603,7 @@ function openEditAutomationLogDrawer(log, { onSaved }) {
       <form id="edit-auto-log-form">
         <div class="form-grid">
           <div class="field field-full">
-            <div class="text-muted" style="font-size:0.82rem;">
+            <div class="text-muted" style="font-size:var(--fs-subhead);">
               ${escapeHtml(log.account_name || "-")} | Tanggal ${escapeHtml(log.date_label)}
             </div>
           </div>
@@ -683,81 +655,83 @@ function renderReconcileSubTab(slot, data, activeAccounts, app) {
   const { state } = app;
   const preselectId = state.reconcileAccountId || activeAccounts[0]?.id || "";
   slot.innerHTML = `
-    <div class="grid-2">
-      <div>
-        <h3 style="margin-bottom:4px;">Samakan dengan Bank</h3>
-        <p class="text-muted" style="font-size:0.78rem;margin-bottom:12px;">
-          Masukkan saldo asli di aplikasi bank atau dompetmu agar selisih otomatis tercatat dan saldo kembali pas.
-        </p>
-        ${
-          activeAccounts.length === 0
-            ? '<div class="callout">Tambahkan minimal satu akun aktif dulu untuk menyamakan saldo.</div>'
-            : `
-          <form id="wallet-recon-form">
-            <div class="form-grid">
-              <div class="field field-full">
-                <label for="rec-acc">Pilih Akun</label>
-                <select id="rec-acc" name="account_id" class="select">
-                  ${activeAccounts
-                    .map(
-                      (a) =>
-                        `<option value="${a.id}" ${Number(preselectId) === Number(a.id) ? "selected" : ""}>${escapeHtml(a.name)} (Catatan: ${escapeHtml(a.current_balance_formatted)})</option>`
-                    )
-                    .join("")}
-                </select>
+    <section class="section-block card">
+      <div class="grid-2">
+        <div>
+          <h3 style="margin-bottom:4px;">Samakan dengan Bank</h3>
+          <p class="text-muted" style="font-size:var(--fs-subhead);margin-bottom:12px;">
+            Masukkan saldo asli di aplikasi bank atau dompetmu agar selisih otomatis tercatat dan saldo kembali pas.
+          </p>
+          ${
+            activeAccounts.length === 0
+              ? '<div class="callout">Tambahkan minimal satu akun aktif dulu untuk menyamakan saldo.</div>'
+              : `
+            <form id="wallet-recon-form">
+              <div class="form-grid">
+                <div class="field field-full">
+                  <label for="rec-acc">Pilih Akun</label>
+                  <select id="rec-acc" name="account_id" class="select">
+                    ${activeAccounts
+                      .map(
+                        (a) =>
+                          `<option value="${a.id}" ${Number(preselectId) === Number(a.id) ? "selected" : ""}>${escapeHtml(a.name)} (Catatan: ${escapeHtml(a.current_balance_formatted)})</option>`
+                      )
+                      .join("")}
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="rec-date">Tanggal</label>
+                  <input id="rec-date" name="reconciliation_date" type="date" class="input" value="${escapeHtml(state.asOfDate)}" required />
+                </div>
+                <div class="field">
+                  <label for="rec-actual">Saldo Asli Sekarang (Rp)</label>
+                  <input id="rec-actual" name="actual_balance" type="text" class="input num" placeholder="Contoh: 1.250.000,50" inputmode="decimal" data-nominal data-allow-negative="true" required />
+                </div>
+                <div class="field field-full">
+                  <label for="rec-notes">Catatan (Opsional)</label>
+                  <input id="rec-notes" name="notes" type="text" class="input" placeholder="Contoh: Samakan dengan m-Banking akhir minggu" />
+                </div>
               </div>
-              <div class="field">
-                <label for="rec-date">Tanggal</label>
-                <input id="rec-date" name="reconciliation_date" type="date" class="input" value="${escapeHtml(state.asOfDate)}" required />
+              <div class="form-actions">
+                <button type="submit" class="btn btn-primary btn-sm">Simpan Penyesuaian</button>
               </div>
-              <div class="field">
-                <label for="rec-actual">Saldo Asli Sekarang (Rp)</label>
-                <input id="rec-actual" name="actual_balance" type="text" class="input num" placeholder="Contoh: 1.250.000,50" inputmode="decimal" data-nominal data-allow-negative="true" required />
-              </div>
-              <div class="field field-full">
-                <label for="rec-notes">Catatan (Opsional)</label>
-                <input id="rec-notes" name="notes" type="text" class="input" placeholder="Contoh: Samakan dengan m-Banking akhir minggu" />
-              </div>
-            </div>
-            <div class="form-actions">
-              <button type="submit" class="btn btn-primary btn-sm">Simpan Penyesuaian</button>
-            </div>
-          </form>
-        `
-        }
-      </div>
+            </form>
+          `
+          }
+        </div>
 
-      <div>
-        <h3 style="margin-bottom:10px;">Riwayat Samakan dengan Bank</h3>
-        ${
-          data.reconciliations.length
-            ? `<div class="list-stack">
-                ${data.reconciliations
-                  .map(
-                    (rec) => `
-                  <div class="list-row" style="padding:10px 12px;gap:10px;flex-wrap:wrap;" data-recon-row="${rec.id}">
-                    <div class="list-row-main">
-                      <div class="list-row-title">${escapeHtml(rec.account_name)}</div>
-                      <div class="list-row-sub">
-                        ${escapeHtml(rec.date_label)} | Catatan ${escapeHtml(rec.system_balance_formatted)} -> Asli ${escapeHtml(rec.actual_balance_formatted)}
-                        ${rec.notes ? ` | ${escapeHtml(rec.notes)}` : ""}
+        <div>
+          <h3 style="margin-bottom:10px;">Riwayat Samakan dengan Bank</h3>
+          ${
+            data.reconciliations.length
+              ? `<div class="list-stack">
+                  ${data.reconciliations
+                    .map(
+                      (rec) => `
+                    <div class="list-row" style="gap:10px;flex-wrap:wrap;" data-recon-row="${rec.id}">
+                      <div class="list-row-main">
+                        <div class="list-row-title">${escapeHtml(rec.account_name)}</div>
+                        <div class="list-row-sub">
+                          ${escapeHtml(rec.date_label)} | Catatan ${escapeHtml(rec.system_balance_formatted)} &rarr; Asli ${escapeHtml(rec.actual_balance_formatted)}
+                          ${rec.notes ? ` | ${escapeHtml(rec.notes)}` : ""}
+                        </div>
+                      </div>
+                      <div style="display:flex;align-items:center;gap:8px;">
+                        <span class="tx-amount ${rec.discrepancy_amount < 0 ? "text-neg" : rec.discrepancy_amount > 0 ? "text-pos" : ""}">
+                          ${escapeHtml(rec.discrepancy_formatted)}
+                        </span>
+                        <button type="button" class="btn btn-danger-soft btn-xs" data-del-recon="${rec.id}">Hapus</button>
                       </div>
                     </div>
-                    <div style="display:flex;align-items:center;gap:8px;">
-                      <span class="tx-amount ${rec.discrepancy_amount < 0 ? "text-neg" : rec.discrepancy_amount > 0 ? "text-pos" : ""}">
-                        ${escapeHtml(rec.discrepancy_formatted)}
-                      </span>
-                      <button type="button" class="btn btn-danger-soft btn-xs" data-del-recon="${rec.id}">Hapus</button>
-                    </div>
-                  </div>
-                `
-                  )
-                  .join("")}
-              </div>`
-            : `<p class="text-muted" style="font-size:0.84rem;">Belum ada riwayat penyesuaian saldo bank.</p>`
-        }
+                  `
+                    )
+                    .join("")}
+                </div>`
+              : `<p class="text-muted" style="font-size:var(--fs-body);">Belum ada riwayat penyesuaian saldo bank.</p>`
+          }
+        </div>
       </div>
-    </div>
+    </section>
   `;
 
   slot.querySelectorAll("[data-del-recon]").forEach((btn) => {

@@ -8,13 +8,11 @@ import {
 } from "../components/categoryDrawer.js";
 import {
   buildKnownPeopleDatalistOptions,
-  openDebtFormDrawer,
   renderDebtLedgerSection,
   resolveAliasHint,
 } from "../components/debtLedger.js";
 import { openTransactionEditor } from "../components/editors.js";
 import { openSplitBillEditor } from "../components/quickAddModal.js";
-import { renderQuickInputWidget } from "../components/quickInput.js";
 import {
   applyPrivacyMask,
   closeDrawer,
@@ -73,10 +71,7 @@ export async function renderTransactionsView(container, app) {
       </div>
       <div class="tx-header-controls">
         <div class="tx-header-actions">
-          <button type="button" class="btn btn-subtle btn-sm" id="btn-tx-open-manual">+ Catat Manual</button>
-          <button type="button" class="btn btn-subtle btn-sm" id="btn-tx-open-debt">+ Utang / Piutang</button>
           <button type="button" class="btn btn-subtle btn-sm" id="btn-tx-open-csv">Impor CSV</button>
-          <button type="button" class="btn btn-primary btn-sm" id="btn-tx-open-split-bill">+ Split Bill</button>
         </div>
         <div class="tabs-bar" role="tablist" aria-label="Submenu Transaksi">
           <button type="button" class="tab-btn ${subTab === "history" ? "is-active" : ""}" data-sub="history" id="tab-tx-history">Riwayat</button>
@@ -96,23 +91,8 @@ export async function renderTransactionsView(container, app) {
     await renderTransactionsView(container, app);
   };
 
-  container.querySelector("#btn-tx-open-manual")?.addEventListener("click", () => {
-    openManualExpenseDrawer(app, reloadActiveTab);
-  });
-  container.querySelector("#btn-tx-open-debt")?.addEventListener("click", () => {
-    openDebtFormDrawer({
-      state,
-      accounts: state.meta?.accounts || [],
-      categories: state.meta?.categories || [],
-      knownPeople: state.meta?.known_people || [],
-      onSaved: reloadActiveTab,
-    });
-  });
   container.querySelector("#btn-tx-open-csv")?.addEventListener("click", () => {
     openCsvImportDrawer(app, reloadActiveTab);
-  });
-  container.querySelector("#btn-tx-open-split-bill")?.addEventListener("click", () => {
-    app.openQuickAdd({ initialTab: "split_bill" });
   });
 
   container.querySelectorAll(".tab-btn[data-sub]").forEach((btn) => {
@@ -199,8 +179,6 @@ async function renderHistoryTab(subBody, app) {
   ];
 
   subBody.innerHTML = `
-    <div id="tx-quick-slot"></div>
-
     <section class="section-block grid-4" id="tx-totals-cards"></section>
 
     <section class="section-block card">
@@ -694,15 +672,6 @@ async function renderHistoryTab(subBody, app) {
     }
   };
 
-  renderQuickInputWidget(subBody.querySelector("#tx-quick-slot"), {
-    state,
-    inputId: "quick-input-box",
-    onSaved: async () => {
-      await app.refreshMeta();
-      await loadList();
-    },
-  });
-
   const debouncedReload = debounce(loadList, 200);
   syncDateChip();
   subBody.querySelectorAll("[data-tx-scope]").forEach((btn) => {
@@ -775,7 +744,7 @@ async function renderSplitBillsTab(subBody, app) {
       <div class="card-title-row">
         <div>
           <h2>Riwayat Split Bill (${items.length})</h2>
-          <p class="text-muted" style="font-size:0.8rem;margin-top:2px;">
+          <p class="text-muted" style="font-size:var(--fs-subhead);margin-top:2px;">
             Patungan makan & tagihan bersama yang otomatis tersinkron ke Buku Utang & Piutang.
           </p>
         </div>
@@ -795,7 +764,7 @@ async function renderSplitBillsTab(subBody, app) {
                     )
                     .join("");
                   return `
-                <article class="list-row" style="padding:14px;flex-wrap:wrap;gap:12px;" data-sb-id="${sb.id}">
+                <article class="list-row" style="flex-wrap:wrap;gap:12px;" data-sb-id="${sb.id}">
                   <div class="list-row-main" style="min-width:220px;">
                     <div class="list-row-title" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                       <span>${escapeHtml(sb.merchant)}</span>
@@ -998,7 +967,7 @@ function openManualExpenseDrawer(app, onSaved = null) {
             <div class="field field-full" id="man-split-loan-acc-wrap" hidden>
               <label for="man-split-loan-acc">Masuk ke Dompet (Opsional - Pinjaman)</label>
               <select id="man-split-loan-acc" name="split_loan_account_id" class="select">
-                <option value="">Kosong (Ditalangin Belanja, saldo dompet tetap)</option>
+                <option value="">Kosong (Dibayarin teman saat belanja, saldo dompet tetap)</option>
                 ${(state.meta?.accounts || [])
                   .map(
                     (a) =>
@@ -1219,7 +1188,7 @@ function openCsvImportDrawer(app, onSaved = null) {
           </div>
 
           <details style="margin-bottom:14px;">
-            <summary style="cursor:pointer;font-weight:700;font-size:0.84rem;color:var(--text-secondary);">
+            <summary style="cursor:pointer;font-weight:700;font-size:var(--fs-body);color:var(--text-secondary);">
               2. Sesuaikan Pemetaan Kolom CSV (Opsional)
             </summary>
             <div class="form-grid" style="margin-top:10px;" id="csv-map-grid">

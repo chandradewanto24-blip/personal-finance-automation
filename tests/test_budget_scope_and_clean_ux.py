@@ -360,7 +360,6 @@ def test_clean_ux_markers_and_zero_em_en_dashes() -> None:
         "web/static/js/components/budgetPlanner.js",
         "web/static/js/components/editors.js",
         "web/static/js/components/quickAddModal.js",
-        "web/static/js/components/quickInput.js",
         "web/static/js/components/recurringSection.js",
         "web/static/js/components/debtLedger.js",
         "web/static/js/components/accountMutationsDrawer.js",

@@ -2396,7 +2396,7 @@ button.wallet-kpi-card.is-selected {
   background: var(--bg-surface);
 }
 
-/* Mode Kekayaan & Financial Checkup */
+/* Mode Kekayaan & Cek Kesehatan Keuangan */
 .wealth-hero {
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
@@ -4619,10 +4619,9 @@ button.wallet-kpi-card.is-selected {
   }
 
   .tx-header-actions {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 8px;
-    width: 100%;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
   }
 
   .tx-header-actions .btn,
@@ -4630,11 +4629,6 @@ button.wallet-kpi-card.is-selected {
   .qa-tabs .tab-btn {
     min-height: 44px;
     max-width: 100%;
-  }
-
-  .qa-tabs {
-    display: flex;
-    flex-wrap: wrap;
   }
 }
 
@@ -6207,4 +6201,401 @@ button.dash-summary-card:focus-visible {
     border-top: none;
   }
 }
+
+/* PR #21: Penyeragaman Ergonomi UI 6 Halaman Lain */
+
+.card .list-stack,
+.drawer-body .list-stack {
+  gap: 0;
+}
+
+.card .list-row,
+.card .talangan-row,
+.drawer-body .list-row {
+  border: none;
+  border-bottom: 1px solid var(--border-subtle);
+  border-radius: 0;
+  background: transparent;
+  padding: 12px 4px;
+  box-shadow: none;
+}
+
+.card .list-row:last-child,
+.card .talangan-row:last-child,
+.drawer-body .list-row:last-child {
+  border-bottom: none;
+}
+
+.card .list-row:hover,
+.card .talangan-row:hover,
+.drawer-body .list-row:hover {
+  background: var(--bg-surface-hover);
+  border-radius: 8px;
+}
+
+.card .list-row.is-transfer-row,
+.drawer-body .list-row.is-transfer-row {
+  border: none;
+  border-bottom: 1px solid var(--border-subtle);
+  border-left: 3px solid var(--border-strong);
+  border-radius: 0;
+  padding-left: 10px;
+  background: transparent;
+}
+
+.card .list-row.is-transfer-row:last-child,
+.drawer-body .list-row.is-transfer-row:last-child {
+  border-bottom: none;
+}
+
+.card .list-row.is-deleted,
+.drawer-body .list-row.is-deleted {
+  border: none;
+  border-bottom: 1px solid var(--border-subtle);
+  border-left: 3px solid var(--tone-red-text);
+  border-radius: 0;
+  padding-left: 10px;
+  background: var(--bg-surface-soft);
+  opacity: 0.72;
+}
+
+.card .list-row.is-deleted:last-child,
+.drawer-body .list-row.is-deleted:last-child {
+  border-bottom: none;
+}
+
+.card .talangan-row-bottom {
+  border-top: none;
+  padding-top: 4px;
+}
+
+/* Flatten sub-boxes inside top-level cards across 6 views */
+
+.card .bp-slider-row {
+  padding: 12px 4px;
+}
+
+.card .bp-summary-strip {
+  gap: 0;
+  border-top: 1px solid var(--border-subtle);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.card .bp-summary-strip .compact-stat-box {
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  padding: 10px 12px;
+  border-right: 1px solid var(--border-subtle);
+}
+
+.card .bp-summary-strip .compact-stat-box:last-child {
+  border-right: none;
+}
+
+.card .cal-rebalance-grid {
+  gap: 0;
+  border-top: 1px solid var(--border-subtle);
+  margin-top: 10px;
+  padding-top: 4px;
+}
+
+.card .cal-rebalance-grid .metric-card {
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  padding: 10px 12px;
+  border-right: 1px solid var(--border-subtle);
+}
+
+.card .cal-rebalance-grid .metric-card:last-child {
+  border-right: none;
+}
+
+.card .daily-sync-panel .compact-stat-box {
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  border-right: 1px solid var(--border-subtle);
+  padding: 8px 12px;
+}
+
+.card .daily-sync-panel .compact-stat-box:last-child {
+  border-right: none;
+}
+
+.card .daily-sync-panel .daily-sync-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+
+.card .daily-sync-panel .daily-sync-item {
+  border: none;
+  border-bottom: 1px solid var(--border-subtle);
+  border-radius: 0;
+  background: transparent;
+  padding: 10px 4px;
+}
+
+.card .daily-sync-panel .daily-sync-item:last-child {
+  border-bottom: none;
+}
+
+.card .daily-sync-panel .daily-sync-item:hover {
+  background: var(--bg-surface-hover);
+  border-radius: 8px;
+}
+
+.card .goal-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+
+.card .goal-card {
+  border: none;
+  border-bottom: 1px solid var(--border-subtle);
+  border-radius: 0;
+  background: transparent;
+  padding: 14px 4px;
+  box-shadow: none;
+}
+
+.card .goal-card:last-child {
+  border-bottom: none;
+}
+
+.card .goal-card.is-done {
+  border-left: 3px solid var(--tone-green-bar);
+  padding-left: 12px;
+}
+
+.card .person-ledger-card {
+  border: none;
+  border-bottom: 1px solid var(--border-subtle);
+  border-radius: 0;
+  background: transparent;
+  padding: 12px 4px;
+  box-shadow: none;
+}
+
+.card .person-ledger-card:last-child {
+  border-bottom: none;
+}
+
+.card .person-details-body {
+  border: none;
+  border-top: 1px solid var(--border-subtle);
+  border-radius: 0;
+  background: transparent;
+  padding: 10px 0 4px 12px;
+  margin-top: 8px;
+}
+
+.card .person-item-row {
+  border: none;
+  border-bottom: 1px solid var(--border-subtle);
+  border-radius: 0;
+  background: transparent;
+  padding: 10px 4px;
+}
+
+.card .person-item-row:last-child {
+  border-bottom: none;
+}
+
+.card .person-item-row:hover {
+  background: var(--bg-surface-hover);
+  border-radius: 8px;
+}
+
+.card .debt-payment-history {
+  border: none;
+  border-left: 2px solid var(--border-subtle);
+  border-radius: 0;
+  background: transparent;
+  padding: 6px 0 6px 12px;
+  margin-top: 8px;
+}
+
+.card .person-offset-strip {
+  border: none;
+  border-left: 3px solid var(--brand-accent);
+  border-radius: 0;
+  background: var(--brand-accent-soft);
+  padding: 8px 12px;
+}
+
+.card .settings-cat-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+
+.card .settings-cat-card {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.card .kw-dict-list {
+  gap: 0;
+}
+
+.card .kw-dict-row {
+  border: none;
+  border-bottom: 1px solid var(--border-subtle);
+  border-radius: 0;
+  background: transparent;
+  padding: 10px 4px;
+}
+
+.card .kw-dict-row:last-child {
+  border-bottom: none;
+}
+
+.card .kw-dict-row:hover {
+  background: var(--bg-surface-hover);
+  border-radius: 8px;
+}
+
+/* Accordion Pengaturan Lanjutan */
+
+.settings-advanced-details {
+  padding-top: 14px;
+  padding-bottom: 14px;
+}
+
+.settings-advanced-summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 4px 0;
+  font-size: var(--fs-headline);
+  font-weight: 700;
+  color: var(--text-primary);
+  cursor: pointer;
+  user-select: none;
+}
+
+.settings-advanced-summary::-webkit-details-marker {
+  display: none;
+}
+
+.settings-advanced-summary::marker {
+  content: "";
+}
+
+.settings-advanced-summary::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-right: 2px solid var(--text-secondary);
+  border-bottom: 2px solid var(--text-secondary);
+  transform: rotate(-45deg);
+  flex-shrink: 0;
+  margin-left: 2px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .settings-advanced-summary::before {
+    transition: transform var(--motion-fast) ease;
+  }
+}
+
+.settings-advanced-details[open] > .settings-advanced-summary::before {
+  transform: rotate(45deg);
+}
+
+.settings-advanced-summary:focus-visible {
+  outline: 2px solid var(--brand-focus-ring);
+  outline-offset: 4px;
+  border-radius: 8px;
+}
+
+.settings-advanced-body {
+  margin-top: 12px;
+}
+
+.settings-advanced-section {
+  border-top: 1px solid var(--border-subtle);
+  padding-top: 16px;
+  margin-top: 16px;
+}
+
+.settings-advanced-section:first-child {
+  margin-top: 0;
+}
+
+.settings-advanced-section.adv-danger-zone-inline {
+  border-top: 1px solid var(--border-subtle);
+  border-left: 3px solid var(--tone-red-text);
+  padding-left: 12px;
+}
+
+/* Strip 5 tab Catat Cepat 1 baris geser horizontal */
+
+.qa-tabs {
+  display: flex;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  gap: 6px;
+}
+
+.qa-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.qa-tabs .tab-btn {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+@media (max-width: 768px) {
+  .card .settings-cat-card {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+}
+
+@media (max-width: 640px) {
+  .qa-tabs {
+    display: flex;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    gap: 6px;
+  }
+
+  .qa-tabs .tab-btn {
+    flex: 0 0 auto;
+    white-space: nowrap;
+    min-height: 44px;
+    padding: 8px 14px;
+  }
+
+  .card .bp-summary-strip .compact-stat-box,
+  .card .cal-rebalance-grid .metric-card,
+  .card .daily-sync-panel .compact-stat-box {
+    border-right: none;
+    border-bottom: 1px solid var(--border-subtle);
+  }
+
+  .card .bp-summary-strip .compact-stat-box:last-child,
+  .card .cal-rebalance-grid .metric-card:last-child,
+  .card .daily-sync-panel .compact-stat-box:last-child {
+    border-bottom: none;
+  }
+}
+
 
