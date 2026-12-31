@@ -26,7 +26,6 @@ STATIC_FILES = [
     "web/static/js/components/editors.js",
     "web/static/js/components/budgetPlanner.js",
     "web/static/js/components/quickAddModal.js",
-    "web/static/js/components/quickInput.js",
     "web/static/js/components/categoryDrawer.js",
     "web/static/js/components/accountMutationsDrawer.js",
 ]
@@ -42,7 +41,6 @@ UI_COPY_FILES = [
     "web/static/js/components/editors.js",
     "web/static/js/components/budgetPlanner.js",
     "web/static/js/components/quickAddModal.js",
-    "web/static/js/components/quickInput.js",
     "web/static/js/components/categoryDrawer.js",
     "web/static/js/components/accountMutationsDrawer.js",
     "web/static/js/views/wealth.js",

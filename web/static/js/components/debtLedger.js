@@ -164,13 +164,13 @@ export function openDebtFormDrawer({
           <div class="field field-full">
             <label for="debt-form-dir">Jenis Catatan</label>
             <select id="debt-form-dir" name="direction" class="select" ${hasPaidHistory ? "disabled" : ""}>
-              <option value="receivable" ${initialDir === "receivable" ? "selected" : ""}>Saya Talangin (Piutang - orang lain ganti ke saya)</option>
-              <option value="payable" ${initialDir === "payable" ? "selected" : ""}>Utang (Ditalangin Belanja / Pinjaman Masuk Dompet)</option>
+              <option value="receivable" ${initialDir === "receivable" ? "selected" : ""}>Piutang (Saya bayarin dulu, orang lain ganti ke saya)</option>
+              <option value="payable" ${initialDir === "payable" ? "selected" : ""}>Utang (Dibayarin teman / Pinjaman masuk dompet)</option>
             </select>
             ${
               hasPaidHistory
                 ? `<input type="hidden" name="direction" value="${escapeHtml(initialDir)}" />
-                   <span class="text-muted" style="font-size:0.75rem;">Tipe dikunci karena sudah ada riwayat cicilan atau kompensasi.</span>`
+                   <span class="text-muted" style="font-size:var(--fs-caption);">Tipe dikunci karena sudah ada riwayat cicilan atau kompensasi.</span>`
                 : ""
             }
           </div>
@@ -327,7 +327,7 @@ export function openDebtFormDrawer({
         }
         if (accEmptyOpt) {
           accEmptyOpt.textContent = isPayable
-            ? "Kosong (Ditalangin Belanja, saldo dompet tetap)"
+            ? "Kosong (Dibayarin teman saat belanja, saldo dompet tetap)"
             : "Tidak memotong saldo dompet";
         }
 
@@ -352,7 +352,7 @@ export function openDebtFormDrawer({
         }
         if (dir === "receivable") {
           previewEl.innerHTML = `
-            <strong>Akuntansi Bersih (Saya Talangin):</strong><br/>
+            <strong>Rincian Pencatatan (Piutang):</strong><br/>
             Dompet sumber berkurang riil <strong class="num">${formatRupiah(total)}</strong> (jika dipilih)<br/>
             Budget harian terpotong porsi pribadi <strong class="num">${formatRupiah(personal)}</strong><br/>
             Masuk saldo Piutang aktif: <strong class="num text-pos">${formatRupiah(reimb)}</strong>
@@ -367,7 +367,7 @@ export function openDebtFormDrawer({
           `;
         } else {
           previewEl.innerHTML = `
-            <strong>Akuntansi Bersih (Ditalangin Belanja):</strong><br/>
+            <strong>Rincian Pencatatan (Dibayarin Teman):</strong><br/>
             Saldo dompet belum berubah sampai kamu cicil atau lunasi<br/>
             Budget harian terpotong porsi pribadi <strong class="num">${formatRupiah(personal)}</strong><br/>
             Masuk saldo Utang aktif: <strong class="num text-neg">${formatRupiah(reimb)}</strong>
@@ -680,7 +680,7 @@ export function openMergePersonDrawer({
                     })
                     .join("")}
                 </div>`
-              : `<p class="text-muted" style="font-size:0.8rem;">Belum ada daftar orang tercatat. Ketik nama sumber secara manual di bawah.</p>`
+              : `<p class="text-muted" style="font-size:var(--fs-subhead);">Belum ada daftar orang tercatat. Ketik nama sumber secara manual di bawah.</p>`
           }
         </fieldset>
 
@@ -843,7 +843,7 @@ export function openManageProfilesDrawer({
                                       .map((a) => `<span class="person-alias-tag">${escapeHtml(a)}</span>`)
                                       .join("")}
                                   </div>`
-                                : `<div class="text-muted" style="font-size:0.75rem;margin-top:2px;">Belum ada alias tambahan.</div>`
+                                : `<div class="text-muted" style="font-size:var(--fs-caption);margin-top:2px;">Belum ada alias tambahan.</div>`
                             }
                             ${prof.notes ? `<div class="list-row-sub" style="margin-top:4px;">${escapeHtml(prof.notes)}</div>` : ""}
                           </div>
@@ -1030,7 +1030,7 @@ function renderChronologicalItemHtml(item, accounts = []) {
                   Lunas Item
                 </button>
               `
-              : `<span class="text-muted" style="font-size:0.76rem;">Tambah dompet di menu Dompet untuk melunasi.</span>`
+              : `<span class="text-muted" style="font-size:var(--fs-caption);">Tambah dompet di menu Dompet untuk melunasi.</span>`
             : `<button type="button" class="btn btn-subtle btn-xs" data-unsettle-reimb="${item.id}">Batalkan Lunas</button>`
         }
         <button type="button" class="btn btn-danger-soft btn-xs" data-del-reimb="${item.id}">Hapus</button>
@@ -1097,7 +1097,7 @@ function renderFlatItemCardHtml(item, accounts = []) {
         </div>
         <div style="text-align:right;flex-shrink:0;">
           <div class="metric-label">${isDone ? "Sudah Lunas" : isRec ? "Sisa Piutang" : "Sisa Utang"}</div>
-          <div class="tx-amount ${isRec ? "text-pos" : "text-neg"}" style="font-size:1.05rem;">
+          <div class="tx-amount ${isRec ? "text-pos" : "text-neg"}" style="font-size:var(--fs-headline);">
             ${escapeHtml(amtText)}
           </div>
         </div>
@@ -1125,7 +1125,7 @@ function renderFlatItemCardHtml(item, accounts = []) {
                     Lunas Penuh
                   </button>
                 `
-                : `<span class="text-muted" style="font-size:0.76rem;">Tambah dompet untuk melunasi.</span>`
+                : `<span class="text-muted" style="font-size:var(--fs-caption);">Tambah dompet untuk melunasi.</span>`
               : `<button type="button" class="btn btn-subtle btn-xs" data-unsettle-reimb="${item.id}">Batalkan Lunas</button>`
           }
         </div>
@@ -1209,7 +1209,7 @@ function renderPersonCardHtml(person, accounts = [], isExpanded = false) {
                     Lunas Bersih
                   </button>
                 </div>`
-              : `<span class="text-muted" style="font-size:0.78rem;">Tambah dompet di menu Dompet untuk memproses pelunasan.</span>`
+              : `<span class="text-muted" style="font-size:var(--fs-subhead);">Tambah dompet di menu Dompet untuk memproses pelunasan.</span>`
           }
           <div class="row-actions">
             <button type="button" class="btn btn-subtle btn-xs" data-person-add="${escapeHtml(person.display_name)}">+ Catat</button>
@@ -1365,8 +1365,8 @@ export function renderDebtLedgerSection(
         const count = Number(orphRes?.count || 0);
         if (!count || !orphanSlot.isConnected) return;
         orphanSlot.innerHTML = `
-          <div class="callout" style="margin-top:12px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;border-color:rgba(217,119,6,0.35);background:rgba(254,243,199,0.55);">
-            <div style="min-width:220px;font-size:0.82rem;">
+          <div class="callout callout-warn" style="margin-top:12px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+            <div style="min-width:220px;font-size:var(--fs-subhead);">
               <strong>Ditemukan ${count} data sisa Split Bill (${escapeHtml(orphRes.total_amount_formatted || "Rp0")}).</strong>
               <span class="text-muted"> Transaksi induknya sudah dihapus sebelumnya, sehingga catatan ini bisa dibersihkan agar saldo dompet kembali akurat.</span>
             </div>

@@ -7,11 +7,13 @@ import {
   resolveAliasHint,
 } from "./debtLedger.js";
 import {
+  applyPrivacyMask,
   closeDrawer,
   escapeHtml,
   formatNominalInputValue,
   formatRupiah,
   getLocalTodayIso,
+  isPrivacyMode,
   openDrawer,
   parseNominal,
   showToast,
@@ -129,11 +131,11 @@ export function openQuickAddModal(
 
         <!-- Tab Jenis Transaksi -->
         <div class="tabs-bar qa-tabs" role="tablist" aria-label="Jenis pencatatan" ${isEditingSplitBill ? "hidden" : ""}>
-          <button type="button" class="tab-btn ${activeTab === "expense" ? "is-active" : ""}" data-qa-tab="expense" id="qa-tab-expense">Pengeluaran</button>
-          <button type="button" class="tab-btn ${activeTab === "income" ? "is-active" : ""}" data-qa-tab="income" id="qa-tab-income">Pemasukan</button>
-          <button type="button" class="tab-btn ${activeTab === "transfer" ? "is-active" : ""}" data-qa-tab="transfer" id="qa-tab-transfer">Transfer</button>
-          <button type="button" class="tab-btn ${activeTab === "split_bill" ? "is-active" : ""}" data-qa-tab="split_bill" id="qa-tab-split_bill">Split Bill</button>
-          <button type="button" class="tab-btn" data-qa-debt="1" id="qa-tab-debt">Utang & Piutang</button>
+          <button type="button" class="tab-btn ${activeTab === "expense" ? "is-active" : ""}" role="tab" aria-selected="${activeTab === "expense"}" data-qa-tab="expense" id="qa-tab-expense">Pengeluaran</button>
+          <button type="button" class="tab-btn ${activeTab === "income" ? "is-active" : ""}" role="tab" aria-selected="${activeTab === "income"}" data-qa-tab="income" id="qa-tab-income">Pemasukan</button>
+          <button type="button" class="tab-btn ${activeTab === "transfer" ? "is-active" : ""}" role="tab" aria-selected="${activeTab === "transfer"}" data-qa-tab="transfer" id="qa-tab-transfer">Transfer</button>
+          <button type="button" class="tab-btn ${activeTab === "split_bill" ? "is-active" : ""}" role="tab" aria-selected="${activeTab === "split_bill"}" data-qa-tab="split_bill" id="qa-tab-split_bill">Split Bill</button>
+          <button type="button" class="tab-btn" role="tab" aria-selected="false" data-qa-debt="1" id="qa-tab-debt">Utang & Piutang</button>
         </div>
 
         <!-- Area Scan Struk / Screenshot Pintar (Transaksi Tunggal) -->
@@ -327,7 +329,7 @@ export function openQuickAddModal(
           <!-- Daftar Item Struk -->
           <div style="border-top:1px solid var(--border-subtle);padding-top:10px;">
             <div class="card-title-row" style="margin-bottom:8px;">
-              <h3>Daftar Item (${accounts.length ? "Ketuk nama yang memesan" : "Assign per orang"})</h3>
+              <h3>Daftar Item (${accounts.length ? "Ketuk nama yang memesan" : "Atur porsi per orang"})</h3>
               <button type="button" class="btn btn-subtle btn-xs" id="sb-add-item-btn">+ Tambah Item</button>
             </div>
             <div id="sb-items-list" class="list-stack"></div>
@@ -359,7 +361,7 @@ export function openQuickAddModal(
               <div class="field">
                 <label for="sb-payer-type">Dibayar Duluan Oleh</label>
                 <select id="sb-payer-type" class="select">
-                  <option value="self">Saya (Nalangin teman)</option>
+                  <option value="self">Saya (Bayarin teman dulu, jadi piutang)</option>
                   <option value="other">Orang Lain (Saya punya utang)</option>
                 </select>
               </div>
@@ -388,7 +390,7 @@ export function openQuickAddModal(
 
           <!-- Ringkasan Pembagian -->
           <div class="sb-summary-box" id="sb-summary-box">
-            <div class="text-muted" style="font-size:0.8rem;">Tambahkan item dan pilih orang untuk melihat ringkasan pembagian tagihan.</div>
+            <div class="text-muted" style="font-size:var(--fs-subhead);">Tambahkan item dan pilih orang untuk melihat ringkasan pembagian tagihan.</div>
           </div>
 
           <div class="form-actions" style="justify-content:space-between;flex-wrap:wrap;">
@@ -452,9 +454,14 @@ export function openQuickAddModal(
       function switchTab(nextTab) {
         if (!["expense", "income", "transfer", "split_bill"].includes(nextTab)) return;
         activeTab = nextTab;
+        let activeBtn = null;
         bodyEl.querySelectorAll("[data-qa-tab]").forEach((btn) => {
-          btn.classList.toggle("is-active", btn.dataset.qaTab === activeTab);
+          const isActive = btn.dataset.qaTab === activeTab;
+          btn.classList.toggle("is-active", isActive);
+          btn.setAttribute("aria-selected", String(isActive));
+          if (isActive) activeBtn = btn;
         });
+        activeBtn?.scrollIntoView({ inline: "nearest", block: "nearest" });
         const isSplit = activeTab === "split_bill";
         singleScanWrap.hidden = isSplit;
         qaForm.hidden = isSplit;
@@ -903,7 +910,7 @@ export function openQuickAddModal(
         const base = buildSplitBillPayloadBase();
         if (!base.items.length) {
           sbState.calcResult = null;
-          sbSummaryBox.innerHTML = `<div class="text-muted" style="font-size:0.8rem;">Tambahkan minimal 1 item untuk melihat pembagian per orang.</div>`;
+          sbSummaryBox.innerHTML = `<div class="text-muted" style="font-size:var(--fs-subhead);">Tambahkan minimal 1 item untuk melihat pembagian per orang.</div>`;
           return;
         }
         calcSeq += 1;
@@ -917,7 +924,7 @@ export function openQuickAddModal(
               ? `Dompet berkurang penuh <b>${escapeHtml(formatRupiah(calc.grand_total))}</b>. Budget harian hanya terpotong porsi Saya <b>${escapeHtml(formatRupiah(calc.personal_share))}</b>. Sisanya masuk Buku Piutang.`
               : `Budget harian terpotong porsi Saya <b>${escapeHtml(formatRupiah(calc.personal_share))}</b> dan masuk Buku Utang ke ${escapeHtml(base.payer_name)}.`;
           sbSummaryBox.innerHTML = `
-            <div style="font-weight:800;font-size:0.86rem;margin-bottom:4px;">Ringkasan Tagihan (Total: ${escapeHtml(formatRupiah(calc.grand_total))})</div>
+            <div style="font-weight:800;font-size:var(--fs-body);margin-bottom:4px;">Ringkasan Tagihan (Total: ${escapeHtml(formatRupiah(calc.grand_total))})</div>
             ${(calc.shares || [])
               .map(
                 (s) => `
@@ -928,13 +935,14 @@ export function openQuickAddModal(
             `
               )
               .join("")}
-            <div class="text-muted" style="font-size:0.75rem;margin-top:4px;border-top:1px solid var(--border-subtle);padding-top:6px;">
+            <div class="text-muted" style="font-size:var(--fs-caption);margin-top:4px;border-top:1px solid var(--border-subtle);padding-top:6px;">
               ${payerNote}
             </div>
           `;
+          if (isPrivacyMode()) applyPrivacyMask(sbSummaryBox);
         } catch (err) {
           if (mySeq === calcSeq) {
-            sbSummaryBox.innerHTML = `<div class="text-neg" style="font-size:0.78rem;">${escapeHtml(err.message)}</div>`;
+            sbSummaryBox.innerHTML = `<div class="text-neg" style="font-size:var(--fs-subhead);">${escapeHtml(err.message)}</div>`;
           }
         }
       }
@@ -1061,7 +1069,7 @@ export function openQuickAddModal(
                 </div>
               </div>
               <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-                <span class="text-muted" style="font-size:0.76rem;">Subtotal: <strong class="num" data-sb-item-sub>${escapeHtml(formatRupiah(sub))}</strong></span>
+                <span class="text-muted" style="font-size:var(--fs-caption);">Subtotal: <strong class="num" data-sb-item-sub>${escapeHtml(formatRupiah(sub))}</strong></span>
                 <div style="display:flex;gap:6px;flex-wrap:wrap;">
                   <button type="button" class="btn btn-subtle btn-xs" data-sb-toggle-qtymode="${idx}">${it.customQty ? "Mode Bagi Rata" : "Atur Qty/Orang"}</button>
                   <button type="button" class="btn btn-danger-soft btn-xs" data-sb-del-item="${idx}">Hapus Item</button>
@@ -1511,10 +1519,10 @@ export function openQuickAddModal(
         dqPreview.innerHTML = `
           <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
             <div>
-              <div style="font-size:0.78rem;font-weight:800;">
+              <div style="font-size:var(--fs-subhead);font-weight:800;">
                 ${escapeHtml(kindLabel)}: <span class="num nowrap-val">${escapeHtml(parsed.amount_formatted || "Rp0")}</span>
               </div>
-              <div class="text-muted" style="font-size:0.75rem;">
+              <div class="text-muted" style="font-size:var(--fs-caption);">
                 ${escapeHtml(parsed.description || "-")} | ${escapeHtml(catOrSrc)}${escapeHtml(accLabel)} | ${escapeHtml(parsed.entry_date)}
               </div>
               ${warnText}
@@ -1524,6 +1532,7 @@ export function openQuickAddModal(
             </div>
           </div>
         `;
+        if (isPrivacyMode()) applyPrivacyMask(dqPreview);
 
         dqPreview.querySelector("#qa-dq-commit")?.addEventListener("click", () => saveDrawerQuickParsed(parsed));
       }

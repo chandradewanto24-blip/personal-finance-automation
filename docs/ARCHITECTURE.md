@@ -92,5 +92,5 @@ File [services/budget_service.py](../services/budget_service.py) berukuran ~208 
 - **`css/`**: `tokens.css` (palet ramah mata `#F5F6F4`, `#0F766E`, `#C2410C`, `#1C2120`, gelap `#121514`), `base.css`, `layout.css`, dan `components.css`.
 - **`js/`**: `app.js`, `api.js`, `charts.js` (grafik SVG tanpa CDN), dan `utils.js`.
 - **`js/views/` (7 modul)**: `dashboard.js`, `budget.js`, `calendar.js`, `transactions.js`, `wallets.js`, `wealth.js`, dan `settings.js`.
-- **`js/components/` (9 komponen aktif)**: `accountMutationsDrawer.js`, `budgetPlanner.js`, `categoryDrawer.js`, `debtLedger.js`, `editors.js`, `pinLock.js`, `quickAddModal.js`, `quickInput.js`, dan `recurringSection.js`.
-  *(2 file mati lama `cashLayersCard.js` dan `lockedPocketsPanel.js` telah dihapus pada cleanup akhir.)*
+- **`js/components/` (8 komponen aktif)**: `accountMutationsDrawer.js`, `budgetPlanner.js`, `categoryDrawer.js`, `debtLedger.js`, `editors.js`, `pinLock.js`, `quickAddModal.js`, dan `recurringSection.js`.
+  *(File mati lama `cashLayersCard.js`, `lockedPocketsPanel.js`, dan `quickInput.js` telah dihapus.)*

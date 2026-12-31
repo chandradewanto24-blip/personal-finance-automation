@@ -30,7 +30,7 @@ export async function renderRecurringSection(subBody, app) {
       <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:14px;">
         <div>
           <h2 style="margin-bottom:2px;">Transaksi Rutin & Tagihan (${escapeHtml(res.month_label || "")})</h2>
-          <p class="text-muted" style="font-size:0.8rem;">
+          <p class="text-muted" style="font-size:var(--fs-subhead);">
             Catat tagihan kos, internet, langganan, atau gaji rutin dalam 1 klik tanpa dobel catat.
           </p>
         </div>
@@ -62,7 +62,7 @@ export async function renderRecurringSection(subBody, app) {
                     tpl.locked_pocket_name || "",
                   ].filter(Boolean);
                   return `
-                <div class="list-row" style="padding:12px;gap:10px;flex-wrap:wrap;" data-rec-item="${tpl.id}">
+                <div class="list-row" style="gap:10px;flex-wrap:wrap;" data-rec-item="${tpl.id}">
                   <div class="list-row-main">
                     <div class="list-row-title" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                       <span>${escapeHtml(tpl.name)}</span>

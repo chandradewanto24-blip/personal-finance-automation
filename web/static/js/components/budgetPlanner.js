@@ -88,7 +88,7 @@ export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = 
       <div class="card-title-row">
         <div>
           <h2>Atur Budget (${escapeHtml(data.month_label)})</h2>
-          <p class="text-muted" style="font-size:0.8rem;margin:2px 0 0;">
+          <p class="text-muted" style="font-size:var(--fs-subhead);margin:2px 0 0;">
             Atur target Budget Harian, rentang periode bebas lintas bulan, dan batas opsional Non-Harian.
           </p>
         </div>
@@ -164,13 +164,13 @@ export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = 
         }
       </div>
 
-      <div class="dash-summary-grid" id="${idPrefix}-summary-strip" style="margin-bottom:16px;"></div>
+      <div class="dash-summary-grid bp-summary-strip" id="${idPrefix}-summary-strip" style="margin-bottom:16px;"></div>
 
       <div style="padding-top:14px;border-top:1px solid var(--border-subtle);">
         <div class="card-title-row" style="margin-bottom:8px;">
           <div>
             <h3>Pembagian Harian <span id="${idPrefix}-cat-total-badge" class="badge badge-neutral">Total 0%</span></h3>
-            <p class="text-muted" style="font-size:0.76rem;margin:2px 0 0;">
+            <p class="text-muted" style="font-size:var(--fs-caption);margin:2px 0 0;">
               Geser persentase (0-100%) untuk kategori <b>Harian</b> yang memotong jatah harian Kalender.
             </p>
           </div>
@@ -202,7 +202,7 @@ export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = 
         <div class="card-title-row" style="margin-bottom:8px;">
           <div>
             <h3>Non-Harian (Nominal Bebas, Opsional) <span id="${idPrefix}-special-total-badge" class="badge badge-terracotta">Tanpa batas</span></h3>
-            <p class="text-muted" style="font-size:0.76rem;margin:2px 0 0;">
+            <p class="text-muted" style="font-size:var(--fs-caption);margin:2px 0 0;">
               Isi nominal Rupiah langsung (boleh 0 untuk tanpa batas kaku). Tidak memotong jatah harian Kalender dan tidak masuk hitungan 100% slider harian.
             </p>
           </div>
