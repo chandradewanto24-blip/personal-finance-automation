@@ -2,7 +2,14 @@
 
 import { api } from "../api.js";
 import { openTransactionEditor } from "./editors.js";
-import { confirmDialog, escapeHtml, openDrawer, showToast } from "../utils.js";
+import {
+  applyPrivacyMask,
+  confirmDialog,
+  escapeHtml,
+  isPrivacyMode,
+  openDrawer,
+  showToast,
+} from "../utils.js";
 
 export function renderInlineCategorySelectHtml({
   txId,
@@ -103,12 +110,14 @@ export async function openCategoryDetailDrawer({
   app,
   year = null,
   month = null,
+  scope = "period",
   onMutated = null,
 } = {}) {
   if (!categoryId || !app) return;
   const { state } = app;
   const targetYear = year || state.year;
   const targetMonth = month || state.month;
+  const cleanScope = scope === "all" ? "all" : "period";
 
   const notifyParent = async () => {
     if (typeof onMutated === "function") {
@@ -123,18 +132,22 @@ export async function openCategoryDetailDrawer({
       year: targetYear,
       month: targetMonth,
       as_of_date: state.asOfDate,
+      scope: cleanScope,
     });
     const cat = detail.category || {};
     const txs = Array.isArray(detail.transactions) ? detail.transactions : [];
     const activeCategories = state.meta?.categories || [];
+    const isAllScope = detail.scope === "all" || cleanScope === "all";
 
-    const pctTargetLabel =
-      detail.pct_of_target !== null && detail.pct_of_target !== undefined
+    const pctTargetLabel = isAllScope
+      ? "Gabungan seluruh periode"
+      : detail.pct_of_target !== null && detail.pct_of_target !== undefined
         ? `${Number(detail.pct_of_target).toLocaleString("id-ID", { maximumFractionDigits: 1 })}% dari target`
         : `${Number(detail.pct_of_monthly_budget || 0).toLocaleString("id-ID", { maximumFractionDigits: 1 })}% dari total budget`;
 
-    const targetBoxSub =
-      cat.budget_scope === "special"
+    const targetBoxSub = isAllScope
+      ? "Lintas semua periode"
+      : cat.budget_scope === "special"
         ? detail.allocated_amount > 0
           ? `Batas Non-Harian (${detail.allocated_amount_formatted})`
           : "Fleksibel (tanpa batas kaku)"
@@ -148,13 +161,13 @@ export async function openCategoryDetailDrawer({
       html: `
         <div class="cat-drawer-stats">
           <div class="compact-stat-box">
-            <div class="compact-stat-label">Terpakai Periode Ini</div>
+            <div class="compact-stat-label">${isAllScope ? "Total Terpakai" : "Terpakai Periode Ini"}</div>
             <div class="compact-stat-value">${escapeHtml(detail.operational_spent_formatted || "Rp0")}</div>
             <div class="compact-stat-sub">${escapeHtml(pctTargetLabel)}</div>
           </div>
           <div class="compact-stat-box">
             <div class="compact-stat-label">Rencana Budget</div>
-            <div class="compact-stat-value">${escapeHtml(detail.allocated_amount > 0 ? detail.allocated_amount_formatted : cat.budget_scope === "special" ? "Fleksibel" : "-")}</div>
+            <div class="compact-stat-value">${escapeHtml(isAllScope ? "-" : detail.allocated_amount > 0 ? detail.allocated_amount_formatted : cat.budget_scope === "special" ? "Fleksibel" : "-")}</div>
             <div class="compact-stat-sub">${escapeHtml(targetBoxSub)}</div>
           </div>
           <div class="compact-stat-box">
@@ -237,6 +250,7 @@ export async function openCategoryDetailDrawer({
                   app,
                   year: targetYear,
                   month: targetMonth,
+                  scope: cleanScope,
                   onMutated,
                 });
               },
@@ -265,6 +279,10 @@ export async function openCategoryDetailDrawer({
             }
           });
         });
+
+        if (isPrivacyMode()) {
+          applyPrivacyMask(bodyEl);
+        }
       },
     });
   };

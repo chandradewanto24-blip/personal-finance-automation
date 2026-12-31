@@ -2,6 +2,7 @@
 
 import { api } from "../api.js";
 import {
+  applyPrivacyMask,
   closeDrawer,
   confirmDialog,
   debounce,
@@ -9,6 +10,7 @@ import {
   formatNominalInputValue,
   formatRupiah,
   getLocalTodayIso,
+  isPrivacyMode,
   openDrawer,
   parseNominal,
   showToast,
@@ -370,6 +372,9 @@ export function openDebtFormDrawer({
             Budget harian terpotong porsi pribadi <strong class="num">${formatRupiah(personal)}</strong><br/>
             Masuk saldo Utang aktif: <strong class="num text-neg">${formatRupiah(reimb)}</strong>
           `;
+        }
+        if (isPrivacyMode()) {
+          applyPrivacyMask(previewEl);
         }
       };
 
@@ -857,6 +862,9 @@ export function openManageProfilesDrawer({
             }
           </div>
         `;
+        if (isPrivacyMode()) {
+          applyPrivacyMask(rootEl);
+        }
 
         const formEl = rootEl.querySelector("#profile-crud-form");
         const canonInput = rootEl.querySelector("#prof-canonical");
@@ -1365,6 +1373,9 @@ export function renderDebtLedgerSection(
             <button type="button" class="btn btn-danger-soft btn-xs" id="btn-debt-clean-orphans">Bersihkan Data Sisa Split Bill</button>
           </div>
         `;
+        if (isPrivacyMode()) {
+          applyPrivacyMask(orphanSlot);
+        }
         orphanSlot.querySelector("#btn-debt-clean-orphans")?.addEventListener("click", async () => {
           const ok = await confirmDialog({
             title: "Bersihkan Data Sisa Split Bill?",
@@ -1675,6 +1686,9 @@ export function renderDebtLedgerSection(
         `;
     }
     bindListEvents();
+    if (isPrivacyMode()) {
+      applyPrivacyMask(listSlot);
+    }
   };
 
   renderFilteredList();
@@ -1739,4 +1753,8 @@ export function renderDebtLedgerSection(
       onSaved: () => app.refreshAll(),
     });
   });
+
+  if (isPrivacyMode()) {
+    applyPrivacyMask(container);
+  }
 }

@@ -526,4 +526,5 @@ class CategoryKeywordSaveRequest(BaseModel):
     category_id: int
 
 
-
+class DismissDataCheckHintRequest(BaseModel):
+    hint_key: str

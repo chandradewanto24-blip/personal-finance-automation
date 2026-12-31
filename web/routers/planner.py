@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, Query
 
 from config.settings import ACCOUNT_TYPE_LABELS
 from services.budget_service import BudgetControlService, _KEEP_EXISTING
-from utils.date_utils import get_today_wib
+from utils.date_utils import get_today_wib, resolve_elapsed_days
 from utils.formatting import (
     format_month_year,
     format_period_range_full,
@@ -126,6 +126,16 @@ def _serialize_planner_payload(
         )
     )
 
+    _, period_status = resolve_elapsed_days(
+        year,
+        month,
+        ref_date,
+        effective_start_date=p_start,
+        effective_end_date=p_end,
+    )
+    can_close = period_exists and (period_status == "past") and (not bool(period.period_closed))
+    can_reopen = period_exists and bool(period.period_closed)
+
     return sanitize_payload(
         {
             "year": year,
@@ -135,6 +145,9 @@ def _serialize_planner_payload(
             "period_end": p_end.isoformat() if p_end else None,
             "period_range_label": period_range_label,
             "is_cross_month": bool(state.get("is_cross_month", False)),
+            "period_status": period_status,
+            "can_close": can_close,
+            "can_reopen": can_reopen,
             "days_in_month": int(state["days_in_month"]),
             "active_days_in_month": int(state.get("active_days_in_month", state["days_in_month"])),
             "effective_start_date": eff_start.isoformat() if eff_start else None,

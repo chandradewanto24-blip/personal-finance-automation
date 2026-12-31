@@ -2,9 +2,12 @@
 
 import { api } from "../api.js";
 import {
+  applyPrivacyMask,
+  confirmDialog,
   escapeHtml,
   formatNominalInputValue,
   formatRupiah,
+  isPrivacyMode,
   parseNominal,
   showToast,
 } from "../utils.js";
@@ -97,7 +100,7 @@ export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = 
         </div>
       </div>
 
-      ${isClosed ? '<div class="callout" style="margin-bottom:12px;">Periode ini sudah dikunci. Buka kembali periode di Ringkasan (Analitik) untuk mengubah pembagian.</div>' : ""}
+      ${isClosed ? '<div class="callout" style="margin-bottom:12px;">Periode ini sudah dikunci. Buka kembali lewat tombol Buka Kunci Periode di bagian bawah halaman ini untuk mengubah pembagian.</div>' : ""}
 
       <div class="form-grid" style="margin-bottom:14px;">
         <div class="field">
@@ -210,6 +213,27 @@ export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = 
 
       <div class="form-actions" style="margin-top:16px;">
         <button type="button" class="btn btn-primary" id="${idPrefix}-save-btn" ${isClosed ? "disabled" : ""}>Simpan Rencana Budget</button>
+      </div>
+
+      <div class="bp-close-period-section" id="${idPrefix}-close-period-section">
+        <div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <h3 class="bp-close-period-title">Kunci Periode (${escapeHtml(data.month_label)})</h3>
+            <span class="badge ${isClosed ? "badge-neutral" : "badge-green"}">${isClosed ? "Terkunci" : "Terbuka"}</span>
+          </div>
+          <p class="bp-close-period-sub">
+            ${isClosed ? "Periode ini sudah dikunci. Buka kembali jika perlu mengubah transaksi atau pembagian." : "Kunci transaksi periode ini setelah seluruh catatan selesai dicek."}
+          </p>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+          ${data.can_close ? `<button type="button" class="btn btn-primary btn-sm" id="btn-close-period">Kunci Periode</button>` : ""}
+          ${data.can_reopen ? `<button type="button" class="btn btn-subtle btn-sm" id="btn-reopen-period">Buka Kunci Periode</button>` : ""}
+          ${
+            !data.can_close && !data.can_reopen
+              ? `<span class="text-muted" style="font-size:var(--fs-subhead);">Tombol Kunci Periode aktif setelah periode berakhir.</span>`
+              : ""
+          }
+        </div>
       </div>
     </div>
   `;
@@ -361,6 +385,9 @@ export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = 
           fillEl.className = `cat-thin-fill ${alloc > 0 && spentVal > alloc ? "is-over" : alloc > 0 && pctBar >= 85 ? "is-tight" : "is-nondaily"}`;
         }
       });
+    }
+    if (isPrivacyMode()) {
+      applyPrivacyMask(container);
     }
   }
 
@@ -679,6 +706,35 @@ export async function renderBudgetPlanner(container, app, { idPrefix = "bp" } = 
       showToast(err.message, { type: "error" });
     } finally {
       btn.disabled = false;
+    }
+  });
+
+  container.querySelector("#btn-close-period")?.addEventListener("click", async () => {
+    const ok = await confirmDialog({
+      title: `Kunci periode ${data.month_label || ""}?`,
+      message: "Transaksi pada periode yang terkunci tidak bisa diubah sebelum dibuka kembali.",
+      okLabel: "Ya, Kunci Periode",
+    });
+    if (!ok) return;
+    try {
+      const res = await api.closePeriod(data.year, data.month, {
+        confirmed: true,
+        as_of_date: state.asOfDate,
+      });
+      showToast(res.message, { type: "success" });
+      await app.refreshAll();
+    } catch (err) {
+      showToast(err.message, { type: "error" });
+    }
+  });
+
+  container.querySelector("#btn-reopen-period")?.addEventListener("click", async () => {
+    try {
+      const res = await api.reopenPeriod(data.year, data.month);
+      showToast(res.message, { type: "success" });
+      await app.refreshAll();
+    } catch (err) {
+      showToast(err.message, { type: "error" });
     }
   });
 }

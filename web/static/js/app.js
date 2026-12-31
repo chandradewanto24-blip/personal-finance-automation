@@ -47,6 +47,7 @@ const state = {
   activeMenu: "dashboard",
   wealthTab: "networth", // "networth" | "cashflow" | "progress"
   dashboardTab: "summary",
+  analyticsScope: "period", // "period" | "all"
   dashboardLens: "expense", // "expense" | "income" | "daily" | "non_daily"
   budgetSubTab: "calendar", // "calendar" | "planner"
   walletFilter: "all", // "all" | "liquid" | "savings"
@@ -64,6 +65,9 @@ const state = {
     kind: "all",
     include_deleted: false,
     hide_auto_bank: true,
+    date_from: "",
+    date_to: "",
+    scope: "period",
   },
   walletSubTab: "accounts", // "accounts" | "reconcile"
   reconcileAccountId: null,
@@ -426,6 +430,9 @@ const app = {
         category_id: "",
         account_id: "",
         search: "",
+        date_from: "",
+        date_to: "",
+        scope: "period",
       };
     }
     if (options.txFilters && typeof options.txFilters === "object") {

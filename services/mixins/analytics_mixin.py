@@ -8,8 +8,13 @@ from decimal import Decimal
 from typing import Any
 
 from models.domain import Category, Transaction
-from services.stats_engine import build_rich_analytics, is_non_daily_expense
+from services.stats_engine import (
+    build_all_periods_analytics,
+    build_rich_analytics,
+    is_non_daily_expense,
+)
 from utils.date_utils import (
+    INDONESIAN_MONTHS_SHORT,
     get_days_in_month,
     get_month_date_range,
     get_period_dates,
@@ -84,12 +89,59 @@ class AnalyticsMixin:
         year: int,
         month: int,
         as_of_date: date | None = None,
+        *,
+        scope: str = "period",
     ) -> dict[str, Any]:
-        """Mengembalikan rincian target dan daftar seluruh transaksi satu kategori dalam satu bulan."""
+        """Mengembalikan rincian target dan daftar seluruh transaksi satu kategori dalam satu bulan atau semua periode."""
         ref_date = as_of_date or get_today_wib()
         cat = self.category_repo.get_by_id(int(category_id))
         if cat is None:
             raise LookupError("Kategori tidak ditemukan.")
+
+        clean_scope = "all" if str(scope or "").strip().lower() == "all" else "period"
+        if clean_scope == "all":
+            all_hist_txs = self.transaction_repo.list_by_date_range(
+                date(2000, 1, 1), ref_date, include_deleted=False
+            )
+            cat_txs = [
+                tx
+                for tx in all_hist_txs
+                if tx.deleted_at is None
+                and tx.transaction_type == "expense"
+                and tx.category_id is not None
+                and int(tx.category_id) == int(category_id)
+            ]
+            cat_txs.sort(key=lambda t: (t.transaction_date.toordinal(), t.id or 0), reverse=True)
+            all_spent_d = sum((to_money_decimal(tx.amount) for tx in cat_txs), Decimal("0.00"))
+            avg_d = (
+                (all_spent_d / Decimal(len(cat_txs))).quantize(Decimal("0.01"))
+                if cat_txs
+                else Decimal("0.00")
+            )
+            max_d = max((to_money_decimal(tx.amount) for tx in cat_txs), default=Decimal("0.00"))
+            return {
+                "scope": "all",
+                "category": cat,
+                "year": int(year),
+                "month": int(month),
+                "month_label": "Semua Periode",
+                "allocated_percentage": 0.0,
+                "allocated_amount": 0,
+                "allocated_amount_formatted": format_rupiah(0),
+                "operational_spent": to_money_number(all_spent_d),
+                "operational_spent_formatted": format_rupiah(all_spent_d),
+                "total_spent": to_money_number(all_spent_d),
+                "total_spent_formatted": format_rupiah(all_spent_d),
+                "tx_count": len(cat_txs),
+                "operational_tx_count": len(cat_txs),
+                "avg_amount": to_money_number(avg_d),
+                "avg_amount_formatted": format_rupiah(avg_d),
+                "max_amount": to_money_number(max_d),
+                "max_amount_formatted": format_rupiah(max_d),
+                "pct_of_target": None,
+                "pct_of_monthly_budget": 0.0,
+                "transactions": cat_txs,
+            }
 
         period, _ = self.get_or_default_budget_period(year, month)
         month_txs = self.list_period_transactions(year, month, include_deleted=False)
@@ -193,6 +245,7 @@ class AnalyticsMixin:
         )
 
         return {
+            "scope": "period",
             "category": cat,
             "year": int(year),
             "month": int(month),
@@ -595,10 +648,16 @@ class AnalyticsMixin:
             prev_period.effective_start_date if prev_period is not None else None,
             prev_period.effective_end_date if prev_period is not None else None,
         )
+        prev_ref = min(ref_date, prev_end) if prev_start <= ref_date <= prev_end else prev_end
+        prev_active_days = (
+            max(1, (prev_ref - prev_start).days + 1)
+            if prev_ref >= prev_start
+            else max(1, (prev_end - prev_start).days + 1)
+        )
         prev_expenses, _, _, _ = self._collect_period_active_expenses(
             prev_y,
             prev_m,
-            min(ref_date, prev_end) if prev_start <= ref_date <= prev_end else prev_end,
+            prev_ref,
             effective_start_date=prev_period.effective_start_date if prev_period is not None else None,
             effective_end_date=prev_period.effective_end_date if prev_period is not None else None,
         )
@@ -649,6 +708,7 @@ class AnalyticsMixin:
 
         # Tren multi-periode (hingga 4 periode terakhir urut kronologis)
         period_inputs: list[dict[str, Any]] = []
+        cur_income_d = Decimal("0.00")
         for offset in (-3, -2, -1, 0):
             ty, tm = shift_year_month(year, month, offset)
             if offset == 0:
@@ -683,6 +743,9 @@ class AnalyticsMixin:
                     if t_st == "current" and inc.entry_date > t_ref:
                         continue
                     t_income_d += to_money_decimal(inc.amount)
+
+            if offset == 0:
+                cur_income_d = t_income_d
 
             t_daily_d = Decimal("0.00")
             t_non_daily_d = Decimal("0.00")
@@ -730,6 +793,193 @@ class AnalyticsMixin:
             allocations=allocations,
             weekday_samples=weekday_samples,
             period_inputs=period_inputs,
+            prev_active_days=prev_active_days,
+            income_total=to_money_number(cur_income_d),
+        )
+
+    def get_all_periods_analytics(
+        self,
+        as_of_date: date | None = None,
+    ) -> dict[str, Any]:
+        """Menghitung analitik gabungan lintas seluruh periode aktif dan historis hingga as_of_date."""
+        ref_date = as_of_date or get_today_wib()
+        all_categories = self.list_categories(active_only=False)
+        cat_scope_map: dict[int, str] = {
+            int(c.id): ("special" if getattr(c, "budget_scope", "daily") == "special" else "daily")
+            for c in all_categories
+            if c.id is not None
+        }
+        all_hist_txs = [
+            tx
+            for tx in self.transaction_repo.list_by_date_range(
+                date(2000, 1, 1), ref_date, include_deleted=False
+            )
+            if tx.deleted_at is None and tx.transaction_type == "expense"
+        ]
+        all_hist_incs = (
+            [
+                inc
+                for inc in self.income_repo.list_by_date_range(
+                    date(2000, 1, 1), ref_date, include_deleted=False
+                )
+                if not inc.is_deleted
+            ]
+            if self.income_repo is not None
+            else []
+        )
+
+        # Kumpulkan bucket dari periode tersimpan terlebih dahulu
+        buckets: list[dict[str, Any]] = []
+        covered_ranges: list[tuple[date, date]] = []
+        for p in self.list_budget_periods():
+            ps, pe = resolve_period_date_range(
+                p.year, p.month, p.effective_start_date, p.effective_end_date
+            )
+            if ps > ref_date:
+                continue
+            mb_d = max(Decimal("0.00"), to_money_decimal(p.monthly_budget))
+            db_d = max(Decimal("0.00"), to_money_decimal(p.default_daily_budget))
+            if db_d <= Decimal("0.00") and mb_d > Decimal("0.00"):
+                db_d = mb_d / Decimal(max(1, (pe - ps).days + 1))
+            buckets.append(
+                {
+                    "year": int(p.year),
+                    "month": int(p.month),
+                    "p_start": ps,
+                    "p_end": pe,
+                    "daily_base": db_d,
+                    "is_saved": True,
+                }
+            )
+            covered_ranges.append((ps, pe))
+
+        # Tambah bulan kalender yang punya transaksi/pemasukan namun belum tercakup periode tersimpan
+        uncovered_ym: set[tuple[int, int]] = set()
+        for tx in all_hist_txs:
+            if not any(ps <= tx.transaction_date <= pe for ps, pe in covered_ranges):
+                uncovered_ym.add((tx.transaction_date.year, tx.transaction_date.month))
+        for inc in all_hist_incs:
+            if not any(ps <= inc.entry_date <= pe for ps, pe in covered_ranges):
+                uncovered_ym.add((inc.entry_date.year, inc.entry_date.month))
+        for uy, um in sorted(uncovered_ym):
+            ms, me = get_month_date_range(uy, um)
+            if ms > ref_date:
+                continue
+            buckets.append(
+                {
+                    "year": uy,
+                    "month": um,
+                    "p_start": ms,
+                    "p_end": me,
+                    "daily_base": Decimal("0.00"),
+                    "is_saved": False,
+                }
+            )
+
+        buckets.sort(key=lambda b: (b["p_start"], b["year"], b["month"]))
+
+        # Assign tiap transaksi & pemasukan ke tepat satu bucket (prioritaskan periode tersimpan)
+        bucket_exps: list[list[Transaction]] = [[] for _ in buckets]
+        bucket_incs: list[list[Any]] = [[] for _ in buckets]
+        saved_bucket_indices = [i for i, b in enumerate(buckets) if b["is_saved"]]
+        unsaved_bucket_indices = [i for i, b in enumerate(buckets) if not b["is_saved"]]
+        bucket_search_order = saved_bucket_indices + unsaved_bucket_indices
+        for tx in all_hist_txs:
+            for idx in bucket_search_order:
+                b = buckets[idx]
+                if b["p_start"] <= tx.transaction_date <= b["p_end"]:
+                    bucket_exps[idx].append(tx)
+                    break
+        for inc in all_hist_incs:
+            for idx in bucket_search_order:
+                b = buckets[idx]
+                if b["p_start"] <= inc.entry_date <= b["p_end"]:
+                    bucket_incs[idx].append(inc)
+                    break
+
+        period_entries: list[dict[str, Any]] = []
+        weekday_sample_map: dict[date, Decimal] = {}
+        start_dates: list[date] = []
+        end_eff_dates: list[date] = []
+
+        for idx, b in enumerate(buckets):
+            ps = b["p_start"]
+            pe = b["p_end"]
+            pe_eff = min(ref_date, pe) if ps <= ref_date <= pe else pe
+            if pe_eff < ps:
+                continue
+            start_dates.append(ps)
+            end_eff_dates.append(pe_eff)
+
+            exps = bucket_exps[idx]
+            incs = bucket_incs[idx]
+            inc_d = sum((to_money_decimal(i.amount) for i in incs), Decimal("0.00"))
+            daily_d = Decimal("0.00")
+            non_daily_d = Decimal("0.00")
+            daily_by_date: dict[date, Decimal] = defaultdict(lambda: Decimal("0.00"))
+            for tx in exps:
+                amt_d = to_money_decimal(tx.amount)
+                if is_non_daily_expense(tx, cat_scope_map):
+                    non_daily_d += amt_d
+                else:
+                    daily_d += amt_d
+                    daily_by_date[tx.transaction_date] += amt_d
+
+            base_d = b["daily_base"]
+            safe_days = 0
+            zero_spend_days = 0
+            over_days = 0
+            elapsed_days = 0
+            for d in get_period_dates(ps, pe_eff):
+                if not b["is_saved"] and any(cps <= d <= cpe for cps, cpe in covered_ranges):
+                    continue
+                d_amt = daily_by_date.get(d, Decimal("0.00"))
+                weekday_sample_map[d] = d_amt
+                elapsed_days += 1
+                if d_amt == Decimal("0.00"):
+                    zero_spend_days += 1
+                elif base_d <= Decimal("0.00") or d_amt <= base_d:
+                    safe_days += 1
+                else:
+                    over_days += 1
+
+            period_entries.append(
+                {
+                    "year": b["year"],
+                    "month": b["month"],
+                    "period_label": format_period_range_short(ps, pe),
+                    "income_total": to_money_number(inc_d),
+                    "daily_spent": to_money_number(daily_d),
+                    "non_daily_spent": to_money_number(non_daily_d),
+                    "safe_days": safe_days,
+                    "zero_spend_days": zero_spend_days,
+                    "over_days": over_days,
+                    "elapsed_days": elapsed_days,
+                }
+            )
+
+        if start_dates and end_eff_dates:
+            first_d = min(start_dates)
+            last_d = max(end_eff_dates)
+            if first_d == last_d:
+                date_range_label = (
+                    f"{first_d.day} {INDONESIAN_MONTHS_SHORT[first_d.month]} {first_d.year}"
+                )
+            else:
+                date_range_label = (
+                    f"{first_d.day} {INDONESIAN_MONTHS_SHORT[first_d.month]} {first_d.year} "
+                    f"sampai {last_d.day} {INDONESIAN_MONTHS_SHORT[last_d.month]} {last_d.year}"
+                )
+        else:
+            date_range_label = "Belum ada periode tercatat"
+
+        weekday_samples = sorted(weekday_sample_map.items(), key=lambda item: item[0])
+        return build_all_periods_analytics(
+            period_entries=period_entries,
+            all_expenses=all_hist_txs,
+            categories=all_categories,
+            weekday_samples=weekday_samples,
+            date_range_label=date_range_label,
         )
 
     def get_data_check_hints(
@@ -747,6 +997,11 @@ class AnalyticsMixin:
             rich_analytics
             if rich_analytics is not None
             else self.get_rich_analytics(year, month, as_of_date=ref_date)
+        )
+        dismissed_keys = set(
+            self.get_dismissed_data_check_hints()
+            if hasattr(self, "get_dismissed_data_check_hints")
+            else []
         )
         all_categories = self.list_categories(active_only=False)
         cat_lookup: dict[int, Category] = {
@@ -782,12 +1037,14 @@ class AnalyticsMixin:
                 and not is_non_daily_expense(tx, cat_scope_map)
                 and to_money_decimal(tx.amount) > spike_threshold
                 and to_money_decimal(tx.amount) >= budget_share_min
+                and f"daily_spike_candidate:{year}-{month:02d}:tx:{int(tx.id)}" not in dismissed_keys
             ]
             if spike_candidates:
                 best = max(
                     spike_candidates,
                     key=lambda tx: (to_money_decimal(tx.amount), tx.transaction_date.toordinal()),
                 )
+                hint_key = f"daily_spike_candidate:{year}-{month:02d}:tx:{int(best.id)}"
                 desc = (best.description or "").strip() or (
                     cat_lookup[int(best.category_id)].name
                     if best.category_id is not None and int(best.category_id) in cat_lookup
@@ -796,6 +1053,7 @@ class AnalyticsMixin:
                 amt_d = to_money_decimal(best.amount)
                 hints.append(
                     {
+                        "hint_key": hint_key,
                         "code": "daily_spike_candidate",
                         "section_title": "Perlu Dicek",
                         "title": "Pengeluaran besar masuk Harian",
@@ -830,16 +1088,27 @@ class AnalyticsMixin:
             key = (tx.transaction_date, to_money_decimal(tx.amount), tx.account_id)
             dup_groups[key].append(tx)
 
-        dup_candidates = [
-            (key, grp) for key, grp in dup_groups.items() if len(grp) >= 2
-        ]
+        dup_candidates: list[tuple[tuple[date, Decimal, int | None], list[Transaction], list[int], str]] = []
+        for key, grp in dup_groups.items():
+            if len(grp) < 2:
+                continue
+            dup_date, dup_amt_d, _ = key
+            tx_ids = sorted(int(t.id) for t in grp if t.id is not None)
+            hint_key = (
+                f"possible_duplicate:{year}-{month:02d}:{dup_date.isoformat()}:"
+                f"{int(round(float(dup_amt_d)))}:{','.join(map(str, tx_ids))}"
+            )
+            if hint_key in dismissed_keys:
+                continue
+            dup_candidates.append((key, grp, tx_ids, hint_key))
         if dup_candidates:
-            (dup_date, dup_amt_d, _), grp = max(
+            (dup_date, dup_amt_d, _), grp, tx_ids, hint_key = max(
                 dup_candidates,
                 key=lambda item: (item[0][1] * Decimal(len(item[1])), item[0][0].toordinal()),
             )
             hints.append(
                 {
+                    "hint_key": hint_key,
                     "code": "possible_duplicate",
                     "section_title": "Perlu Dicek",
                     "title": "Ada catatan yang terlihat kembar",
@@ -850,7 +1119,7 @@ class AnalyticsMixin:
                     ),
                     "action_type": "review_duplicate",
                     "action_label": "Cek Transaksi",
-                    "transaction_ids": sorted(int(t.id) for t in grp if t.id is not None),
+                    "transaction_ids": tx_ids,
                     "date": dup_date.isoformat(),
                     "amount": to_money_number(dup_amt_d),
                 }
@@ -877,10 +1146,12 @@ class AnalyticsMixin:
         uncat_spent_d = sum(
             (to_money_decimal(tx.amount) for tx in uncat_txs), Decimal("0.00")
         )
+        uncat_hint_key = f"uncategorized_heavy:{year}-{month:02d}:n:{len(uncat_txs)}"
         if (
             len(uncat_txs) >= 2
             and total_spent_d > Decimal("0.00")
             and uncat_spent_d * Decimal("100") > total_spent_d * Decimal("25")
+            and uncat_hint_key not in dismissed_keys
         ):
             pct_val = round(float((uncat_spent_d * Decimal("100")) / total_spent_d))
             cat_id_hint = next(
@@ -889,6 +1160,7 @@ class AnalyticsMixin:
             )
             hints.append(
                 {
+                    "hint_key": uncat_hint_key,
                     "code": "uncategorized_heavy",
                     "section_title": "Perlu Dicek",
                     "title": "Kategori Lainnya terlalu besar",
@@ -925,12 +1197,15 @@ class AnalyticsMixin:
                         if aid not in earliest_activity or inc.entry_date < earliest_activity[aid]:
                             earliest_activity[aid] = inc.entry_date
 
-            stale_candidates: list[tuple[int, Any, str]] = []
+            stale_candidates: list[tuple[int, Any, str, str]] = []
             for acc in active_accounts:
                 if acc.id is None:
                     continue
                 aid = int(acc.id)
                 if aid not in earliest_activity:
+                    continue
+                hint_key = f"stale_reconcile:{year}-{month:02d}:acc:{aid}"
+                if hint_key in dismissed_keys:
                     continue
                 recons = [
                     r
@@ -948,14 +1223,15 @@ class AnalyticsMixin:
                         f"belum pernah dicocokkan sejak {format_indonesian_date(earliest_dt)}"
                     )
                 if days_since > 14:
-                    stale_candidates.append((days_since, acc, reason_txt))
+                    stale_candidates.append((days_since, acc, reason_txt, hint_key))
 
             if stale_candidates:
-                days_since, acc, reason_txt = max(
+                days_since, acc, reason_txt, hint_key = max(
                     stale_candidates, key=lambda item: (item[0], item[1].name)
                 )
                 hints.append(
                     {
+                        "hint_key": hint_key,
                         "code": "stale_reconcile",
                         "section_title": "Perlu Dicek",
                         "title": "Saldo dompet lama belum dicek",

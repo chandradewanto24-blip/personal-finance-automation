@@ -138,10 +138,13 @@ def test_feature_contracts_dashboard_tx_cal_editors_settings_wallets() -> None:
         "renderCategoryBulletSection",
         "renderWeekdayMedianChart",
         "renderPeriodTrendsChart",
-        "Kunci Periode",
     ):
         assert marker in dashboard_js, f"Marker {marker} hilang di dashboard.js"
+    assert "Kunci Periode" not in dashboard_js
     assert "hero-card" not in dashboard_js
+
+    budget_planner_js = (ROOT / "web/static/js/components/budgetPlanner.js").read_text(encoding="utf-8")
+    assert "Kunci Periode" in budget_planner_js
 
     tx_js = (ROOT / "web/static/js/views/transactions.js").read_text(encoding="utf-8")
     for marker in ("account_id", "hide_auto_bank", "non_daily", "tx-date-group", "bunga/biaya otomatis"):

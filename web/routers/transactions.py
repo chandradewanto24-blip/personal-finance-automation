@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import date
+
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile
 
 from models.validators import ValidationError
@@ -18,7 +20,7 @@ from services.statement_importer import (
     generate_sample_statement_csv,
     preview_csv_import,
 )
-from utils.date_utils import get_month_date_range
+from utils.date_utils import get_month_date_range, resolve_period_date_range
 from utils.formatting import format_indonesian_date, format_rupiah, sum_money, to_money_number
 from web.deps import (
     MAX_CSV_UPLOAD_BYTES,
@@ -295,32 +297,97 @@ def list_transactions(
     kind: str = Query(default="all"),
     search: str = Query(default=""),
     include_deleted: bool = Query(default=False),
+    date_from: str | None = Query(default=None),
+    date_to: str | None = Query(default=None),
+    scope: str = Query(default="period"),
     service: BudgetControlService = Depends(get_service),
 ) -> dict:
     y, m, _ = resolve_period_and_date(service, year=year, month=month, as_of_date=as_of_date)
-    period = service.get_budget_period(y, m)
-    period_closed = bool(period is not None and period.period_closed)
-    month_start, month_end = service.get_period_date_range(y, m)
+    clean_scope = "all" if str(scope or "").strip().lower() == "all" else "period"
+
+    parsed_from = (
+        parse_iso_date(date_from, fallback=None, field_name="Tanggal awal")
+        if date_from and str(date_from).strip()
+        else None
+    )
+    parsed_to = (
+        parse_iso_date(date_to, fallback=None, field_name="Tanggal akhir")
+        if date_to and str(date_to).strip()
+        else None
+    )
+    if parsed_from is not None and parsed_to is not None and parsed_from > parsed_to:
+        raise HTTPException(
+            status_code=400,
+            detail="Tanggal awal tidak boleh melewati tanggal akhir.",
+        )
+
+    closed_ranges: list[tuple[date, date]] = []
+    if clean_scope == "all":
+        period_closed = False
+        query_start = parsed_from or date(2000, 1, 1)
+        query_end = parsed_to or date(2100, 12, 31)
+        for bp in service.list_budget_periods():
+            if bp.period_closed:
+                closed_ranges.append(
+                    resolve_period_date_range(
+                        bp.year, bp.month, bp.effective_start_date, bp.effective_end_date
+                    )
+                )
+        raw_txs = service.transaction_repo.list_by_date_range(
+            query_start, query_end, include_deleted=include_deleted
+        )
+        raw_incomes = (
+            service.income_repo.list_by_date_range(
+                query_start, query_end, include_deleted=include_deleted
+            )
+            if service.income_repo is not None
+            else []
+        )
+    else:
+        period = service.get_budget_period(y, m)
+        period_closed = bool(period is not None and period.period_closed)
+        month_start, month_end = service.get_period_date_range(y, m)
+        query_start = max(month_start, parsed_from) if parsed_from is not None else month_start
+        query_end = min(month_end, parsed_to) if parsed_to is not None else month_end
+        if query_start <= query_end:
+            raw_txs = [
+                tx
+                for tx in service.list_period_transactions(y, m, include_deleted=include_deleted)
+                if query_start <= tx.transaction_date <= query_end
+            ]
+            raw_incomes = [
+                inc
+                for inc in service.list_period_incomes(y, m, include_deleted=include_deleted)
+                if query_start <= inc.entry_date <= query_end
+            ]
+        else:
+            raw_txs = []
+            raw_incomes = []
+
+    def _is_in_closed_period(target_date: date) -> bool:
+        if clean_scope == "all":
+            return any(cs <= target_date <= ce for cs, ce in closed_ranges)
+        return False
 
     clean_kind = (kind or "all").strip().lower()
     q = search.strip().lower()
 
     auto_linked_tx_ids: set[int] = set()
-    for lg in service.list_account_automation_logs(include_skipped=False):
-        if (
-            lg.status == "applied"
-            and lg.linked_transaction_id is not None
-            and month_start <= lg.effective_date <= month_end
-        ):
-            auto_linked_tx_ids.add(int(lg.linked_transaction_id))
+    if query_start <= query_end:
+        for lg in service.list_account_automation_logs(include_skipped=False):
+            if (
+                lg.status == "applied"
+                and lg.linked_transaction_id is not None
+                and query_start <= lg.effective_date <= query_end
+            ):
+                auto_linked_tx_ids.add(int(lg.linked_transaction_id))
 
     timeline_items: list[dict] = []
     hidden_auto_bank_count = 0
 
     # 1. Pengeluaran (`transactions`: Harian & Non-Harian)
-    txs = service.list_period_transactions(y, m, include_deleted=include_deleted)
     active_expense_rows = []
-    for tx in txs:
+    for tx in raw_txs:
         if account_id is not None and tx.account_id != account_id:
             continue
         if tx.deleted_at is None:
@@ -381,6 +448,7 @@ def list_transactions(
             hidden_auto_bank_count += 1
             continue
 
+        tx_closed = _is_in_closed_period(tx.transaction_date)
         timeline_items.append(
             {
                 **ser,
@@ -394,14 +462,18 @@ def list_transactions(
                 "badge_label": badge_label,
                 "badge_tone": badge_tone,
                 "direction_sign": "-",
-                "editable": not ser["is_deleted"],
-                "deletable": True,
+                "editable": (not ser["is_deleted"]) and (not tx_closed),
+                "deletable": not tx_closed,
                 "sort_priority": 30,
             }
         )
 
     # 2. Transfer antar rekening (0% dampak ke budget harian)
-    transfers = service.list_transfers(start_date=month_start, end_date=month_end)
+    transfers = (
+        service.list_transfers(start_date=query_start, end_date=query_end)
+        if query_start <= query_end
+        else []
+    )
     transfer_sum_d = []
     if category_id is None:
         for tr in transfers:
@@ -436,6 +508,7 @@ def list_transactions(
                 ).lower()
                 if q not in haystack:
                     continue
+            tr_closed = _is_in_closed_period(tr.transfer_date)
             timeline_items.append(
                 {
                     **tr_ser,
@@ -463,16 +536,15 @@ def list_transactions(
                     "badge_tone": "neutral",
                     "direction_sign": "~",
                     "route_label": route_label,
-                    "editable": True,
-                    "deletable": True,
+                    "editable": not tr_closed,
+                    "deletable": not tr_closed,
                     "sort_priority": 20,
                 }
             )
 
     # 3. Pemasukan (`income_entries`)
-    incomes = service.list_period_incomes(y, m, include_deleted=include_deleted)
     filtered_incomes = [
-        inc for inc in incomes if account_id is None or inc.account_id == account_id
+        inc for inc in raw_incomes if account_id is None or inc.account_id == account_id
     ]
     income_sum_d = [to_money_number(i.amount) for i in filtered_incomes if not i.is_deleted]
     if category_id is None:
@@ -497,6 +569,7 @@ def list_transactions(
             if hide_auto_bank and is_auto_bank:
                 hidden_auto_bank_count += 1
                 continue
+            inc_closed = _is_in_closed_period(inc.entry_date)
             timeline_items.append(
                 {
                     **inc_ser,
@@ -520,22 +593,22 @@ def list_transactions(
                     "badge_label": "Pemasukan",
                     "badge_tone": "green",
                     "direction_sign": "+",
-                    "editable": not inc_ser["is_deleted"],
-                    "deletable": not inc_ser["is_deleted"],
+                    "editable": (not inc_ser["is_deleted"]) and (not inc_closed),
+                    "deletable": (not inc_ser["is_deleted"]) and (not inc_closed),
                     "sort_priority": 10,
                 }
             )
 
     # 4. Pelunasan Utang / Piutang (`reimbursement_payments` non-impas)
     settlement_sum_d = []
-    if category_id is None:
+    if category_id is None and query_start <= query_end:
         for r in service.list_reimbursements(include_deleted=False):
             for pay in getattr(r, "payments", []) or []:
                 if pay.account_id is None:
                     continue
                 if account_id is not None and pay.account_id != account_id:
                     continue
-                if pay.payment_date < month_start or pay.payment_date > month_end:
+                if pay.payment_date < query_start or pay.payment_date > query_end:
                     continue
                 p_amt = to_money_number(pay.amount)
                 settlement_sum_d.append(p_amt)
@@ -558,6 +631,7 @@ def list_transactions(
                     ).lower()
                     if q not in haystack:
                         continue
+                pay_closed = _is_in_closed_period(pay.payment_date)
                 timeline_items.append(
                     {
                         "id": pay.id,
@@ -591,7 +665,7 @@ def list_transactions(
                         "direction_sign": "+" if is_in else "-",
                         "timeline_key": f"pay-{pay.id}",
                         "editable": False,
-                        "deletable": True,
+                        "deletable": not pay_closed,
                         "sort_priority": 25,
                     }
                 )
@@ -641,6 +715,9 @@ def list_transactions(
         {
             "year": y,
             "month": m,
+            "scope": clean_scope,
+            "date_from": parsed_from.isoformat() if parsed_from is not None else None,
+            "date_to": parsed_to.isoformat() if parsed_to is not None else None,
             "period_closed": period_closed,
             "hidden_auto_bank_count": hidden_auto_bank_count,
             "totals": {

@@ -93,6 +93,7 @@
   --chart-axis: #5D6A64;
   --chart-daily: #0F766E;
   --chart-daily-soft: #99D5CE;
+  --chart-saved: #065F46;
   --chart-terracotta: #D95D24;
   --chart-spike: #C23B2B;
   --chart-ideal: #5D6A64;
@@ -223,6 +224,7 @@
   --chart-axis: #8FA199;
   --chart-daily: #14B8A6;
   --chart-daily-soft: #1C4E48;
+  --chart-saved: #34D399;
   --chart-terracotta: #FB923C;
   --chart-spike: #F87171;
   --chart-ideal: #8FA199;

@@ -51,7 +51,7 @@ from web.deps import (
     serialize_transaction,
     trigger_sheets_sync_after_write,
 )
-from web.schemas import ClosePeriodRequest, DisburseRequest
+from web.schemas import ClosePeriodRequest, DisburseRequest, DismissDataCheckHintRequest
 
 router = APIRouter(prefix="/api", tags=["dashboard"])
 
@@ -954,22 +954,55 @@ def get_category_analytics_endpoint(
     return sanitize_payload(analytics)
 
 
+@router.post("/analytics/data-checks/dismiss")
+def dismiss_data_check_hint_endpoint(
+    body: DismissDataCheckHintRequest,
+    service: BudgetControlService = Depends(get_service),
+) -> dict:
+    dismissed = service.dismiss_data_check_hint(body.hint_key)
+    trigger_sheets_sync_after_write(service, reason="dismiss_data_check_hint")
+    return sanitize_payload(
+        {
+            "ok": True,
+            "hint_key": body.hint_key.strip(),
+            "dismissed_count": len(dismissed),
+            "message": "Peringatan ditandai sudah benar.",
+        }
+    )
+
+
+@router.get("/analytics/all-periods")
+def get_all_periods_analytics_endpoint(
+    as_of_date: str | None = Query(default=None),
+    service: BudgetControlService = Depends(get_service),
+) -> dict:
+    ref_date = (
+        parse_iso_date(as_of_date, fallback=None, field_name="Tanggal acuan")
+        if as_of_date
+        else None
+    )
+    payload = service.get_all_periods_analytics(as_of_date=ref_date)
+    return sanitize_payload(payload)
+
+
 @router.get("/categories/{category_id}/detail")
 def get_category_detail_endpoint(
     category_id: int,
     year: int | None = Query(default=None),
     month: int | None = Query(default=None),
     as_of_date: str | None = Query(default=None),
+    scope: str = Query(default="period"),
     service: BudgetControlService = Depends(get_service),
 ) -> dict:
     y, m, ref_date = resolve_period_and_date(service, year=year, month=month, as_of_date=as_of_date)
     try:
-        detail = service.get_category_detail(category_id, y, m, as_of_date=ref_date)
+        detail = service.get_category_detail(category_id, y, m, as_of_date=ref_date, scope=scope)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     return sanitize_payload(
         {
+            "scope": detail.get("scope", "period"),
             "category": serialize_category(detail["category"]),
             "year": detail["year"],
             "month": detail["month"],

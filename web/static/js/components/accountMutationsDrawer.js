@@ -9,12 +9,14 @@ import { openDebtFormDrawer } from "./debtLedger.js";
 import { openTransactionEditor } from "./editors.js";
 import { openSplitBillEditor } from "./quickAddModal.js";
 import {
+  applyPrivacyMask,
   closeDrawer,
   confirmDialog,
   escapeHtml,
   formatNominalInputValue,
   formatRupiah,
   getLocalTodayIso,
+  isPrivacyMode,
   openDrawer,
   parseNominal,
   showToast,
@@ -150,6 +152,9 @@ export function openIncomeDrawer({
 
       sourceSelect?.addEventListener("change", () => syncCustomSourceField({ focus: true }));
       bodyEl.querySelector('[data-action="cancel"]')?.addEventListener("click", closeDrawer);
+      if (isPrivacyMode()) {
+        applyPrivacyMask(bodyEl);
+      }
       bodyEl.querySelector("#drawer-income-form")?.addEventListener("submit", async (ev) => {
         ev.preventDefault();
         const fd = new FormData(ev.currentTarget);
@@ -267,6 +272,9 @@ export function openTransferDrawer({
       }
     `,
     onMount(bodyEl) {
+      if (isPrivacyMode()) {
+        applyPrivacyMask(bodyEl);
+      }
       bodyEl.querySelector('[data-action="cancel"]')?.addEventListener("click", closeDrawer);
       bodyEl.querySelector("#drawer-transfer-form")?.addEventListener("submit", async (ev) => {
         ev.preventDefault();
@@ -475,6 +483,9 @@ export async function openAccountMutationsDrawer({
         }
       `,
       onMount(bodyEl) {
+        if (isPrivacyMode()) {
+          applyPrivacyMask(bodyEl);
+        }
         bindInlineCategorySelects(bodyEl, {
           app,
           onUpdated: async () => {

@@ -382,6 +382,8 @@ def compute_category_map_and_top_transactions(
     categories: list[Category],
     allocations: list[BudgetAllocation],
     monthly_budget: MoneyAmount,
+    elapsed_days: int | None = None,
+    prev_active_days: int | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Menyusun peta pengeluaran kategori utuh (Harian + Non-Harian) dan 5 transaksi terbesar."""
     cat_lookup: dict[int, Category] = {
@@ -488,9 +490,23 @@ def compute_category_map_and_top_transactions(
         )
         prev_d = prev_daily_totals.get(cid, Decimal("0.00"))
         if prev_d > Decimal("0.00"):
-            mom_delta_pct: float | None = round(
-                float(((spent_d - prev_d) * Decimal("100")) / prev_d), 1
-            )
+            if elapsed_days is not None:
+                if int(elapsed_days) < 7:
+                    mom_delta_pct: float | None = None
+                else:
+                    cur_days = max(1, int(elapsed_days))
+                    prev_days = max(
+                        1, int(prev_active_days) if prev_active_days is not None else cur_days
+                    )
+                    cur_rate = spent_d / Decimal(cur_days)
+                    prev_rate = prev_d / Decimal(prev_days)
+                    mom_delta_pct = round(
+                        float(((cur_rate - prev_rate) * Decimal("100")) / prev_rate), 1
+                    )
+            else:
+                mom_delta_pct = round(
+                    float(((spent_d - prev_d) * Decimal("100")) / prev_d), 1
+                )
         else:
             mom_delta_pct = None
         daily_categories.append(
@@ -590,9 +606,10 @@ def compute_category_map_and_top_transactions(
         top_concentration_pct = round(
             float((cum_d * Decimal("100")) / total_spent_d), 1
         )
-        names_label = ", ".join(picked_names[:4])
-        if len(picked_names) > 4:
-            names_label = f"{names_label}, dan lainnya"
+        if len(picked_names) <= 4:
+            names_label = ", ".join(picked_names)
+        else:
+            names_label = f"{', '.join(picked_names[:3])}, dan {len(picked_names) - 3} lainnya"
         top_concentration_summary = (
             f"{top_concentration_count} kategori teratas ({names_label}) "
             f"menyerap {round(top_concentration_pct)}% pengeluaran."
@@ -714,10 +731,212 @@ def compute_weekday_pattern(
     return pattern, summary
 
 
-def compute_period_trends(period_inputs: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Menghitung tren multi-periode (hingga 4 periode terakhir urut kronologis)."""
+def compute_money_flow(
+    income_total: MoneyAmount | Decimal,
+    daily_spent: MoneyAmount | Decimal,
+    non_daily_spent: MoneyAmount | Decimal,
+) -> dict[str, Any]:
+    """Menghitung ringkasan aliran uang: Masuk -> Harian -> Non-Harian -> Tersimpan."""
+    income_d = max(Decimal("0.00"), to_money_decimal(income_total))
+    daily_d = max(Decimal("0.00"), to_money_decimal(daily_spent))
+    non_daily_d = max(Decimal("0.00"), to_money_decimal(non_daily_spent))
+    total_spent_d = daily_d + non_daily_d
+    net_saved_d = income_d - total_spent_d
+
+    has_income = income_d > Decimal("0.00")
+    is_deficit = bool(has_income and total_spent_d > income_d)
+    deficit_d = max(Decimal("0.00"), total_spent_d - income_d) if is_deficit else Decimal("0.00")
+    saved_d = max(Decimal("0.00"), net_saved_d) if has_income else Decimal("0.00")
+
+    if has_income:
+        daily_pct = round(float((daily_d * Decimal("100")) / income_d), 1)
+        non_daily_pct = round(float((non_daily_d * Decimal("100")) / income_d), 1)
+        saved_pct: float | None = round(float((net_saved_d * Decimal("100")) / income_d), 1)
+        if is_deficit and total_spent_d > Decimal("0.00"):
+            deficit_bar_pct = round(float((deficit_d * Decimal("100")) / total_spent_d), 1)
+            covered_pct = max(0.0, 100.0 - deficit_bar_pct)
+            daily_bar_pct = round(covered_pct * float(daily_d / total_spent_d), 1)
+            non_daily_bar_pct = max(0.0, round(covered_pct - daily_bar_pct, 1))
+            saved_bar_pct = 0.0
+        else:
+            deficit_bar_pct = 0.0
+            bar_base_d = max(income_d, total_spent_d)
+            daily_bar_pct = round(float((daily_d * Decimal("100")) / bar_base_d), 1)
+            non_daily_bar_pct = round(float((non_daily_d * Decimal("100")) / bar_base_d), 1)
+            saved_bar_pct = max(0.0, round(100.0 - daily_bar_pct - non_daily_bar_pct, 1))
+        if is_deficit:
+            summary_label = (
+                f"Pengeluaran lewat {format_rupiah(deficit_d)} dari pemasukan."
+            )
+        else:
+            summary_label = (
+                f"Tersimpan {format_rupiah(saved_d)} ({round(saved_pct)}%) dari pemasukan."
+            )
+    else:
+        saved_pct = None
+        deficit_bar_pct = 0.0
+        if total_spent_d > Decimal("0.00"):
+            daily_pct = round(float((daily_d * Decimal("100")) / total_spent_d), 1)
+            non_daily_pct = max(0.0, round(100.0 - daily_pct, 1))
+            daily_bar_pct = daily_pct
+            non_daily_bar_pct = non_daily_pct
+        else:
+            daily_pct = 0.0
+            non_daily_pct = 0.0
+            daily_bar_pct = 0.0
+            non_daily_bar_pct = 0.0
+        saved_bar_pct = 0.0
+        summary_label = (
+            "Belum ada pemasukan tercatat. Batang menampilkan perbandingan Harian dan Non-Harian."
+            if total_spent_d > Decimal("0.00")
+            else "Belum ada pemasukan atau pengeluaran tercatat."
+        )
+
+    return {
+        "income_total": to_money_number(income_d),
+        "income_total_formatted": format_rupiah(income_d),
+        "daily_spent": to_money_number(daily_d),
+        "daily_spent_formatted": format_rupiah(daily_d),
+        "non_daily_spent": to_money_number(non_daily_d),
+        "non_daily_spent_formatted": format_rupiah(non_daily_d),
+        "total_spent": to_money_number(total_spent_d),
+        "total_spent_formatted": format_rupiah(total_spent_d),
+        "net_saved": to_money_number(net_saved_d),
+        "net_saved_formatted": format_signed_rupiah(net_saved_d),
+        "saved_amount": to_money_number(saved_d),
+        "saved_amount_formatted": format_rupiah(saved_d),
+        "deficit_amount": to_money_number(deficit_d),
+        "deficit_amount_formatted": format_rupiah(deficit_d),
+        "has_income": has_income,
+        "is_deficit": is_deficit,
+        "daily_pct": daily_pct,
+        "non_daily_pct": non_daily_pct,
+        "saved_pct": saved_pct,
+        "daily_bar_pct": daily_bar_pct,
+        "non_daily_bar_pct": non_daily_bar_pct,
+        "saved_bar_pct": saved_bar_pct,
+        "deficit_bar_pct": deficit_bar_pct,
+        "summary_label": summary_label,
+    }
+
+
+def compute_daily_discipline(
+    daily_series: list[dict[str, Any]],
+    daily_base_budget: MoneyAmount,
+) -> dict[str, Any]:
+    """Menyusun strip disiplin harian (Rp0, aman, lewat batas, belum lewat)."""
+    base_d = max(Decimal("0.00"), to_money_decimal(daily_base_budget))
+    safe_days = 0
+    zero_spend_days = 0
+    over_days = 0
+    days: list[dict[str, Any]] = []
+
+    for row in daily_series:
+        is_future = bool(row.get("is_future", False))
+        if is_future:
+            days.append(
+                {
+                    "date": str(row.get("date") or ""),
+                    "day_label": str(row.get("day_label") or ""),
+                    "status": "future",
+                    "daily_spent": 0,
+                    "daily_spent_formatted": format_rupiah(0),
+                }
+            )
+            continue
+
+        amt_d = max(Decimal("0.00"), to_money_decimal(row.get("daily_spent", 0)))
+        if amt_d == Decimal("0.00"):
+            status = "zero"
+            zero_spend_days += 1
+        elif base_d <= Decimal("0.00") or amt_d <= base_d:
+            status = "safe"
+            safe_days += 1
+        else:
+            status = "over"
+            over_days += 1
+
+        amt_num = to_money_number(amt_d)
+        days.append(
+            {
+                "date": str(row.get("date") or ""),
+                "day_label": str(row.get("day_label") or ""),
+                "status": status,
+                "daily_spent": amt_num,
+                "daily_spent_formatted": format_rupiah(amt_num),
+            }
+        )
+
+    elapsed_days = safe_days + zero_spend_days + over_days
+    compliant_days = safe_days + zero_spend_days
+    compliant_pct = (
+        round((compliant_days * 100.0) / elapsed_days, 1) if elapsed_days > 0 else 0.0
+    )
+    return {
+        "safe_days": safe_days,
+        "zero_spend_days": zero_spend_days,
+        "over_days": over_days,
+        "elapsed_days": elapsed_days,
+        "compliant_days": compliant_days,
+        "compliant_pct": compliant_pct,
+        "daily_base_budget": to_money_number(base_d),
+        "daily_base_budget_formatted": format_rupiah(base_d),
+        "days": days,
+    }
+
+
+def compute_behavior_summary(
+    category_map: dict[str, Any],
+    elapsed_days: int,
+) -> dict[str, Any]:
+    """Merangkum pembagian Harian vs Non-Harian dan kategori paling berubah vs lalu."""
+    top_mover: dict[str, Any] | None = None
+    if int(elapsed_days) >= 7:
+        candidates = [
+            c
+            for c in category_map.get("daily_categories", [])
+            if int(c.get("tx_count", 0)) > 0
+            and c.get("mom_delta_pct") is not None
+            and float(c["mom_delta_pct"]) != 0.0
+        ]
+        if candidates:
+            best = max(
+                candidates,
+                key=lambda c: (abs(float(c["mom_delta_pct"])), float(c.get("spent", 0))),
+            )
+            delta_val = float(best["mom_delta_pct"])
+            top_mover = {
+                "category_id": best.get("category_id"),
+                "category_name": best.get("category_name") or "Tanpa Kategori",
+                "mom_delta_pct": delta_val,
+                "direction": "up" if delta_val > 0 else "down",
+            }
+
+    scope_split = {
+        "daily_spent": category_map.get("daily_spent", 0),
+        "daily_spent_formatted": category_map.get("daily_spent_formatted", format_rupiah(0)),
+        "daily_pct": float(category_map.get("daily_pct", 0.0)),
+        "non_daily_spent": category_map.get("non_daily_spent", 0),
+        "non_daily_spent_formatted": category_map.get(
+            "non_daily_spent_formatted", format_rupiah(0)
+        ),
+        "non_daily_pct": float(category_map.get("non_daily_pct", 0.0)),
+    }
+    return {
+        "top_mover": top_mover,
+        "scope_split": scope_split,
+    }
+
+
+def compute_period_trends(
+    period_inputs: list[dict[str, Any]],
+    *,
+    limit: int | None = 4,
+) -> list[dict[str, Any]]:
+    """Menghitung tren multi-periode urut kronologis (default hingga 4 periode terakhir)."""
+    sliced = period_inputs[-limit:] if (limit is not None and limit > 0) else period_inputs
     trends: list[dict[str, Any]] = []
-    for item in period_inputs[-4:]:
+    for item in sliced:
         income_d = to_money_decimal(item.get("income_total", 0))
         daily_d = to_money_decimal(item.get("daily_spent", 0))
         non_daily_d = to_money_decimal(item.get("non_daily_spent", 0))
@@ -772,6 +991,8 @@ def build_rich_analytics(
     allocations: list[BudgetAllocation],
     weekday_samples: list[tuple[date, Decimal]] | None = None,
     period_inputs: list[dict[str, Any]] | None = None,
+    prev_active_days: int | None = None,
+    income_total: MoneyAmount | None = None,
 ) -> dict[str, Any]:
     """Orkestrasi seluruh perhitungan analitik statistika deterministik untuk satu periode."""
     cat_scope_map: dict[int, str] = {
@@ -816,6 +1037,8 @@ def build_rich_analytics(
         categories=categories,
         allocations=allocations,
         monthly_budget=total_daily_budget,
+        elapsed_days=len(elapsed_daily),
+        prev_active_days=prev_active_days,
     )
     effective_weekday_samples = (
         weekday_samples if weekday_samples is not None else elapsed_daily
@@ -825,6 +1048,18 @@ def build_rich_analytics(
         elapsed_days=len(elapsed_daily),
     )
     period_trends = compute_period_trends(period_inputs or [])
+    resolved_income = (
+        income_total
+        if income_total is not None
+        else (period_trends[-1]["income_total"] if period_trends else 0)
+    )
+    money_flow = compute_money_flow(
+        resolved_income,
+        category_map["daily_spent"],
+        category_map["non_daily_spent"],
+    )
+    discipline = compute_daily_discipline(daily_series, daily_base_budget)
+    behavior = compute_behavior_summary(category_map, len(elapsed_daily))
 
     if period_trends:
         latest_trend = period_trends[-1]
@@ -849,4 +1084,73 @@ def build_rich_analytics(
         "weekday_summary": weekday_summary,
         "period_trends": period_trends,
         "current_period_saved_summary": current_period_saved_summary,
+        "money_flow": money_flow,
+        "discipline": discipline,
+        "top_mover": behavior["top_mover"],
+        "scope_split": behavior["scope_split"],
+    }
+
+
+def build_all_periods_analytics(
+    *,
+    period_entries: list[dict[str, Any]],
+    all_expenses: list[Transaction],
+    categories: list[Category],
+    weekday_samples: list[tuple[date, Decimal]],
+    date_range_label: str,
+) -> dict[str, Any]:
+    """Orkestrasi agregasi analitik lintas seluruh periode tercatat."""
+    period_trends = compute_period_trends(period_entries, limit=None)
+    total_income_d = sum(
+        (to_money_decimal(item.get("income_total", 0)) for item in period_entries),
+        Decimal("0.00"),
+    )
+    category_map, top_transactions = compute_category_map_and_top_transactions(
+        active_expenses=all_expenses,
+        prev_expenses=[],
+        categories=categories,
+        allocations=[],
+        monthly_budget=0,
+        elapsed_days=0,
+    )
+    money_flow = compute_money_flow(
+        total_income_d,
+        category_map["daily_spent"],
+        category_map["non_daily_spent"],
+    )
+    daily_stats = compute_robust_daily_stats(weekday_samples)
+    weekday_pattern, weekday_summary = compute_weekday_pattern(
+        weekday_samples,
+        elapsed_days=len(weekday_samples),
+    )
+
+    safe_days = sum(int(item.get("safe_days", 0)) for item in period_entries)
+    zero_spend_days = sum(int(item.get("zero_spend_days", 0)) for item in period_entries)
+    over_days = sum(int(item.get("over_days", 0)) for item in period_entries)
+    elapsed_days = sum(int(item.get("elapsed_days", 0)) for item in period_entries)
+    compliant_days = safe_days + zero_spend_days
+    compliant_pct = (
+        round((compliant_days * 100.0) / elapsed_days, 1) if elapsed_days > 0 else 0.0
+    )
+
+    behavior = compute_behavior_summary(category_map, 0)
+    return {
+        "period_count": len(period_entries),
+        "date_range_label": date_range_label,
+        "money_flow": money_flow,
+        "discipline_summary": {
+            "safe_days": safe_days,
+            "zero_spend_days": zero_spend_days,
+            "over_days": over_days,
+            "elapsed_days": elapsed_days,
+            "compliant_days": compliant_days,
+            "compliant_pct": compliant_pct,
+        },
+        "daily_stats": daily_stats,
+        "scope_split": behavior["scope_split"],
+        "period_trends": period_trends,
+        "category_map": category_map,
+        "top_transactions": top_transactions,
+        "weekday_pattern": weekday_pattern,
+        "weekday_summary": weekday_summary,
     }

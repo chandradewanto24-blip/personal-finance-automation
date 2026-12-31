@@ -439,6 +439,12 @@ export const api = {
   getCategoryAnalytics(params) {
     return request("GET", `/api/analytics/categories${buildQuery(params)}`);
   },
+  getAllPeriodsAnalytics(params) {
+    return request("GET", `/api/analytics/all-periods${buildQuery(params)}`);
+  },
+  dismissDataCheckHint(hintKey) {
+    return request("POST", "/api/analytics/data-checks/dismiss", { hint_key: hintKey });
+  },
   getCategoryDetail(categoryId, params) {
     return request("GET", `/api/categories/${categoryId}/detail${buildQuery(params)}`);
   },

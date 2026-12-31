@@ -35,6 +35,67 @@ function compactRpLabel(val) {
   return `Rp${formatCompactAxis(num)}`;
 }
 
+const CHART_RESIZE_MAP = new WeakMap();
+
+function bindChartResize(container, drawFn) {
+  if (!container || typeof ResizeObserver === "undefined") return;
+  const existing = CHART_RESIZE_MAP.get(container);
+  if (existing) {
+    existing.drawFn = drawFn;
+    existing.lastW = Math.round(container.clientWidth || 0);
+    return;
+  }
+  const entry = {
+    drawFn,
+    lastW: Math.round(container.clientWidth || 0),
+    timer: null,
+    observer: null,
+  };
+  const observer = new ResizeObserver(() => {
+    if (!container.isConnected) {
+      if (entry.timer) clearTimeout(entry.timer);
+      observer.disconnect();
+      CHART_RESIZE_MAP.delete(container);
+      return;
+    }
+    if (entry.timer) clearTimeout(entry.timer);
+    entry.timer = setTimeout(() => {
+      if (!container.isConnected) {
+        observer.disconnect();
+        CHART_RESIZE_MAP.delete(container);
+        return;
+      }
+      const nextW = Math.round(container.clientWidth || 0);
+      if (nextW > 0 && Math.abs(nextW - entry.lastW) >= 12) {
+        entry.lastW = nextW;
+        if (typeof entry.drawFn === "function") {
+          entry.drawFn();
+        }
+      }
+    }, 150);
+  });
+  entry.observer = observer;
+  CHART_RESIZE_MAP.set(container, entry);
+  observer.observe(container);
+}
+
+function splitPeriodLabelLines(rawLabel) {
+  const clean = String(rawLabel || "").trim();
+  if (!clean) return ["", ""];
+  if (clean.includes(" - ")) {
+    const parts = clean.split(" - ");
+    const left = parts[0].trim();
+    const rightRaw = parts.slice(1).join(" - ").trim();
+    const rightShort = rightRaw.replace(/\s+\d{4}$/, "");
+    return [left, rightShort || rightRaw];
+  }
+  const words = clean.split(/\s+/);
+  if (words.length >= 2) {
+    return [words[0], words.slice(1).join(" ")];
+  }
+  return [clean, ""];
+}
+
 /**
  * 1. Laju Belanja Periode Ini (akumulasi belanja harian vs garis ideal + perkiraan akhir)
  */
@@ -68,194 +129,193 @@ export function renderPeriodBurnUpChart(
     return;
   }
 
-  const measuredW = container.clientWidth || 760;
-  const isNarrow = compact || measuredW < 560;
-  const W = isNarrow ? 460 : 680;
-  const H = isNarrow ? 214 : 246;
-  const pad = isNarrow
-    ? { top: 24, right: 16, bottom: 30, left: 64 }
-    : { top: 26, right: 64, bottom: 34, left: 64 };
-  const plotW = W - pad.left - pad.right;
-  const plotH = H - pad.top - pad.bottom;
-  const n = rows.length;
-  const xAt = (idx) => (n <= 1 ? pad.left + plotW / 2 : pad.left + (idx / (n - 1)) * plotW);
+  const draw = () => {
+    const measured = container.clientWidth || 680;
+    const W = Math.max(320, Math.min(1040, Math.round(measured)));
+    const isNarrow = compact || W < 520;
+    const H = isNarrow ? 216 : 244;
+    const pad = isNarrow
+      ? { top: 24, right: 16, bottom: 30, left: 64 }
+      : { top: 26, right: 64, bottom: 34, left: 64 };
+    const plotW = W - pad.left - pad.right;
+    const plotH = H - pad.top - pad.bottom;
+    const n = rows.length;
+    const xAt = (idx) => (n <= 1 ? pad.left + plotW / 2 : pad.left + (idx / (n - 1)) * plotW);
 
-  const canProject = Boolean(
-    projection &&
-      projection.has_enough_data &&
-      elapsedRows.length > 0 &&
-      elapsedRows[elapsedRows.length - 1].idx < n - 1 &&
-      projection.projected_end_daily !== null &&
-      projection.projected_end_daily !== undefined
-  );
-  const projEndVal = canProject ? Number(projection.projected_end_daily || 0) : 0;
+    const canProject = Boolean(
+      projection &&
+        projection.has_enough_data &&
+        elapsedRows.length > 0 &&
+        elapsedRows[elapsedRows.length - 1].idx < n - 1 &&
+        projection.projected_end_daily !== null &&
+        projection.projected_end_daily !== undefined
+    );
+    const projEndVal = canProject ? Number(projection.projected_end_daily || 0) : 0;
 
-  const maxCandidate = Math.max(
-    Number(totalBudget || 0),
-    ...rows.map((d) => Number(d.ideal_cumulative || 0)),
-    ...elapsedRows.map((it) => Number(it.d.cumulative_daily || 0)),
-    projEndVal
-  );
-  const niceMax = niceUpperBound(maxCandidate * 1.06);
-  const yScale = (val) => pad.top + plotH - (Math.max(0, Number(val || 0)) / niceMax) * plotH;
+    const maxCandidate = Math.max(
+      Number(totalBudget || 0),
+      ...rows.map((d) => Number(d.ideal_cumulative || 0)),
+      ...elapsedRows.map((it) => Number(it.d.cumulative_daily || 0)),
+      projEndVal
+    );
+    const niceMax = niceUpperBound(maxCandidate * 1.06);
+    const yScale = (val) => pad.top + plotH - (Math.max(0, Number(val || 0)) / niceMax) * plotH;
 
-  const ticks = isNarrow ? [0, 0.5, 1] : [0, 0.25, 0.5, 0.75, 1];
-  const gridLines = ticks
-    .map((t) => {
-      const val = Math.round(niceMax * t);
-      const y = yScale(val);
-      return `
-        <line x1="${pad.left}" y1="${y.toFixed(1)}" x2="${(W - pad.right).toFixed(1)}" y2="${y.toFixed(1)}" stroke="var(--chart-grid)" stroke-dasharray="${t === 0 ? "0" : "3 3"}" />
-        ${svgPrivacyText(
-          `x="${pad.left - 8}" y="${(y + 4).toFixed(1)}" text-anchor="end" fill="var(--chart-axis)" font-size="12"`,
-          formatCompactAxis(val),
+    const ticks = isNarrow ? [0, 0.5, 1] : [0, 0.25, 0.5, 0.75, 1];
+    const gridLines = ticks
+      .map((t) => {
+        const val = Math.round(niceMax * t);
+        const y = yScale(val);
+        return `
+          <line x1="${pad.left}" y1="${y.toFixed(1)}" x2="${(W - pad.right).toFixed(1)}" y2="${y.toFixed(1)}" stroke="var(--chart-grid)" stroke-dasharray="${t === 0 ? "0" : "3 3"}" />
+          ${svgPrivacyText(
+            `x="${pad.left - 8}" y="${(y + 4).toFixed(1)}" text-anchor="end" fill="var(--chart-axis)" font-size="12"`,
+            formatCompactAxis(val),
+            "•••"
+          )}
+        `;
+      })
+      .join("");
+
+    let idealLine = "";
+    if (hasIdeal) {
+      const idealPts = rows.map((d, idx) => `${xAt(idx).toFixed(1)},${yScale(d.ideal_cumulative).toFixed(1)}`).join(" ");
+      idealLine = `<polyline points="${idealPts}" fill="none" stroke="var(--chart-ideal)" stroke-width="1.8" stroke-dasharray="5 5" />`;
+    }
+
+    let actualLine = "";
+    let actualArea = "";
+    let todayDot = "";
+    let todayLabel = "";
+    if (elapsedRows.length > 0) {
+      const pts = elapsedRows.map((it) => `${xAt(it.idx).toFixed(1)},${yScale(it.d.cumulative_daily).toFixed(1)}`);
+      const last = elapsedRows[elapsedRows.length - 1];
+      const firstX = xAt(elapsedRows[0].idx).toFixed(1);
+      const lastX = xAt(last.idx).toFixed(1);
+      const lastY = yScale(last.d.cumulative_daily).toFixed(1);
+      const baseY = (pad.top + plotH).toFixed(1);
+      actualArea = `<polygon points="${firstX},${baseY} ${pts.join(" ")} ${lastX},${baseY}" fill="var(--chart-daily)" fill-opacity="0.10" />`;
+      actualLine = `<polyline points="${pts.join(" ")}" fill="none" stroke="var(--chart-daily)" stroke-width="${isNarrow ? "2.4" : "2.8"}" stroke-linecap="round" stroke-linejoin="round" />`;
+      todayDot = `<circle cx="${lastX}" cy="${lastY}" r="${isNarrow ? "4" : "4.6"}" fill="var(--chart-daily)" stroke="var(--bg-surface)" stroke-width="2" />`;
+      if (!isNarrow) {
+        todayLabel = svgPrivacyText(
+          `x="${lastX}" y="${Math.max(14, Number(lastY) - 10).toFixed(1)}" text-anchor="middle" fill="var(--text-primary)" font-size="12" font-weight="700"`,
+          formatCompactAxis(last.d.cumulative_daily),
           "•••"
-        )}
-      `;
-    })
-    .join("");
-
-  let idealLine = "";
-  if (hasIdeal) {
-    const idealPts = rows.map((d, idx) => `${xAt(idx).toFixed(1)},${yScale(d.ideal_cumulative).toFixed(1)}`).join(" ");
-    idealLine = `<polyline points="${idealPts}" fill="none" stroke="var(--chart-ideal)" stroke-width="1.8" stroke-dasharray="5 5" />`;
-  }
-
-  let actualLine = "";
-  let actualArea = "";
-  let todayDot = "";
-  let todayLabel = "";
-  if (elapsedRows.length > 0) {
-    const pts = elapsedRows.map((it) => `${xAt(it.idx).toFixed(1)},${yScale(it.d.cumulative_daily).toFixed(1)}`);
-    const last = elapsedRows[elapsedRows.length - 1];
-    const firstX = xAt(elapsedRows[0].idx).toFixed(1);
-    const lastX = xAt(last.idx).toFixed(1);
-    const lastY = yScale(last.d.cumulative_daily).toFixed(1);
-    const baseY = (pad.top + plotH).toFixed(1);
-    actualArea = `<polygon points="${firstX},${baseY} ${pts.join(" ")} ${lastX},${baseY}" fill="var(--chart-daily)" fill-opacity="0.10" />`;
-    actualLine = `<polyline points="${pts.join(" ")}" fill="none" stroke="var(--chart-daily)" stroke-width="${isNarrow ? "2.4" : "2.8"}" stroke-linecap="round" stroke-linejoin="round" />`;
-    todayDot = `<circle cx="${lastX}" cy="${lastY}" r="${isNarrow ? "4" : "4.6"}" fill="var(--chart-daily)" stroke="var(--bg-surface)" stroke-width="2" />`;
-    if (!isNarrow) {
-      todayLabel = svgPrivacyText(
-        `x="${lastX}" y="${Math.max(14, Number(lastY) - 10).toFixed(1)}" text-anchor="middle" fill="var(--text-primary)" font-size="12" font-weight="700"`,
-        formatCompactAxis(last.d.cumulative_daily),
-        "•••"
-      );
+        );
+      }
     }
-  }
 
-  let projLine = "";
-  let projEndMarker = "";
-  if (canProject) {
-    const last = elapsedRows[elapsedRows.length - 1];
-    const lx = xAt(last.idx);
-    const ly = yScale(last.d.cumulative_daily);
-    const ex = xAt(n - 1);
-    const ey = yScale(projEndVal);
-    const isOver = projection.status === "lewat";
-    const projColor = isOver ? "var(--chart-spike)" : "var(--chart-daily)";
-    projLine = `<line x1="${lx.toFixed(1)}" y1="${ly.toFixed(1)}" x2="${ex.toFixed(1)}" y2="${ey.toFixed(1)}" stroke="${projColor}" stroke-width="2" stroke-dasharray="4 4" />`;
-    projEndMarker = `<circle cx="${ex.toFixed(1)}" cy="${ey.toFixed(1)}" r="4" fill="${projColor}" stroke="var(--bg-surface)" stroke-width="1.5" />`;
-    if (!isNarrow) {
-      projEndMarker += svgPrivacyText(
-        `x="${(ex + 6).toFixed(1)}" y="${(ey + 4).toFixed(1)}" fill="${projColor}" font-size="12" font-weight="700"`,
-        formatCompactAxis(projEndVal),
-        "•••"
-      );
+    let projLine = "";
+    let projEndMarker = "";
+    if (canProject) {
+      const last = elapsedRows[elapsedRows.length - 1];
+      const lx = xAt(last.idx);
+      const ly = yScale(last.d.cumulative_daily);
+      const ex = xAt(n - 1);
+      const ey = yScale(projEndVal);
+      const isOver = projection.status === "lewat";
+      const projColor = isOver ? "var(--chart-spike)" : "var(--chart-daily)";
+      projLine = `<line x1="${lx.toFixed(1)}" y1="${ly.toFixed(1)}" x2="${ex.toFixed(1)}" y2="${ey.toFixed(1)}" stroke="${projColor}" stroke-width="2" stroke-dasharray="4 4" />`;
+      projEndMarker = `<circle cx="${ex.toFixed(1)}" cy="${ey.toFixed(1)}" r="4" fill="${projColor}" stroke="var(--bg-surface)" stroke-width="1.5" />`;
+      if (!isNarrow) {
+        projEndMarker += svgPrivacyText(
+          `x="${(ex + 6).toFixed(1)}" y="${(ey + 4).toFixed(1)}" fill="${projColor}" font-size="12" font-weight="700"`,
+          formatCompactAxis(projEndVal),
+          "•••"
+        );
+      }
     }
-  }
 
-  const labelIndices = new Set([0, n - 1]);
-  if (n >= 7) {
-    const mid = Math.floor((n - 1) / 2);
-    labelIndices.add(mid);
-    if (!isNarrow && n >= 16) {
-      labelIndices.add(Math.floor((n - 1) / 4));
-      labelIndices.add(Math.floor(((n - 1) * 3) / 4));
+    const labelIndices = new Set([0, n - 1]);
+    if (n >= 7) {
+      const mid = Math.floor((n - 1) / 2);
+      labelIndices.add(mid);
+      if (!isNarrow && n >= 16) {
+        labelIndices.add(Math.floor((n - 1) / 4));
+        labelIndices.add(Math.floor(((n - 1) * 3) / 4));
+      }
     }
-  }
-  const xLabels = Array.from(labelIndices)
-    .sort((a, b) => a - b)
-    .map((idx) => {
-      const anchor = idx === 0 ? "start" : idx === n - 1 ? "end" : "middle";
-      return `<text x="${xAt(idx).toFixed(1)}" y="${H - 8}" text-anchor="${anchor}" fill="var(--chart-axis)" font-size="12">${escapeHtml(rows[idx].day_label || "")}</text>`;
-    })
-    .join("");
+    const xLabels = Array.from(labelIndices)
+      .sort((a, b) => a - b)
+      .map((idx) => {
+        const anchor = idx === 0 ? "start" : idx === n - 1 ? "end" : "middle";
+        return `<text x="${xAt(idx).toFixed(1)}" y="${H - 8}" text-anchor="${anchor}" fill="var(--chart-axis)" font-size="12">${escapeHtml(rows[idx].day_label || "")}</text>`;
+      })
+      .join("");
 
-  const insufficientMsg =
-    projection && !projection.has_enough_data && projection.projection_message
-      ? `<p class="chart-note">${escapeHtml(projection.projection_message)}</p>`
-      : "";
-
-  container.innerHTML = `
-    <div class="chart-wrap">
-      <svg class="chart-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="Grafik Laju Belanja Periode Ini">
-        ${gridLines}
-        ${idealLine}
-        ${actualArea}
-        ${actualLine}
-        ${projLine}
-        ${todayDot}
-        ${projEndMarker}
-        ${todayLabel}
-        ${xLabels}
-        <line class="chart-crosshair" x1="0" y1="${pad.top}" x2="0" y2="${pad.top + plotH}" stroke="var(--chart-crosshair)" stroke-width="1" stroke-dasharray="3 3" visibility="hidden" />
-        <rect class="chart-hit-area" x="${pad.left}" y="${pad.top}" width="${plotW}" height="${plotH}" fill="transparent" />
-      </svg>
-      <div class="chart-tooltip" hidden></div>
-    </div>
-    <div class="chart-legend">
-      <span class="legend-item"><i class="legend-swatch is-line" style="background:var(--chart-daily)"></i>Belanja harian</span>
-      ${hasIdeal ? '<span class="legend-item"><i class="legend-swatch is-dash" style="border-color:var(--chart-ideal)"></i>Target ideal</span>' : ""}
-      ${canProject ? `<span class="legend-item"><i class="legend-swatch is-dash" style="border-color:${projection.status === "lewat" ? "var(--chart-spike)" : "var(--chart-daily)"}"></i>Perkiraan akhir</span>` : ""}
-    </div>
-    ${compact ? "" : insufficientMsg}
-  `;
-
-  const wrap = container.querySelector(".chart-wrap");
-  const svg = container.querySelector("svg");
-  const crosshair = container.querySelector(".chart-crosshair");
-  const hit = container.querySelector(".chart-hit-area");
-  const tip = container.querySelector(".chart-tooltip");
-
-  const showAt = (clientX) => {
-    const rect = svg.getBoundingClientRect();
-    const relX = ((clientX - rect.left) / rect.width) * W;
-    const rawIdx = n <= 1 ? 0 : Math.round(((relX - pad.left) / plotW) * (n - 1));
-    const idx = Math.max(0, Math.min(n - 1, rawIdx));
-    const d = rows[idx];
-    const cx = xAt(idx);
-    crosshair.setAttribute("x1", cx.toFixed(1));
-    crosshair.setAttribute("x2", cx.toFixed(1));
-    crosshair.setAttribute("visibility", "visible");
-
-    const actualVal = d.cumulative_daily;
-    tip.innerHTML = `
-      <div class="tip-title">${escapeHtml(d.day_label)}</div>
-      ${actualVal !== null && actualVal !== undefined ? `<div>Total terpakai: ${tipMoney(formatRupiah(actualVal))}</div>` : `<div>Status: <b>Belum berjalan</b></div>`}
-      ${hasIdeal ? `<div>Target ideal: ${tipMoney(formatRupiah(d.ideal_cumulative || 0))}</div>` : ""}
-      ${!d.is_future ? `<div>Belanja hari ini: ${tipMoney(formatRupiah(d.daily_spent || 0))}</div>` : ""}
+    container.innerHTML = `
+      <div class="chart-wrap">
+        <svg class="chart-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="Grafik Laju Belanja Periode Ini">
+          ${gridLines}
+          ${idealLine}
+          ${actualArea}
+          ${actualLine}
+          ${projLine}
+          ${todayDot}
+          ${projEndMarker}
+          ${todayLabel}
+          ${xLabels}
+          <line class="chart-crosshair" x1="0" y1="${pad.top}" x2="0" y2="${pad.top + plotH}" stroke="var(--chart-crosshair)" stroke-width="1" stroke-dasharray="3 3" visibility="hidden" />
+          <rect class="chart-hit-area" x="${pad.left}" y="${pad.top}" width="${plotW}" height="${plotH}" fill="transparent" />
+        </svg>
+        <div class="chart-tooltip" hidden></div>
+      </div>
+      <div class="chart-legend">
+        <span class="legend-item"><i class="legend-swatch is-line" style="background:var(--chart-daily)"></i>Belanja harian</span>
+        ${hasIdeal ? '<span class="legend-item"><i class="legend-swatch is-dash" style="border-color:var(--chart-ideal)"></i>Target ideal</span>' : ""}
+        ${canProject ? `<span class="legend-item"><i class="legend-swatch is-dash" style="border-color:${projection.status === "lewat" ? "var(--chart-spike)" : "var(--chart-daily)"}"></i>Perkiraan akhir</span>` : ""}
+      </div>
     `;
-    tip.hidden = false;
-    const half = (tip.offsetWidth || 120) / 2 + 6;
-    const cxPx = (cx / W) * rect.width;
-    tip.style.left = `${Math.max(half, Math.min(rect.width - half, cxPx))}px`;
-    tip.style.top = "6px";
-    tip.style.transform = "translate(-50%, 0)";
+
+    const wrap = container.querySelector(".chart-wrap");
+    const svg = container.querySelector("svg");
+    const crosshair = container.querySelector(".chart-crosshair");
+    const hit = container.querySelector(".chart-hit-area");
+    const tip = container.querySelector(".chart-tooltip");
+
+    const showAt = (clientX) => {
+      const rect = svg.getBoundingClientRect();
+      const relX = ((clientX - rect.left) / rect.width) * W;
+      const rawIdx = n <= 1 ? 0 : Math.round(((relX - pad.left) / plotW) * (n - 1));
+      const idx = Math.max(0, Math.min(n - 1, rawIdx));
+      const d = rows[idx];
+      const cx = xAt(idx);
+      crosshair.setAttribute("x1", cx.toFixed(1));
+      crosshair.setAttribute("x2", cx.toFixed(1));
+      crosshair.setAttribute("visibility", "visible");
+
+      const actualVal = d.cumulative_daily;
+      tip.innerHTML = `
+        <div class="tip-title">${escapeHtml(d.day_label)}</div>
+        ${actualVal !== null && actualVal !== undefined ? `<div>Total terpakai: ${tipMoney(formatRupiah(actualVal))}</div>` : `<div>Status: <b>Belum berjalan</b></div>`}
+        ${hasIdeal ? `<div>Target ideal: ${tipMoney(formatRupiah(d.ideal_cumulative || 0))}</div>` : ""}
+        ${!d.is_future ? `<div>Belanja hari ini: ${tipMoney(formatRupiah(d.daily_spent || 0))}</div>` : ""}
+      `;
+      tip.hidden = false;
+      const half = (tip.offsetWidth || 120) / 2 + 6;
+      const cxPx = (cx / W) * rect.width;
+      tip.style.left = `${Math.max(half, Math.min(rect.width - half, cxPx))}px`;
+      tip.style.top = "6px";
+      tip.style.transform = "translate(-50%, 0)";
+    };
+
+    hit.addEventListener("mousemove", (ev) => showAt(ev.clientX));
+    hit.addEventListener("click", (ev) => showAt(ev.clientX));
+    hit.addEventListener("touchstart", (ev) => { if (ev.touches[0]) showAt(ev.touches[0].clientX); }, { passive: true });
+    hit.addEventListener("touchmove", (ev) => { if (ev.touches[0]) showAt(ev.touches[0].clientX); }, { passive: true });
+    wrap.addEventListener("mouseleave", () => {
+      crosshair.setAttribute("visibility", "hidden");
+      tip.hidden = true;
+    });
   };
 
-  hit.addEventListener("mousemove", (ev) => showAt(ev.clientX));
-  hit.addEventListener("click", (ev) => showAt(ev.clientX));
-  hit.addEventListener("touchstart", (ev) => { if (ev.touches[0]) showAt(ev.touches[0].clientX); }, { passive: true });
-  hit.addEventListener("touchmove", (ev) => { if (ev.touches[0]) showAt(ev.touches[0].clientX); }, { passive: true });
-  wrap.addEventListener("mouseleave", () => {
-    crosshair.setAttribute("visibility", "hidden");
-    tip.hidden = true;
-  });
+  draw();
+  bindChartResize(container, draw);
 }
 
 /**
- * 2. Pola Belanja Harian (batang harian + garis kebiasaan + garis belanja normal + hari lonjakan + titik Non-Harian)
+ * 2. Pola Belanja Harian (batang harian + garis kebiasaan + garis belanja normal + hari lonjakan + jalur atas Non-Harian)
  */
 export function renderDailyPatternChart(container, dailySeries, dailyStats) {
   if (!container) return;
@@ -275,153 +335,166 @@ export function renderDailyPatternChart(container, dailySeries, dailyStats) {
     ...rows.map((d) => Math.max(Number(d.daily_spent || 0), Number(d.ewma_smoothed ?? d.ma7_smoothed ?? 0)))
   );
   const niceMax = niceUpperBound(maxVal * 1.12);
-
-  const measuredW = container.clientWidth || 760;
-  const isNarrow = measuredW < 560;
-  const W = isNarrow ? 460 : 680;
-  const H = isNarrow ? 228 : 254;
-  const pad = { top: 28, right: 18, bottom: 32, left: 64 };
-  const plotW = W - pad.left - pad.right;
-  const plotH = H - pad.top - pad.bottom;
-  const yScale = (val) => pad.top + plotH - (Math.max(0, Number(val || 0)) / niceMax) * plotH;
-  const slotW = plotW / rows.length;
-  const barW = Math.max(6, Math.min(20, slotW * 0.6));
-  const xCenter = (idx) => pad.left + slotW * idx + slotW / 2;
-
-  const ticks = isNarrow ? [0, 0.5, 1] : [0, 0.25, 0.5, 0.75, 1];
-  const gridLines = ticks
-    .map((t) => {
-      const val = Math.round(niceMax * t);
-      const y = yScale(val);
-      return `
-        <line x1="${pad.left}" y1="${y.toFixed(1)}" x2="${W - pad.right}" y2="${y.toFixed(1)}" stroke="var(--chart-grid)" stroke-dasharray="${t === 0 ? "0" : "3 3"}" />
-        ${svgPrivacyText(
-          `x="${pad.left - 8}" y="${(y + 4).toFixed(1)}" text-anchor="end" fill="var(--chart-axis)" font-size="12"`,
-          formatCompactAxis(val),
-          "•••"
-        )}
-      `;
-    })
-    .join("");
-
-  const labelStep = Math.max(1, Math.ceil(rows.length / (isNarrow ? 5 : 8)));
-  const bars = rows
-    .map((d, idx) => {
-      const cx = xCenter(idx);
-      const amt = Number(d.daily_spent || 0);
-      const y = yScale(amt);
-      const h = Math.max(amt > 0 ? 2 : 0, pad.top + plotH - y);
-      const barFill = d.is_spike ? "var(--tone-red-bg)" : "var(--chart-daily-soft)";
-      const barStroke = d.is_spike ? "var(--chart-spike)" : "none";
-      const spikeDot = d.is_spike
-        ? `<circle cx="${cx.toFixed(1)}" cy="${Math.max(pad.top + 4, y).toFixed(1)}" r="4.5" fill="var(--chart-spike)" stroke="var(--bg-surface)" stroke-width="1.6" />`
-        : "";
-      const nonDailyMark =
-        Number(d.non_daily_spent || 0) > 0
-          ? `<rect x="${(cx - 3).toFixed(1)}" y="${Math.max(pad.top - 10, y - 13).toFixed(1)}" width="6" height="6" rx="2" fill="var(--chart-terracotta)" />`
-          : "";
-      const showLbl = idx === 0 || idx === rows.length - 1 || idx % labelStep === 0;
-      const xLbl = showLbl
-        ? `<text x="${cx.toFixed(1)}" y="${H - 9}" text-anchor="middle" fill="var(--chart-axis)" font-size="12">${escapeHtml(d.day_label || "")}</text>`
-        : "";
-      return `
-        <rect x="${(cx - barW / 2).toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" rx="4" fill="${barFill}" stroke="${barStroke}" stroke-width="${d.is_spike ? "1.2" : "0"}" />
-        ${spikeDot}
-        ${nonDailyMark}
-        ${xLbl}
-      `;
-    })
-    .join("");
-
-  const medianY = yScale(medianVal);
-  const medianLine =
-    medianVal > 0
-      ? `
-        <line x1="${pad.left}" y1="${medianY.toFixed(1)}" x2="${W - pad.right}" y2="${medianY.toFixed(1)}" stroke="var(--chart-ideal)" stroke-width="1.6" stroke-dasharray="6 4" />
-        ${svgPrivacyText(
-          `x="${W - pad.right}" y="${Math.max(14, medianY - 6).toFixed(1)}" text-anchor="end" fill="var(--text-secondary)" font-size="12" font-weight="700"`,
-          `Normal ${formatCompactAxis(medianVal)}`,
-          "Normal •••"
-        )}
-      `
-      : "";
-
-  const trendPts = rows
-    .map((d, idx) => {
-      const val = d.ewma_smoothed ?? d.ma7_smoothed;
-      if (val === null || val === undefined) return null;
-      return `${xCenter(idx).toFixed(1)},${yScale(val).toFixed(1)}`;
-    })
-    .filter(Boolean);
-  const trendLine =
-    trendPts.length >= 2
-      ? `<polyline points="${trendPts.join(" ")}" fill="none" stroke="var(--chart-daily)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" />`
-      : "";
-
   const hasSpikes = rows.some((d) => d.is_spike);
   const hasNonDaily = rows.some((d) => Number(d.non_daily_spent || 0) > 0);
 
-  container.innerHTML = `
-    <div class="chart-wrap">
-      <svg class="chart-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="Grafik Pola Belanja Harian">
-        ${gridLines}
-        ${bars}
-        ${medianLine}
-        ${trendLine}
-        <line class="chart-crosshair" x1="0" y1="${pad.top}" x2="0" y2="${pad.top + plotH}" stroke="var(--chart-crosshair)" stroke-width="1" stroke-dasharray="3 3" visibility="hidden" />
-        <rect class="chart-hit-area" x="${pad.left}" y="${pad.top}" width="${plotW}" height="${plotH}" fill="transparent" />
-      </svg>
-      <div class="chart-tooltip" hidden></div>
-    </div>
-    <div class="chart-legend">
-      <span class="legend-item"><i class="legend-swatch" style="background:var(--chart-daily-soft)"></i>Harian</span>
-      <span class="legend-item"><i class="legend-swatch is-line" style="background:var(--chart-daily)"></i>Arah kebiasaan</span>
-      ${medianVal > 0 ? '<span class="legend-item"><i class="legend-swatch is-dash" style="border-color:var(--chart-ideal)"></i>Belanja normal</span>' : ""}
-      ${hasSpikes ? '<span class="legend-item"><i class="legend-swatch is-dot" style="background:var(--chart-spike)"></i>Hari lonjakan</span>' : ""}
-      ${hasNonDaily ? '<span class="legend-item"><i class="legend-swatch" style="background:var(--chart-terracotta)"></i>Ada Non-Harian</span>' : ""}
-    </div>
-    ${stats.spike_summary ? `<p class="chart-note">${escapeHtml(stats.spike_summary)}</p>` : ""}
-  `;
+  const draw = () => {
+    const measured = container.clientWidth || 680;
+    const W = Math.max(320, Math.min(1040, Math.round(measured)));
+    const isNarrow = W < 520;
+    const H = isNarrow ? 228 : 248;
+    const pad = { top: 38, right: 18, bottom: 32, left: 64 };
+    const plotW = W - pad.left - pad.right;
+    const plotH = H - pad.top - pad.bottom;
+    const yScale = (val) => pad.top + plotH - (Math.max(0, Number(val || 0)) / niceMax) * plotH;
+    const slotW = plotW / rows.length;
+    const barW = Math.max(6, Math.min(22, slotW * 0.6));
+    const xCenter = (idx) => pad.left + slotW * idx + slotW / 2;
 
-  const wrap = container.querySelector(".chart-wrap");
-  const svg = container.querySelector("svg");
-  const crosshair = container.querySelector(".chart-crosshair");
-  const hit = container.querySelector(".chart-hit-area");
-  const tip = container.querySelector(".chart-tooltip");
+    const ticks = isNarrow ? [0, 0.5, 1] : [0, 0.25, 0.5, 0.75, 1];
+    const gridLines = ticks
+      .map((t) => {
+        const val = Math.round(niceMax * t);
+        const y = yScale(val);
+        return `
+          <line x1="${pad.left}" y1="${y.toFixed(1)}" x2="${W - pad.right}" y2="${y.toFixed(1)}" stroke="var(--chart-grid)" stroke-dasharray="${t === 0 ? "0" : "3 3"}" />
+          ${svgPrivacyText(
+            `x="${pad.left - 8}" y="${(y + 4).toFixed(1)}" text-anchor="end" fill="var(--chart-axis)" font-size="12"`,
+            formatCompactAxis(val),
+            "•••"
+          )}
+        `;
+      })
+      .join("");
 
-  const showAt = (clientX) => {
-    const rect = svg.getBoundingClientRect();
-    const relX = ((clientX - rect.left) / rect.width) * W;
-    const idx = Math.max(0, Math.min(rows.length - 1, Math.floor((relX - pad.left) / slotW)));
-    const d = rows[idx];
-    const cx = xCenter(idx);
-    crosshair.setAttribute("x1", cx.toFixed(1));
-    crosshair.setAttribute("x2", cx.toFixed(1));
-    crosshair.setAttribute("visibility", "visible");
+    const labelStep = Math.max(1, Math.ceil(rows.length / (isNarrow ? 5 : 9)));
+    const nonDailyLaneY = pad.top - 16;
+    const bars = rows
+      .map((d, idx) => {
+        const cx = xCenter(idx);
+        const amt = Number(d.daily_spent || 0);
+        const y = yScale(amt);
+        const h = Math.max(amt > 0 ? 2 : 0, pad.top + plotH - y);
+        const barFill = d.is_spike ? "var(--tone-red-bg)" : "var(--chart-daily-soft)";
+        const barStroke = d.is_spike ? "var(--chart-spike)" : "none";
+        const spikeDot = d.is_spike
+          ? `<circle cx="${cx.toFixed(1)}" cy="${Math.max(pad.top + 5, y).toFixed(1)}" r="4.5" fill="var(--chart-spike)" stroke="var(--bg-surface)" stroke-width="1.6" />`
+          : "";
+        const nonDailyMark =
+          Number(d.non_daily_spent || 0) > 0
+            ? `<rect x="${(cx - 3.5).toFixed(1)}" y="${nonDailyLaneY.toFixed(1)}" width="7" height="7" rx="2" fill="var(--chart-terracotta)" />`
+            : "";
+        const showLbl = idx === 0 || idx === rows.length - 1 || idx % labelStep === 0;
+        const xLbl = showLbl
+          ? `<text x="${cx.toFixed(1)}" y="${H - 9}" text-anchor="middle" fill="var(--chart-axis)" font-size="12">${escapeHtml(d.day_label || "")}</text>`
+          : "";
+        return `
+          <rect x="${(cx - barW / 2).toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" rx="4" fill="${barFill}" stroke="${barStroke}" stroke-width="${d.is_spike ? "1.2" : "0"}" />
+          ${spikeDot}
+          ${nonDailyMark}
+          ${xLbl}
+        `;
+      })
+      .join("");
 
-    const habitVal = d.ewma_smoothed ?? d.ma7_smoothed ?? 0;
-    tip.innerHTML = `
-      <div class="tip-title">${escapeHtml(d.day_label)}${d.is_spike ? " (Hari lonjakan)" : ""}</div>
-      <div>Harian: ${tipMoney(formatRupiah(d.daily_spent || 0))}</div>
-      <div>Arah kebiasaan: ${tipMoney(formatRupiah(habitVal))}</div>
-      ${Number(d.non_daily_spent || 0) > 0 ? `<div>Non-Harian: ${tipMoney(formatRupiah(d.non_daily_spent))}</div>` : ""}
+    const trendPts = rows
+      .map((d, idx) => {
+        const val = d.ewma_smoothed ?? d.ma7_smoothed;
+        if (val === null || val === undefined) return null;
+        return `${xCenter(idx).toFixed(1)},${yScale(val).toFixed(1)}`;
+      })
+      .filter(Boolean);
+    const trendLine =
+      trendPts.length >= 2
+        ? `<polyline points="${trendPts.join(" ")}" fill="none" stroke="var(--chart-daily)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" />`
+        : "";
+
+    const medianY = yScale(medianVal);
+    let medianLine = "";
+    if (medianVal > 0) {
+      const rawNormalLabel = `Normal ${formatCompactAxis(medianVal)}`;
+      const visibleLabel = isPrivacyMode() ? "Normal •••" : rawNormalLabel;
+      const boxW = Math.max(76, Math.round(visibleLabel.length * 7.4 + 14));
+      const boxH = 20;
+      const boxX = W - pad.right - boxW;
+      const boxY = Math.max(pad.top + 2, Math.min(pad.top + plotH - boxH - 4, medianY - boxH - 4));
+      const textY = boxY + 14;
+      medianLine = `
+        <line x1="${pad.left}" y1="${medianY.toFixed(1)}" x2="${W - pad.right}" y2="${medianY.toFixed(1)}" stroke="var(--chart-ideal)" stroke-width="1.6" stroke-dasharray="6 4" />
+        <rect x="${boxX.toFixed(1)}" y="${boxY.toFixed(1)}" width="${boxW}" height="${boxH}" rx="4" fill="var(--bg-surface)" fill-opacity="0.92" stroke="var(--border-subtle)" stroke-width="0.8" />
+        ${svgPrivacyText(
+          `x="${(W - pad.right - 7).toFixed(1)}" y="${textY.toFixed(1)}" text-anchor="end" fill="var(--text-secondary)" font-size="12" font-weight="700"`,
+          rawNormalLabel,
+          "Normal •••"
+        )}
+      `;
+    }
+
+    container.innerHTML = `
+      <div class="chart-wrap">
+        <svg class="chart-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="Grafik Pola Belanja Harian">
+          ${gridLines}
+          ${bars}
+          ${trendLine}
+          ${medianLine}
+          <line class="chart-crosshair" x1="0" y1="${pad.top}" x2="0" y2="${pad.top + plotH}" stroke="var(--chart-crosshair)" stroke-width="1" stroke-dasharray="3 3" visibility="hidden" />
+          <rect class="chart-hit-area" x="${pad.left}" y="${pad.top}" width="${plotW}" height="${plotH}" fill="transparent" />
+        </svg>
+        <div class="chart-tooltip" hidden></div>
+      </div>
+      <div class="chart-legend">
+        <span class="legend-item"><i class="legend-swatch" style="background:var(--chart-daily-soft)"></i>Harian</span>
+        <span class="legend-item"><i class="legend-swatch is-line" style="background:var(--chart-daily)"></i>Arah kebiasaan</span>
+        ${medianVal > 0 ? '<span class="legend-item"><i class="legend-swatch is-dash" style="border-color:var(--chart-ideal)"></i>Belanja normal</span>' : ""}
+        ${hasSpikes ? '<span class="legend-item"><i class="legend-swatch is-dot" style="background:var(--chart-spike)"></i>Hari lonjakan</span>' : ""}
+        ${hasNonDaily ? '<span class="legend-item"><i class="legend-swatch" style="background:var(--chart-terracotta)"></i>Ada Non-Harian</span>' : ""}
+      </div>
+      ${stats.spike_summary ? `<p class="chart-note">${escapeHtml(stats.spike_summary)}</p>` : ""}
     `;
-    tip.hidden = false;
-    const half = (tip.offsetWidth || 130) / 2 + 6;
-    const cxPx = (cx / W) * rect.width;
-    tip.style.left = `${Math.max(half, Math.min(rect.width - half, cxPx))}px`;
-    tip.style.top = "6px";
-    tip.style.transform = "translate(-50%, 0)";
+
+    const wrap = container.querySelector(".chart-wrap");
+    const svg = container.querySelector("svg");
+    const crosshair = container.querySelector(".chart-crosshair");
+    const hit = container.querySelector(".chart-hit-area");
+    const tip = container.querySelector(".chart-tooltip");
+
+    const showAt = (clientX) => {
+      const rect = svg.getBoundingClientRect();
+      const relX = ((clientX - rect.left) / rect.width) * W;
+      const idx = Math.max(0, Math.min(rows.length - 1, Math.floor((relX - pad.left) / slotW)));
+      const d = rows[idx];
+      const cx = xCenter(idx);
+      crosshair.setAttribute("x1", cx.toFixed(1));
+      crosshair.setAttribute("x2", cx.toFixed(1));
+      crosshair.setAttribute("visibility", "visible");
+
+      const habitVal = d.ewma_smoothed ?? d.ma7_smoothed ?? 0;
+      tip.innerHTML = `
+        <div class="tip-title">${escapeHtml(d.day_label)}${d.is_spike ? " (Hari lonjakan)" : ""}</div>
+        <div>Harian: ${tipMoney(formatRupiah(d.daily_spent || 0))}</div>
+        <div>Arah kebiasaan: ${tipMoney(formatRupiah(habitVal))}</div>
+        ${Number(d.non_daily_spent || 0) > 0 ? `<div>Non-Harian: ${tipMoney(formatRupiah(d.non_daily_spent))}</div>` : ""}
+      `;
+      tip.hidden = false;
+      const half = (tip.offsetWidth || 130) / 2 + 6;
+      const cxPx = (cx / W) * rect.width;
+      tip.style.left = `${Math.max(half, Math.min(rect.width - half, cxPx))}px`;
+      tip.style.top = "6px";
+      tip.style.transform = "translate(-50%, 0)";
+    };
+
+    hit.addEventListener("mousemove", (ev) => showAt(ev.clientX));
+    hit.addEventListener("click", (ev) => showAt(ev.clientX));
+    hit.addEventListener("touchstart", (ev) => { if (ev.touches[0]) showAt(ev.touches[0].clientX); }, { passive: true });
+    hit.addEventListener("touchmove", (ev) => { if (ev.touches[0]) showAt(ev.touches[0].clientX); }, { passive: true });
+    wrap.addEventListener("mouseleave", () => {
+      crosshair.setAttribute("visibility", "hidden");
+      tip.hidden = true;
+    });
   };
 
-  hit.addEventListener("mousemove", (ev) => showAt(ev.clientX));
-  hit.addEventListener("click", (ev) => showAt(ev.clientX));
-  hit.addEventListener("touchstart", (ev) => { if (ev.touches[0]) showAt(ev.touches[0].clientX); }, { passive: true });
-  hit.addEventListener("touchmove", (ev) => { if (ev.touches[0]) showAt(ev.touches[0].clientX); }, { passive: true });
-  wrap.addEventListener("mouseleave", () => {
-    crosshair.setAttribute("visibility", "hidden");
-    tip.hidden = true;
-  });
+  draw();
+  bindChartResize(container, draw);
 }
 
 /**
@@ -431,7 +504,13 @@ export function renderCategoryBulletSection(
   container,
   categoryMap,
   topTransactions,
-  { onSelectCategory = null, showTopTransactions = true, scopeFilter = "all", elapsedDays = 0 } = {}
+  {
+    onSelectCategory = null,
+    showTopTransactions = true,
+    scopeFilter = "all",
+    elapsedDays = 0,
+    showSummaryNote = false,
+  } = {}
 ) {
   if (!container) return;
   const cmap = categoryMap || {};
@@ -508,7 +587,7 @@ export function renderCategoryBulletSection(
       c.mom_delta_pct !== undefined;
     const momVal = Number(c.mom_delta_pct || 0);
     const momHtml = showMom
-      ? `<span class="badge ${momVal > 0 ? "badge-red" : momVal < 0 ? "badge-green" : "badge-neutral"} num">${momVal > 0 ? "+" : ""}${Math.round(momVal)}% vs lalu</span>`
+      ? `<span class="badge ${momVal > 0 ? "badge-red" : momVal < 0 ? "badge-green" : "badge-neutral"} num" title="Perbandingan memakai rata-rata belanja per hari terhadap periode lalu agar adil">${momVal > 0 ? "+" : ""}${Math.round(momVal)}% laju vs lalu</span>`
       : "";
 
     const isBtn = Boolean(c.category_id && typeof onSelectCategory === "function");
@@ -603,8 +682,13 @@ export function renderCategoryBulletSection(
     `
     : "";
 
+  const summaryNoteHtml =
+    showSummaryNote && scopeFilter === "all" && cmap.top_concentration_summary
+      ? `<p class="chart-note" style="margin-top:0;margin-bottom:12px;">${escapeHtml(cmap.top_concentration_summary)}</p>`
+      : "";
+
   container.innerHTML = `
-    ${scopeFilter === "all" && cmap.top_concentration_summary ? `<p class="chart-note" style="margin-top:0;margin-bottom:12px;">${escapeHtml(cmap.top_concentration_summary)}</p>` : ""}
+    ${summaryNoteHtml}
     <div class="bullet-groups-stack">
       ${dailyBlockHtml}
       ${nonDailyBlockHtml}
@@ -625,7 +709,12 @@ export function renderCategoryBulletSection(
 /**
  * 4a. Pola Hari (Senin sampai Minggu berbasis belanja normal + rentang umum)
  */
-export function renderWeekdayMedianChart(container, weekdayPattern, weekdaySummary) {
+export function renderWeekdayMedianChart(
+  container,
+  weekdayPattern,
+  weekdaySummary,
+  { fullWidth = false } = {}
+) {
   if (!container) return;
   const rows = Array.isArray(weekdayPattern) ? weekdayPattern : [];
   if (rows.length === 0 || rows.every((r) => Number(r.median_spent || 0) <= 0 && Number(r.q3_spent || 0) <= 0)) {
@@ -642,112 +731,123 @@ export function renderWeekdayMedianChart(container, weekdayPattern, weekdaySumma
   );
   const niceMax = niceUpperBound(maxVal * 1.15);
 
-  const W = 460;
-  const H = 236;
-  const pad = { top: 30, right: 14, bottom: 32, left: 60 };
-  const plotW = W - pad.left - pad.right;
-  const plotH = H - pad.top - pad.bottom;
-  const yScale = (val) => pad.top + plotH - (Math.max(0, Number(val || 0)) / niceMax) * plotH;
-  const slotW = plotW / rows.length;
-  const barW = Math.min(34, slotW * 0.54);
+  const draw = () => {
+    const measured = container.clientWidth || (fullWidth ? 680 : 460);
+    const W = Math.max(320, Math.min(fullWidth ? 1040 : 560, Math.round(measured)));
+    const H = 236;
+    const pad = { top: 30, right: 14, bottom: 32, left: 60 };
+    const plotW = W - pad.left - pad.right;
+    const plotH = H - pad.top - pad.bottom;
+    const yScale = (val) => pad.top + plotH - (Math.max(0, Number(val || 0)) / niceMax) * plotH;
+    const slotW = plotW / rows.length;
+    const barW = Math.min(40, slotW * 0.54);
 
-  const gridLines = [0, 0.5, 1]
-    .map((t) => {
-      const val = Math.round(niceMax * t);
-      const y = yScale(val);
-      return `
-        <line x1="${pad.left}" y1="${y.toFixed(1)}" x2="${W - pad.right}" y2="${y.toFixed(1)}" stroke="var(--chart-grid)" stroke-dasharray="${t === 0 ? "0" : "3 3"}" />
-        ${svgPrivacyText(
-          `x="${pad.left - 7}" y="${(y + 4).toFixed(1)}" text-anchor="end" fill="var(--chart-axis)" font-size="12"`,
-          formatCompactAxis(val),
-          "•••"
-        )}
-      `;
-    })
-    .join("");
-
-  const bars = rows
-    .map((r, idx) => {
-      const cx = pad.left + idx * slotW + slotW / 2;
-      const med = Number(r.median_spent || 0);
-      const q1 = Number(r.q1_spent || 0);
-      const q3 = Number(r.q3_spent || 0);
-      const yTop = yScale(med);
-      const h = Math.max(med > 0 ? 2 : 0, pad.top + plotH - yTop);
-      const fill = r.is_highest ? "var(--chart-terracotta)" : "var(--chart-daily)";
-      const whisker =
-        q3 > q1
-          ? `
-            <line x1="${cx.toFixed(1)}" y1="${yScale(q3).toFixed(1)}" x2="${cx.toFixed(1)}" y2="${yScale(q1).toFixed(1)}" stroke="var(--text-secondary)" stroke-width="1.6" />
-            <line x1="${(cx - 5).toFixed(1)}" y1="${yScale(q3).toFixed(1)}" x2="${(cx + 5).toFixed(1)}" y2="${yScale(q3).toFixed(1)}" stroke="var(--text-secondary)" stroke-width="1.6" />
-            <line x1="${(cx - 5).toFixed(1)}" y1="${yScale(q1).toFixed(1)}" x2="${(cx + 5).toFixed(1)}" y2="${yScale(q1).toFixed(1)}" stroke="var(--text-secondary)" stroke-width="1.6" />
-          `
-          : "";
-      const valLabelY = Math.max(14, Math.min(yTop, yScale(q3)) - 7);
-      const shortDay = String(r.weekday_label || "").slice(0, 3);
-      return `
-        <g class="wd-group" data-idx="${idx}" style="cursor:pointer;">
-          <rect x="${(cx - barW / 2).toFixed(1)}" y="${yTop.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" rx="5" fill="${fill}" fill-opacity="0.88" />
-          ${whisker}
+    const gridLines = [0, 0.5, 1]
+      .map((t) => {
+        const val = Math.round(niceMax * t);
+        const y = yScale(val);
+        return `
+          <line x1="${pad.left}" y1="${y.toFixed(1)}" x2="${W - pad.right}" y2="${y.toFixed(1)}" stroke="var(--chart-grid)" stroke-dasharray="${t === 0 ? "0" : "3 3"}" />
           ${svgPrivacyText(
-            `x="${cx.toFixed(1)}" y="${valLabelY.toFixed(1)}" text-anchor="middle" fill="${r.is_highest ? "var(--accent-terracotta-text)" : "var(--text-secondary)"}" font-size="12" font-weight="700"`,
-            formatCompactAxis(med),
-            "••"
+            `x="${pad.left - 7}" y="${(y + 4).toFixed(1)}" text-anchor="end" fill="var(--chart-axis)" font-size="12"`,
+            formatCompactAxis(val),
+            "•••"
           )}
-          <text x="${cx.toFixed(1)}" y="${H - 9}" text-anchor="middle" fill="${r.is_highest ? "var(--text-primary)" : "var(--chart-axis)"}" font-size="12" font-weight="${r.is_highest ? "700" : "500"}">${escapeHtml(shortDay)}</text>
-        </g>
-      `;
-    })
-    .join("");
+        `;
+      })
+      .join("");
 
-  container.innerHTML = `
-    <div class="chart-wrap">
-      <svg class="chart-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="Grafik Pola Hari Senin sampai Minggu">
-        ${gridLines}
-        ${bars}
-      </svg>
-      <div class="chart-tooltip" hidden></div>
-    </div>
-    <div class="chart-legend">
-      <span class="legend-item"><i class="legend-swatch" style="background:var(--chart-daily)"></i>Belanja normal</span>
-      <span class="legend-item"><i class="legend-swatch" style="background:var(--chart-terracotta)"></i>Paling tinggi</span>
-      <span class="legend-item"><i class="legend-swatch is-whisker"></i>Rentang umum</span>
-    </div>
-    ${weekdaySummary ? `<p class="chart-note">${escapeHtml(weekdaySummary)}</p>` : ""}
-  `;
+    const bars = rows
+      .map((r, idx) => {
+        const cx = pad.left + idx * slotW + slotW / 2;
+        const med = Number(r.median_spent || 0);
+        const q1 = Number(r.q1_spent || 0);
+        const q3 = Number(r.q3_spent || 0);
+        const yTop = yScale(med);
+        const h = Math.max(med > 0 ? 2 : 0, pad.top + plotH - yTop);
+        const fill = r.is_highest ? "var(--chart-terracotta)" : "var(--chart-daily)";
+        const whisker =
+          q3 > q1
+            ? `
+              <line x1="${cx.toFixed(1)}" y1="${yScale(q3).toFixed(1)}" x2="${cx.toFixed(1)}" y2="${yScale(q1).toFixed(1)}" stroke="var(--text-secondary)" stroke-width="1.6" />
+              <line x1="${(cx - 5).toFixed(1)}" y1="${yScale(q3).toFixed(1)}" x2="${(cx + 5).toFixed(1)}" y2="${yScale(q3).toFixed(1)}" stroke="var(--text-secondary)" stroke-width="1.6" />
+              <line x1="${(cx - 5).toFixed(1)}" y1="${yScale(q1).toFixed(1)}" x2="${(cx + 5).toFixed(1)}" y2="${yScale(q1).toFixed(1)}" stroke="var(--text-secondary)" stroke-width="1.6" />
+            `
+            : "";
+        const valLabelY = Math.max(14, Math.min(yTop, yScale(q3)) - 7);
+        const shortDay = String(r.weekday_label || "").slice(0, 3);
+        return `
+          <g class="wd-group" data-idx="${idx}" style="cursor:pointer;">
+            <rect x="${(cx - barW / 2).toFixed(1)}" y="${yTop.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" rx="5" fill="${fill}" fill-opacity="0.88" />
+            ${whisker}
+            ${svgPrivacyText(
+              `x="${cx.toFixed(1)}" y="${valLabelY.toFixed(1)}" text-anchor="middle" fill="${r.is_highest ? "var(--accent-terracotta-text)" : "var(--text-secondary)"}" font-size="12" font-weight="700"`,
+              formatCompactAxis(med),
+              "••"
+            )}
+            <text x="${cx.toFixed(1)}" y="${H - 9}" text-anchor="middle" fill="${r.is_highest ? "var(--text-primary)" : "var(--chart-axis)"}" font-size="12" font-weight="${r.is_highest ? "700" : "500"}">${escapeHtml(shortDay)}</text>
+          </g>
+        `;
+      })
+      .join("");
 
-  const wrap = container.querySelector(".chart-wrap");
-  const tip = container.querySelector(".chart-tooltip");
-  const showTip = (el, clientX) => {
-    const r = rows[Number(el.dataset.idx)];
-    if (!r) return;
-    const rect = wrap.getBoundingClientRect();
-    const xPx = Math.max(82, Math.min(rect.width - 82, clientX - rect.left));
-    const rangeRaw = `${compactRpLabel(r.q1_spent)} - ${compactRpLabel(r.q3_spent)}`;
-    tip.innerHTML = `
-      <div class="tip-title">${escapeHtml(r.weekday_label)} (${Number(r.sample_count || 0)} hari)</div>
-      <div>Belanja normal: ${tipMoney(r.median_spent_formatted || "Rp0")}</div>
-      <div>Rentang umum: ${tipMoney(rangeRaw)}</div>
+    container.innerHTML = `
+      <div class="chart-wrap">
+        <svg class="chart-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="Grafik Pola Hari Senin sampai Minggu">
+          ${gridLines}
+          ${bars}
+        </svg>
+        <div class="chart-tooltip" hidden></div>
+      </div>
+      <div class="chart-legend">
+        <span class="legend-item"><i class="legend-swatch" style="background:var(--chart-daily)"></i>Belanja normal</span>
+        <span class="legend-item"><i class="legend-swatch" style="background:var(--chart-terracotta)"></i>Paling tinggi</span>
+        <span class="legend-item"><i class="legend-swatch is-whisker"></i>Rentang umum</span>
+      </div>
+      ${weekdaySummary ? `<p class="chart-note">${escapeHtml(weekdaySummary)}</p>` : ""}
     `;
-    tip.hidden = false;
-    tip.style.left = `${xPx}px`;
-    tip.style.top = "8px";
-    tip.style.transform = "translate(-50%, 0)";
+
+    const wrap = container.querySelector(".chart-wrap");
+    const tip = container.querySelector(".chart-tooltip");
+    const showTip = (el, clientX) => {
+      const r = rows[Number(el.dataset.idx)];
+      if (!r) return;
+      const rect = wrap.getBoundingClientRect();
+      const xPx = Math.max(82, Math.min(rect.width - 82, clientX - rect.left));
+      const rangeRaw = `${compactRpLabel(r.q1_spent)} - ${compactRpLabel(r.q3_spent)}`;
+      tip.innerHTML = `
+        <div class="tip-title">${escapeHtml(r.weekday_label)} (${Number(r.sample_count || 0)} hari)</div>
+        <div>Belanja normal: ${tipMoney(r.median_spent_formatted || "Rp0")}</div>
+        <div>Rentang umum: ${tipMoney(rangeRaw)}</div>
+      `;
+      tip.hidden = false;
+      tip.style.left = `${xPx}px`;
+      tip.style.top = "8px";
+      tip.style.transform = "translate(-50%, 0)";
+    };
+    wrap.querySelectorAll(".wd-group").forEach((g) => {
+      g.addEventListener("mouseenter", (ev) => showTip(g, ev.clientX));
+      g.addEventListener("click", (ev) => showTip(g, ev.clientX));
+      g.addEventListener("touchstart", (ev) => { if (ev.touches[0]) showTip(g, ev.touches[0].clientX); }, { passive: true });
+    });
+    wrap.addEventListener("mouseleave", () => {
+      tip.hidden = true;
+    });
   };
-  wrap.querySelectorAll(".wd-group").forEach((g) => {
-    g.addEventListener("mouseenter", (ev) => showTip(g, ev.clientX));
-    g.addEventListener("click", (ev) => showTip(g, ev.clientX));
-    g.addEventListener("touchstart", (ev) => { if (ev.touches[0]) showTip(g, ev.touches[0].clientX); }, { passive: true });
-  });
-  wrap.addEventListener("mouseleave", () => {
-    tip.hidden = true;
-  });
+
+  draw();
+  bindChartResize(container, draw);
 }
 
 /**
  * 4b. Tren Antar Periode (stacked bar Harian + Non-Harian + garis Pemasukan + label Tersimpan X%)
  */
-export function renderPeriodTrendsChart(container, periodTrends, savedSummary) {
+export function renderPeriodTrendsChart(
+  container,
+  periodTrends,
+  savedSummary,
+  { fullWidth = false } = {}
+) {
   if (!container) return;
   const rows = Array.isArray(periodTrends) ? periodTrends : [];
   if (rows.length === 0) {
@@ -764,124 +864,323 @@ export function renderPeriodTrendsChart(container, periodTrends, savedSummary) {
   );
   const niceMax = niceUpperBound(maxVal * 1.18);
 
-  const W = 460;
-  const H = 238;
-  const pad = { top: 36, right: 16, bottom: 34, left: 60 };
-  const plotW = W - pad.left - pad.right;
-  const plotH = H - pad.top - pad.bottom;
-  const yScale = (val) => pad.top + plotH - (Math.max(0, Number(val || 0)) / niceMax) * plotH;
-  const slotW = plotW / rows.length;
-  const barW = Math.min(48, slotW * 0.52);
-  const xCenter = (idx) => pad.left + idx * slotW + slotW / 2;
+  const draw = () => {
+    const measured = container.clientWidth || (fullWidth ? 680 : 460);
+    const W = Math.max(320, Math.min(fullWidth ? 1040 : 560, Math.round(measured)));
+    const H = 244;
+    const pad = { top: 36, right: 16, bottom: 44, left: 60 };
+    const plotW = W - pad.left - pad.right;
+    const plotH = H - pad.top - pad.bottom;
+    const yScale = (val) => pad.top + plotH - (Math.max(0, Number(val || 0)) / niceMax) * plotH;
+    const slotW = plotW / rows.length;
+    const barW = Math.max(12, Math.min(48, slotW * 0.52));
+    const xCenter = (idx) => pad.left + idx * slotW + slotW / 2;
 
-  const gridLines = [0, 0.5, 1]
-    .map((t) => {
-      const val = Math.round(niceMax * t);
-      const y = yScale(val);
-      return `
-        <line x1="${pad.left}" y1="${y.toFixed(1)}" x2="${W - pad.right}" y2="${y.toFixed(1)}" stroke="var(--chart-grid)" stroke-dasharray="${t === 0 ? "0" : "3 3"}" />
-        ${svgPrivacyText(
-          `x="${pad.left - 7}" y="${(y + 4).toFixed(1)}" text-anchor="end" fill="var(--chart-axis)" font-size="12"`,
-          formatCompactAxis(val),
-          "•••"
-        )}
-      `;
-    })
-    .join("");
+    const maxLabels = Math.max(3, Math.floor(plotW / 68));
+    const labelStep = rows.length > maxLabels ? Math.ceil(rows.length / maxLabels) : 1;
 
-  const bars = rows
-    .map((r, idx) => {
-      const cx = xCenter(idx);
-      const daily = Number(r.daily_spent || 0);
-      const nonDaily = Number(r.non_daily_spent || 0);
-      const total = daily + nonDaily;
-      const baseY = pad.top + plotH;
-      const yDaily = yScale(daily);
-      const hDaily = Math.max(daily > 0 ? 2 : 0, baseY - yDaily);
-      const yTop = yScale(total);
-      const hNonDaily = Math.max(nonDaily > 0 ? 2 : 0, yDaily - yTop);
-      const topMark = Math.min(yTop, yScale(Number(r.income_total || 0)));
-      const savedShort = r.saved_label === "Lewat pemasukan"
-        ? "Lewat"
-        : r.saved_pct !== null && r.saved_pct !== undefined
-          ? `${Math.round(Number(r.saved_pct))}% sisa`
+    const gridLines = [0, 0.5, 1]
+      .map((t) => {
+        const val = Math.round(niceMax * t);
+        const y = yScale(val);
+        return `
+          <line x1="${pad.left}" y1="${y.toFixed(1)}" x2="${W - pad.right}" y2="${y.toFixed(1)}" stroke="var(--chart-grid)" stroke-dasharray="${t === 0 ? "0" : "3 3"}" />
+          ${svgPrivacyText(
+            `x="${pad.left - 7}" y="${(y + 4).toFixed(1)}" text-anchor="end" fill="var(--chart-axis)" font-size="12"`,
+            formatCompactAxis(val),
+            "•••"
+          )}
+        `;
+      })
+      .join("");
+
+    const bars = rows
+      .map((r, idx) => {
+        const cx = xCenter(idx);
+        const daily = Number(r.daily_spent || 0);
+        const nonDaily = Number(r.non_daily_spent || 0);
+        const total = daily + nonDaily;
+        const baseY = pad.top + plotH;
+        const yDaily = yScale(daily);
+        const hDaily = Math.max(daily > 0 ? 2 : 0, baseY - yDaily);
+        const yTop = yScale(total);
+        const hNonDaily = Math.max(nonDaily > 0 ? 2 : 0, yDaily - yTop);
+        const topMark = Math.min(yTop, yScale(Number(r.income_total || 0)));
+        const savedShort = r.saved_label === "Lewat pemasukan"
+          ? "Lewat"
+          : r.saved_pct !== null && r.saved_pct !== undefined
+            ? `${Math.round(Number(r.saved_pct))}% sisa`
+            : "";
+        const savedColor =
+          r.saved_label === "Lewat pemasukan"
+            ? "var(--tone-red-text)"
+            : r.income_total > 0
+              ? "var(--tone-green-text)"
+              : "var(--chart-axis)";
+        const showLabel = idx === 0 || idx === rows.length - 1 || idx % labelStep === 0;
+        const [line1, line2] = splitPeriodLabelLines(r.period_label);
+        const xLabelHtml = showLabel
+          ? `<text x="${cx.toFixed(1)}" y="${H - 22}" text-anchor="middle" fill="var(--chart-axis)" font-size="12"><tspan x="${cx.toFixed(1)}" dy="0">${escapeHtml(line1)}</tspan>${line2 ? `<tspan x="${cx.toFixed(1)}" dy="14">${escapeHtml(line2)}</tspan>` : ""}</text>`
           : "";
-      const savedColor =
-        r.saved_label === "Lewat pemasukan"
-          ? "var(--tone-red-text)"
-          : r.income_total > 0
-            ? "var(--tone-green-text)"
-            : "var(--chart-axis)";
-      return `
-        <g class="pt-group" data-idx="${idx}" style="cursor:pointer;">
-          <rect x="${(cx - barW / 2).toFixed(1)}" y="${yDaily.toFixed(1)}" width="${barW.toFixed(1)}" height="${hDaily.toFixed(1)}" rx="4" fill="var(--chart-daily)" />
-          <rect x="${(cx - barW / 2).toFixed(1)}" y="${yTop.toFixed(1)}" width="${barW.toFixed(1)}" height="${hNonDaily.toFixed(1)}" rx="4" fill="var(--chart-terracotta)" />
-          ${savedShort ? `<text x="${cx.toFixed(1)}" y="${Math.max(15, topMark - 10).toFixed(1)}" text-anchor="middle" fill="${savedColor}" font-size="12" font-weight="700">${escapeHtml(savedShort)}</text>` : ""}
-          <text x="${cx.toFixed(1)}" y="${H - 10}" text-anchor="middle" fill="var(--chart-axis)" font-size="12">${escapeHtml(String(r.period_label || "").slice(0, 12))}</text>
-        </g>
-      `;
-    })
-    .join("");
+        const showSavedTxt = savedShort && (rows.length <= 6 || idx === 0 || idx === rows.length - 1 || idx % labelStep === 0);
+        return `
+          <g class="pt-group" data-idx="${idx}" style="cursor:pointer;">
+            <rect x="${(cx - barW / 2).toFixed(1)}" y="${yDaily.toFixed(1)}" width="${barW.toFixed(1)}" height="${hDaily.toFixed(1)}" rx="4" fill="var(--chart-daily)" />
+            <rect x="${(cx - barW / 2).toFixed(1)}" y="${yTop.toFixed(1)}" width="${barW.toFixed(1)}" height="${hNonDaily.toFixed(1)}" rx="4" fill="var(--chart-terracotta)" />
+            ${showSavedTxt ? `<text x="${cx.toFixed(1)}" y="${Math.max(15, topMark - 10).toFixed(1)}" text-anchor="middle" fill="${savedColor}" font-size="12" font-weight="700">${escapeHtml(savedShort)}</text>` : ""}
+            ${xLabelHtml}
+          </g>
+        `;
+      })
+      .join("");
 
-  const hasIncome = rows.some((r) => Number(r.income_total || 0) > 0);
-  const incPts = rows.map((r, idx) => `${xCenter(idx).toFixed(1)},${yScale(r.income_total || 0).toFixed(1)}`);
-  const incLine =
-    hasIncome && rows.length >= 2
-      ? `<polyline points="${incPts.join(" ")}" fill="none" stroke="var(--chart-income)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />`
+    const hasIncome = rows.some((r) => Number(r.income_total || 0) > 0);
+    const incPts = rows.map((r, idx) => `${xCenter(idx).toFixed(1)},${yScale(r.income_total || 0).toFixed(1)}`);
+    const incLine =
+      hasIncome && rows.length >= 2
+        ? `<polyline points="${incPts.join(" ")}" fill="none" stroke="var(--chart-income)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />`
+        : "";
+    const incDots = hasIncome
+      ? rows
+          .map(
+            (r, idx) =>
+              `<circle cx="${xCenter(idx).toFixed(1)}" cy="${yScale(r.income_total || 0).toFixed(1)}" r="4.2" fill="var(--chart-income)" stroke="var(--bg-surface)" stroke-width="1.8" />`
+          )
+          .join("")
       : "";
-  const incDots = hasIncome
-    ? rows
-        .map(
-          (r, idx) =>
-            `<circle cx="${xCenter(idx).toFixed(1)}" cy="${yScale(r.income_total || 0).toFixed(1)}" r="4.2" fill="var(--chart-income)" stroke="var(--bg-surface)" stroke-width="1.8" />`
-        )
-        .join("")
-    : "";
+
+    container.innerHTML = `
+      <div class="chart-wrap">
+        <svg class="chart-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="Grafik Tren Antar Periode">
+          ${gridLines}
+          ${bars}
+          ${incLine}
+          ${incDots}
+        </svg>
+        <div class="chart-tooltip" hidden></div>
+      </div>
+      <div class="chart-legend">
+        <span class="legend-item"><i class="legend-swatch" style="background:var(--chart-daily)"></i>Harian</span>
+        <span class="legend-item"><i class="legend-swatch" style="background:var(--chart-terracotta)"></i>Non-Harian</span>
+        ${hasIncome ? '<span class="legend-item"><i class="legend-swatch is-dot" style="background:var(--chart-income)"></i>Pemasukan</span>' : ""}
+      </div>
+      ${savedSummary ? `<p class="chart-note">${escapeHtml(savedSummary)}</p>` : ""}
+    `;
+
+    const wrap = container.querySelector(".chart-wrap");
+    const tip = container.querySelector(".chart-tooltip");
+    const showTip = (el, clientX) => {
+      const r = rows[Number(el.dataset.idx)];
+      if (!r) return;
+      const rect = wrap.getBoundingClientRect();
+      const xPx = Math.max(88, Math.min(rect.width - 88, clientX - rect.left));
+      tip.innerHTML = `
+        <div class="tip-title">${escapeHtml(r.period_label)}</div>
+        <div>Pemasukan: ${tipMoney(r.income_total_formatted || "Rp0")}</div>
+        <div>Harian: ${tipMoney(r.daily_spent_formatted || "Rp0")}</div>
+        <div>Non-Harian: ${tipMoney(r.non_daily_spent_formatted || "Rp0")}</div>
+        <div>Status: <b>${escapeHtml(r.saved_label || "")}</b></div>
+      `;
+      tip.hidden = false;
+      tip.style.left = `${xPx}px`;
+      tip.style.top = "8px";
+      tip.style.transform = "translate(-50%, 0)";
+    };
+    wrap.querySelectorAll(".pt-group").forEach((g) => {
+      g.addEventListener("mouseenter", (ev) => showTip(g, ev.clientX));
+      g.addEventListener("click", (ev) => showTip(g, ev.clientX));
+      g.addEventListener("touchstart", (ev) => { if (ev.touches[0]) showTip(g, ev.touches[0].clientX); }, { passive: true });
+    });
+    wrap.addEventListener("mouseleave", () => {
+      tip.hidden = true;
+    });
+  };
+
+  draw();
+  bindChartResize(container, draw);
+}
+
+/**
+ * 5. Batang Aliran Uang Ringkas (Masuk -> Harian -> Non-Harian -> Tersimpan / Lewat)
+ */
+export function renderMoneyFlowBar(container, flow) {
+  if (!container) return;
+  const f = flow || {};
+  const hasIncome = Boolean(f.has_income);
+  const isDeficit = Boolean(f.is_deficit);
+  const dailyBarPct = Math.max(0, Number(f.daily_bar_pct || 0));
+  const nonDailyBarPct = Math.max(0, Number(f.non_daily_bar_pct || 0));
+  const savedBarPct = Math.max(0, Number(f.saved_bar_pct || 0));
+
+  const formatMoney = (raw) => {
+    const shown = isPrivacyMode() ? PRIVACY_MASK : raw;
+    return `<span class="money-flow-val num" data-privacy-raw="${escapeHtml(raw)}" data-privacy-mask="${escapeHtml(PRIVACY_MASK)}">${escapeHtml(shown)}</span>`;
+  };
+
+  const segments = [];
+  if (dailyBarPct > 0) {
+    segments.push(`<div class="money-flow-seg is-daily" style="width:${dailyBarPct.toFixed(1)}%" title="Harian"></div>`);
+  }
+  if (nonDailyBarPct > 0) {
+    segments.push(`<div class="money-flow-seg is-nondaily" style="width:${nonDailyBarPct.toFixed(1)}%" title="Non-Harian"></div>`);
+  }
+  if (hasIncome && !isDeficit && savedBarPct > 0) {
+    segments.push(`<div class="money-flow-seg is-saved" style="width:${savedBarPct.toFixed(1)}%" title="Tersimpan"></div>`);
+  }
+  if (isDeficit) {
+    const deficitBarPct = Math.max(0, Number(f.deficit_bar_pct || 0));
+    if (deficitBarPct > 0) {
+      segments.push(`<div class="money-flow-seg is-deficit" style="width:${deficitBarPct.toFixed(1)}%" title="Lewat pemasukan"></div>`);
+    }
+  }
+
+  const lastMetricLabel = isDeficit ? "Selisih kurang" : "Tersimpan";
+  const lastMetricDot = isDeficit ? "is-deficit" : "is-saved";
+  const lastMetricRaw = isDeficit
+    ? (f.deficit_amount_formatted || formatRupiah(f.deficit_amount || 0))
+    : hasIncome
+      ? (f.saved_amount_formatted || formatRupiah(f.saved_amount || 0))
+      : "Rp0";
+  const lastMetricPct = isDeficit
+    ? "Lewat pemasukan"
+    : hasIncome && f.saved_pct !== null && f.saved_pct !== undefined
+      ? `${Math.round(Number(f.saved_pct))}% dari masuk`
+      : "Belum ada masuk";
 
   container.innerHTML = `
-    <div class="chart-wrap">
-      <svg class="chart-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="Grafik Tren Antar Periode">
-        ${gridLines}
-        ${bars}
-        ${incLine}
-        ${incDots}
-      </svg>
-      <div class="chart-tooltip" hidden></div>
+    <div class="money-flow-wrap">
+      <div class="money-flow-bar" role="img" aria-label="Batang aliran uang dari pemasukan ke Harian, Non-Harian, dan Tersimpan">
+        ${segments.join("")}
+      </div>
+      <div class="money-flow-metrics">
+        <div class="money-flow-metric">
+          <span class="money-flow-label"><i class="money-flow-dot is-income"></i>Masuk</span>
+          ${formatMoney(f.income_total_formatted || "Rp0")}
+          <span class="money-flow-pct num">${hasIncome ? "100%" : "Belum tercatat"}</span>
+        </div>
+        <div class="money-flow-metric">
+          <span class="money-flow-label"><i class="money-flow-dot is-daily"></i>Harian</span>
+          ${formatMoney(f.daily_spent_formatted || "Rp0")}
+          <span class="money-flow-pct num">${Math.round(Number(f.daily_pct || 0))}%${hasIncome ? " dari masuk" : " dari keluar"}</span>
+        </div>
+        <div class="money-flow-metric">
+          <span class="money-flow-label"><i class="money-flow-dot is-nondaily"></i>Non-Harian</span>
+          ${formatMoney(f.non_daily_spent_formatted || "Rp0")}
+          <span class="money-flow-pct num">${Math.round(Number(f.non_daily_pct || 0))}%${hasIncome ? " dari masuk" : " dari keluar"}</span>
+        </div>
+        <div class="money-flow-metric">
+          <span class="money-flow-label"><i class="money-flow-dot ${lastMetricDot}"></i>${escapeHtml(lastMetricLabel)}</span>
+          ${formatMoney(lastMetricRaw)}
+          <span class="money-flow-pct num">${escapeHtml(lastMetricPct)}</span>
+        </div>
+      </div>
+      ${f.summary_label ? `<p class="money-flow-note ${isDeficit ? "is-deficit" : ""}">${escapeHtml(f.summary_label)}</p>` : ""}
     </div>
-    <div class="chart-legend">
-      <span class="legend-item"><i class="legend-swatch" style="background:var(--chart-daily)"></i>Harian</span>
-      <span class="legend-item"><i class="legend-swatch" style="background:var(--chart-terracotta)"></i>Non-Harian</span>
-      ${hasIncome ? '<span class="legend-item"><i class="legend-swatch is-dot" style="background:var(--chart-income)"></i>Pemasukan</span>' : ""}
+  `;
+}
+
+/**
+ * 6. Strip Disiplin Harian + 3 Ringkasan Perilaku
+ */
+export function renderDailyDisciplineStrip(container, discipline, behavior = {}) {
+  if (!container) return;
+  const disc = discipline || {};
+  const days = Array.isArray(disc.days) ? disc.days : [];
+  const safeDays = Number(disc.safe_days || 0);
+  const zeroDays = Number(disc.zero_spend_days || 0);
+  const overDays = Number(disc.over_days || 0);
+  const elapsedDays = Number(disc.elapsed_days || 0);
+  const compliantDays = safeDays + zeroDays;
+  const scopeSplit = behavior.scope_split || {};
+  const topMover = behavior.top_mover || null;
+
+  const topMoverTitle = topMover
+    ? topMover.category_name
+    : elapsedDays < 7
+      ? "Belum cukup hari"
+      : "Stabil";
+  const topMoverSub = topMover
+    ? `${topMover.mom_delta_pct > 0 ? "+" : ""}${Math.round(Number(topMover.mom_delta_pct))}% laju vs lalu`
+    : elapsedDays < 7
+      ? "Aktif mulai hari ke-7"
+      : "Tidak ada lonjakan laju";
+
+  const statusTextMap = {
+    zero: "Hari Rp0",
+    safe: "Aman",
+    over: "Lewat batas",
+    future: "Belum lewat",
+  };
+
+  const tilesHtml = days
+    .map((d, idx) => {
+      const st = statusTextMap[d.status] ? d.status : "future";
+      const lbl = `${d.day_label || d.date}: ${statusTextMap[st]}`;
+      return `<button type="button" class="discipline-tile is-${st}" data-disc-idx="${idx}" aria-label="${escapeHtml(lbl)}"></button>`;
+    })
+    .join("");
+
+  container.innerHTML = `
+    <div class="discipline-wrap">
+      <div class="discipline-metrics">
+        <div class="discipline-metric">
+          <span class="discipline-metric-label">Hari Aman &amp; Rp0</span>
+          <span class="discipline-metric-val num">${elapsedDays > 0 ? `${compliantDays} dari ${elapsedDays} hari` : "Belum dimulai"}</span>
+          <span class="discipline-metric-sub num">${zeroDays} hari Rp0 &middot; ${safeDays} aman &middot; ${overDays} lewat</span>
+        </div>
+        <div class="discipline-metric">
+          <span class="discipline-metric-label">Harian vs Non-Harian</span>
+          <span class="discipline-metric-val num">${Math.round(Number(scopeSplit.daily_pct || 0))}% / ${Math.round(Number(scopeSplit.non_daily_pct || 0))}%</span>
+          <span class="discipline-metric-sub">Pembagian belanja berjalan</span>
+        </div>
+        <div class="discipline-metric">
+          <span class="discipline-metric-label">Paling Berubah vs Lalu</span>
+          <span class="discipline-metric-val">${escapeHtml(topMoverTitle)}</span>
+          <span class="discipline-metric-sub num">${escapeHtml(topMoverSub)}</span>
+        </div>
+      </div>
+      ${
+        days.length > 0
+          ? `
+        <div class="discipline-strip-wrap">
+          <div class="discipline-strip-head">
+            <span class="discipline-strip-title">Peta harian periode ini</span>
+            <div class="chart-legend" style="margin-top:0;">
+              <span class="legend-item"><i class="legend-swatch" style="background:var(--chart-saved)"></i>Rp0</span>
+              <span class="legend-item"><i class="legend-swatch" style="background:var(--chart-daily-soft)"></i>Aman</span>
+              <span class="legend-item"><i class="legend-swatch" style="background:var(--tone-red-bar)"></i>Lewat</span>
+              <span class="legend-item"><i class="legend-swatch" style="background:var(--bg-surface-soft);border:1px solid var(--border-subtle)"></i>Belum lewat</span>
+            </div>
+          </div>
+          <div class="discipline-strip" role="group" aria-label="Status disiplin harian tiap tanggal">
+            ${tilesHtml}
+          </div>
+          <div class="discipline-tooltip" id="discipline-live-tip">Ketuk atau arahkan kursor ke tanggal untuk melihat detail.</div>
+        </div>
+      `
+          : ""
+      }
     </div>
-    ${savedSummary ? `<p class="chart-note">${escapeHtml(savedSummary)}</p>` : ""}
   `;
 
-  const wrap = container.querySelector(".chart-wrap");
-  const tip = container.querySelector(".chart-tooltip");
-  const showTip = (el, clientX) => {
-    const r = rows[Number(el.dataset.idx)];
-    if (!r) return;
-    const rect = wrap.getBoundingClientRect();
-    const xPx = Math.max(88, Math.min(rect.width - 88, clientX - rect.left));
-    tip.innerHTML = `
-      <div class="tip-title">${escapeHtml(r.period_label)}</div>
-      <div>Pemasukan: ${tipMoney(r.income_total_formatted || "Rp0")}</div>
-      <div>Harian: ${tipMoney(r.daily_spent_formatted || "Rp0")}</div>
-      <div>Non-Harian: ${tipMoney(r.non_daily_spent_formatted || "Rp0")}</div>
-      <div>Status: <b>${escapeHtml(r.saved_label || "")}</b></div>
-    `;
-    tip.hidden = false;
-    tip.style.left = `${xPx}px`;
-    tip.style.top = "8px";
-    tip.style.transform = "translate(-50%, 0)";
+  const tipEl = container.querySelector("#discipline-live-tip");
+  if (!tipEl) return;
+  const showTile = (idx) => {
+    const d = days[idx];
+    if (!d) return;
+    if (d.status === "future") {
+      tipEl.textContent = `${d.day_label || d.date}: Belum lewat.`;
+      return;
+    }
+    const rawAmt = d.daily_spent_formatted || formatRupiah(d.daily_spent || 0);
+    const stText = statusTextMap[d.status] || "";
+    tipEl.innerHTML = `${escapeHtml(d.day_label || d.date)}: <b>${escapeHtml(stText)}</b> (${tipMoney(rawAmt)})`;
   };
-  wrap.querySelectorAll(".pt-group").forEach((g) => {
-    g.addEventListener("mouseenter", (ev) => showTip(g, ev.clientX));
-    g.addEventListener("click", (ev) => showTip(g, ev.clientX));
-    g.addEventListener("touchstart", (ev) => { if (ev.touches[0]) showTip(g, ev.touches[0].clientX); }, { passive: true });
-  });
-  wrap.addEventListener("mouseleave", () => {
-    tip.hidden = true;
+  container.querySelectorAll("[data-disc-idx]").forEach((btn) => {
+    const idx = Number(btn.dataset.discIdx);
+    btn.addEventListener("mouseenter", () => showTile(idx));
+    btn.addEventListener("focus", () => showTile(idx));
+    btn.addEventListener("click", () => showTile(idx));
   });
 }
 
