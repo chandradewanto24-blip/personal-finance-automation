@@ -27,6 +27,7 @@ from web.deps import (
     serialize_wealth_asset_movement,
     serialize_wealth_custom_category,
     serialize_wealth_liability,
+    serialize_wealth_liability_payment,
     trigger_sheets_sync_after_write,
 )
 from web.schemas import (
@@ -39,6 +40,7 @@ from web.schemas import (
     WealthAssetRevalueRequest,
     WealthAssetSaveRequest,
     WealthCustomCategorySaveRequest,
+    WealthLiabilityPaymentRequest,
     WealthLiabilitySaveRequest,
     WealthSettingsSaveRequest,
 )
@@ -136,6 +138,8 @@ def get_wealth_overview(
             "cash_accounts": [serialize_account(a) for a in cash_accounts],
             "open_receivables": [serialize_reimbursement(r) for r in overview["open_receivables"]],
             "open_payables": [serialize_reimbursement(r) for r in overview["open_payables"]],
+            "open_payable_people": overview["open_payable_people"],
+            "open_receivable_people": overview["open_receivable_people"],
             "assets": [serialize_wealth_asset(a) for a in overview["assets"]],
             "liquid_assets": [
                 serialize_wealth_asset(a) for a in overview["assets"] if a.asset_group == "liquid"
@@ -154,6 +158,9 @@ def get_wealth_overview(
             ],
             "goal_contributions": [
                 serialize_goal_contribution(c) for c in overview["goal_contributions"]
+            ],
+            "liability_payments": [
+                serialize_wealth_liability_payment(p) for p in overview["liability_payments"]
             ],
             "locked_pockets": [
                 serialize_locked_pocket(p) for p in overview["locked_pockets"]
@@ -766,6 +773,49 @@ def delete_goal_contribution(
             "deleted": True,
             "contribution_id": contrib.id,
             "message": "Riwayat setoran target dihapus dan saldo target serta dompet dikembalikan.",
+        }
+    )
+
+
+@router.post("/liabilities/{liability_id}/pay", status_code=201)
+def pay_wealth_liability(
+    liability_id: int,
+    body: WealthLiabilityPaymentRequest,
+    service: BudgetControlService = Depends(get_service),
+) -> dict:
+    amt = parse_rupiah_input(body.amount, "Nominal pembayaran utang", allow_zero=False)
+    pay_dt = parse_iso_date(
+        body.payment_date, fallback=get_today_wib(), field_name="Tanggal pembayaran utang"
+    )
+    result = service.pay_wealth_liability(
+        liability_id,
+        amount=amt,
+        payment_date=pay_dt,
+        account_id=body.account_id,
+        notes=body.notes,
+    )
+    trigger_sheets_sync_after_write(service, reason="wealth_liability_payment")
+    return sanitize_payload(
+        {
+            "liability": serialize_wealth_liability(result["liability"]),
+            "payment": serialize_wealth_liability_payment(result["payment"]),
+            "message": f"Pembayaran utang sebesar {format_rupiah(amt)} berhasil dicatat.",
+        }
+    )
+
+
+@router.delete("/liability-payments/{payment_id}")
+def delete_wealth_liability_payment(
+    payment_id: int,
+    service: BudgetControlService = Depends(get_service),
+) -> dict:
+    payment = service.delete_wealth_liability_payment(payment_id)
+    trigger_sheets_sync_after_write(service, reason="delete_wealth_liability_payment")
+    return sanitize_payload(
+        {
+            "deleted": True,
+            "payment_id": payment.id,
+            "message": "Riwayat pembayaran utang dihapus dan sisa utang serta saldo dompet dikembalikan.",
         }
     )
 

@@ -15,6 +15,7 @@ from models.domain import (
     WealthAssetMovement,
     WealthCustomCategory,
     WealthLiability,
+    WealthLiabilityPayment,
 )
 from models.validators import (
     ValidationError,
@@ -471,7 +472,113 @@ class WealthMixin:
         return wealth_repo.update_liability(WealthLiability(id=liability_id, **validated))
 
     def delete_wealth_liability(self, liability_id: int) -> bool:
-        return self._require_wealth_repo().delete_liability(liability_id)
+        wealth_repo = self._require_wealth_repo()
+        payments = wealth_repo.list_liability_payments(liability_id=liability_id)
+        touched_accounts = [p.account_id for p in payments if p.account_id is not None]
+        deleted = wealth_repo.delete_liability(liability_id)
+        if deleted and touched_accounts:
+            self._recalculate_accounts(*touched_accounts)
+        return deleted
+
+    def list_wealth_liability_payments(
+        self, *, liability_id: int | None = None
+    ) -> list[WealthLiabilityPayment]:
+        if self.wealth_repo is None:
+            return []
+        return self.wealth_repo.list_liability_payments(liability_id=liability_id)
+
+    def pay_wealth_liability(
+        self,
+        liability_id: int,
+        *,
+        amount: MoneyAmount,
+        payment_date: date | str | None = None,
+        account_id: int | None = None,
+        notes: str = "",
+    ) -> dict[str, Any]:
+        """Membayar atau mencicil utang manual kekayaan (opsional memotong dompet) tanpa membuat transaksi pengeluaran harian."""
+        wealth_repo = self._require_wealth_repo()
+        existing = wealth_repo.get_liability(liability_id)
+        if existing is None:
+            raise LookupError("Utang manual tidak ditemukan.")
+        clean_amt = validate_rupiah_amount(
+            amount, "Nominal pembayaran utang", allow_zero=False
+        )
+        rem_d = to_money_decimal(existing.remaining_amount)
+        pay_d = to_money_decimal(clean_amt)
+        if pay_d > rem_d:
+            raise ValidationError(
+                f"Nominal pembayaran ({format_rupiah(clean_amt)}) melebihi sisa utang ({format_rupiah(existing.remaining_amount)})."
+            )
+        clean_dt = (
+            validate_date_value(payment_date, "Tanggal pembayaran utang")
+            if payment_date is not None and str(payment_date).strip()
+            else get_today_wib()
+        )
+        clean_notes = validate_description(notes)
+
+        clean_acc_id: int | None = None
+        if account_id is not None:
+            if self.account_repo is None:
+                raise ValidationError("Repository akun belum tersedia.")
+            acc = self.account_repo.get_by_id(account_id)
+            if acc is None or not acc.is_active:
+                raise ValidationError("Dompet sumber pembayaran utang tidak ditemukan atau tidak aktif.")
+            clean_acc_id = account_id
+
+        new_remaining = to_money_number(max(Decimal("0.00"), rem_d - pay_d))
+        updated_liability = wealth_repo.update_liability(
+            WealthLiability(
+                id=existing.id,
+                liability_group=existing.liability_group,
+                category=existing.category,
+                name=existing.name,
+                remaining_amount=new_remaining,
+                monthly_installment=existing.monthly_installment,
+                due_date=existing.due_date,
+                notes=existing.notes,
+            )
+        )
+        payment = wealth_repo.add_liability_payment(
+            WealthLiabilityPayment(
+                id=None,
+                liability_id=liability_id,
+                amount=clean_amt,
+                account_id=clean_acc_id,
+                payment_date=clean_dt,
+                notes=clean_notes or f"Bayar utang {existing.name}",
+            )
+        )
+        if clean_acc_id is not None:
+            self._recalculate_accounts(clean_acc_id)
+        return {"liability": updated_liability, "payment": payment}
+
+    def delete_wealth_liability_payment(self, payment_id: int) -> WealthLiabilityPayment:
+        """Menghapus riwayat pembayaran utang manual serta mengembalikan sisa utang dan saldo dompet."""
+        wealth_repo = self._require_wealth_repo()
+        payment = wealth_repo.delete_liability_payment(payment_id)
+        if payment is None:
+            raise LookupError("Riwayat pembayaran utang tidak ditemukan.")
+        existing = wealth_repo.get_liability(payment.liability_id)
+        if existing is not None:
+            restored_remaining = to_money_number(
+                to_money_decimal(existing.remaining_amount) + to_money_decimal(payment.amount)
+            )
+            wealth_repo.update_liability(
+                WealthLiability(
+                    id=existing.id,
+                    liability_group=existing.liability_group,
+                    category=existing.category,
+                    name=existing.name,
+                    remaining_amount=restored_remaining,
+                    monthly_installment=existing.monthly_installment,
+                    due_date=existing.due_date,
+                    notes=existing.notes,
+                )
+            )
+        if payment.account_id is not None:
+            self._recalculate_accounts(payment.account_id)
+        return payment
 
     def list_net_worth_snapshots(self) -> list[NetWorthSnapshot]:
         if self.wealth_repo is None:
@@ -689,6 +796,10 @@ class WealthMixin:
 
         clean_acc_id: int | None = None
         if account_id is not None:
+            if existing.linked_account_id is not None and account_id == existing.linked_account_id:
+                raise ValidationError(
+                    "Target ini sudah terhubung langsung ke dompet tersebut. Pilih dompet sumber lain atau transfer ke dompet tujuan."
+                )
             if self.account_repo is None:
                 raise ValidationError("Repository akun belum tersedia.")
             acc = self.account_repo.get_by_id(account_id)
@@ -786,6 +897,7 @@ class WealthMixin:
         custom_categories = self.list_wealth_custom_categories()
         asset_movements = self.list_wealth_asset_movements()
         goal_contributions = self.list_goal_contributions()
+        liability_payments = self.list_wealth_liability_payments()
         locked_pockets = self.list_locked_pockets(active_only=True)
         integ = self.get_wealth_integration_settings()
 
@@ -813,12 +925,49 @@ class WealthMixin:
         dash_snap = self.get_dashboard_snapshot(year, month, as_of_date=ref_date)
         ms = dash_snap.monthly_summary
 
-        # Hitung transfer menuju akun bertipe 'savings' di periode aktif
+        # Hitung transfer menuju akun bertipe 'savings', top-up aset investasi, dan setoran target
+        # pada periode aktif (hindari hitung ganda bila setoran/top-up berasal dari akun 'savings').
         period_start, period_end = self.get_period_date_range(year, month)
         savings_acc_ids = {a.id for a in ledger.accounts if a.account_type == "savings" and a.id is not None}
         month_transfers = self.list_transfers(start_date=period_start, end_date=period_end)
-        saving_transfers = sum_money(
-            tr.amount for tr in month_transfers if tr.to_account_id in savings_acc_ids
+        transfer_to_savings_d = sum(
+            (
+                to_money_decimal(tr.amount)
+                for tr in month_transfers
+                if tr.to_account_id in savings_acc_ids
+                and tr.from_account_id not in savings_acc_ids
+            ),
+            Decimal("0.00"),
+        )
+        investment_asset_ids = {
+            int(a.id)
+            for a in assets
+            if a.id is not None and a.asset_group == "investment"
+        }
+        funded_from_savings_d = Decimal("0.00")
+        funded_external_d = Decimal("0.00")
+        for mv in asset_movements:
+            if mv.movement_type != "topup" or mv.asset_id not in investment_asset_ids:
+                continue
+            mv_dt = mv.movement_date
+            if mv_dt is None or not (period_start <= mv_dt <= period_end):
+                continue
+            amt_d = to_money_decimal(mv.amount)
+            if mv.account_id in savings_acc_ids:
+                funded_from_savings_d += amt_d
+            else:
+                funded_external_d += amt_d
+        for gc in goal_contributions:
+            gc_dt = gc.contribution_date
+            if gc_dt is None or not (period_start <= gc_dt <= period_end):
+                continue
+            amt_d = to_money_decimal(gc.amount)
+            if gc.account_id in savings_acc_ids:
+                funded_from_savings_d += amt_d
+            else:
+                funded_external_d += amt_d
+        saving_transfers = to_money_number(
+            funded_external_d + max(transfer_to_savings_d, funded_from_savings_d)
         )
 
         # Basis pengeluaran bulanan untuk dana darurat: bila bulan sedang berjalan dan budget sudah diatur,
@@ -905,6 +1054,42 @@ class WealthMixin:
 
         person_ledger = self.get_person_ledger(reimbursements=reimbs, profiles=person_profiles)
         ledger_summary = person_ledger["summary"]
+        open_payable_people = [
+            {
+                "person_key": p["person_key"],
+                "canonical_name": p["display_name"],
+                "display_name": p["display_name"],
+                "net_amount": p["abs_saldo_bersih"],
+                "net_amount_formatted": p["abs_saldo_bersih_formatted"],
+                "open_count": int(p["active_item_count"]),
+                "payable_count": int(p["payable_active_count"]),
+                "receivable_count": int(p["receivable_active_count"]),
+                "default_account_id": p["default_account_id"],
+                "has_mutual_offset": bool(p["has_mutual_offset"]),
+                "offsettable_amount": p["offsettable_amount"],
+                "offsettable_amount_formatted": p["offsettable_amount_formatted"],
+            }
+            for p in person_ledger["people"]
+            if p["net_direction"] == "payable" and float(p["abs_saldo_bersih"]) > 0
+        ]
+        open_receivable_people = [
+            {
+                "person_key": p["person_key"],
+                "canonical_name": p["display_name"],
+                "display_name": p["display_name"],
+                "net_amount": p["abs_saldo_bersih"],
+                "net_amount_formatted": p["abs_saldo_bersih_formatted"],
+                "open_count": int(p["active_item_count"]),
+                "payable_count": int(p["payable_active_count"]),
+                "receivable_count": int(p["receivable_active_count"]),
+                "default_account_id": p["default_account_id"],
+                "has_mutual_offset": bool(p["has_mutual_offset"]),
+                "offsettable_amount": p["offsettable_amount"],
+                "offsettable_amount_formatted": p["offsettable_amount_formatted"],
+            }
+            for p in person_ledger["people"]
+            if p["net_direction"] == "receivable" and float(p["abs_saldo_bersih"]) > 0
+        ]
 
         daily_sync_accounts = [
             {
@@ -938,10 +1123,13 @@ class WealthMixin:
             "custom_categories": custom_categories,
             "asset_movements": asset_movements,
             "goal_contributions": goal_contributions,
+            "liability_payments": liability_payments,
             "locked_pockets": locked_pockets,
             "integration_settings": integ,
             "open_receivables": open_receivables,
             "open_payables": open_payables,
+            "open_payable_people": open_payable_people,
+            "open_receivable_people": open_receivable_people,
             "receivables_summary": {
                 "count": int(ledger_summary["receivable_person_count"]),
                 "item_count": len(open_receivables),

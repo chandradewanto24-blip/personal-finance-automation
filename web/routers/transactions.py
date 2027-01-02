@@ -670,6 +670,194 @@ def list_transactions(
                     }
                 )
 
+    # 5. Mutasi Kekayaan (Top-up/Tarik Aset, Setor Target, Bayar Utang Kekayaan)
+    wealth_flow_sum_d = []
+    if category_id is None and query_start <= query_end and service.wealth_repo is not None:
+        asset_by_id = {int(a.id): a for a in service.list_wealth_assets() if a.id is not None}
+        goal_by_id = {int(g.id): g for g in service.list_financial_goals() if g.id is not None}
+        liab_by_id = {int(l.id): l for l in service.list_wealth_liabilities() if l.id is not None}
+
+        for mv in service.list_wealth_asset_movements():
+            if mv.account_id is None or mv.movement_type not in ("topup", "withdraw"):
+                continue
+            mv_dt = mv.movement_date
+            if mv_dt is None or mv_dt < query_start or mv_dt > query_end:
+                continue
+            if account_id is not None and mv.account_id != account_id:
+                continue
+            m_amt = to_money_number(mv.amount)
+            wealth_flow_sum_d.append(m_amt)
+            if clean_kind not in ("all", "transfer", "wealth_flow"):
+                continue
+            is_topup = mv.movement_type == "topup"
+            asset_obj = asset_by_id.get(int(mv.asset_id))
+            asset_name = asset_obj.name if asset_obj is not None else f"Aset #{mv.asset_id}"
+            acc_label = mv.account_name or f"Akun #{mv.account_id}"
+            badge_label = "Investasi" if is_topup else "Tarik Aset"
+            desc = mv.notes or (f"Top up aset {asset_name}" if is_topup else f"Tarik dana aset {asset_name}")
+            if q:
+                haystack = " ".join(
+                    [asset_name, desc, acc_label, mv_dt.isoformat(), badge_label, "kekayaan"]
+                ).lower()
+                if q not in haystack:
+                    continue
+            mv_closed = _is_in_closed_period(mv_dt)
+            timeline_items.append(
+                {
+                    "id": mv.id,
+                    "transaction_date": mv_dt.isoformat(),
+                    "date_label": format_indonesian_date(mv_dt),
+                    "amount": m_amt,
+                    "amount_formatted": format_rupiah(m_amt),
+                    "category_id": None,
+                    "category_name": badge_label,
+                    "account_id": mv.account_id,
+                    "account_name": acc_label,
+                    "locked_pocket_id": None,
+                    "locked_pocket_name": "",
+                    "split_bill_id": None,
+                    "description": desc,
+                    "is_reward": False,
+                    "is_non_daily": False,
+                    "scope_label": "Kekayaan",
+                    "is_auto_bank": False,
+                    "is_complete": True,
+                    "is_deleted": False,
+                    "deleted_at": None,
+                    "entry_kind": "wealth_flow",
+                    "entity_type": "wealth_asset_movement",
+                    "entity_id": mv.id,
+                    "parent_id": mv.asset_id,
+                    "badge_label": badge_label,
+                    "badge_tone": "teal" if is_topup else "green",
+                    "direction_sign": "-" if is_topup else "+",
+                    "timeline_key": f"wmv-{mv.id}",
+                    "editable": False,
+                    "deletable": not mv_closed,
+                    "sort_priority": 22,
+                }
+            )
+
+        for gc in service.list_goal_contributions():
+            if gc.account_id is None:
+                continue
+            gc_dt = gc.contribution_date
+            if gc_dt is None or gc_dt < query_start or gc_dt > query_end:
+                continue
+            if account_id is not None and gc.account_id != account_id:
+                continue
+            g_amt = to_money_number(gc.amount)
+            wealth_flow_sum_d.append(g_amt)
+            if clean_kind not in ("all", "transfer", "wealth_flow"):
+                continue
+            goal_obj = goal_by_id.get(int(gc.goal_id))
+            goal_name = goal_obj.name if goal_obj is not None else f"Target #{gc.goal_id}"
+            acc_label = gc.account_name or f"Akun #{gc.account_id}"
+            badge_label = "Setor Target"
+            desc = gc.notes or f"Setoran target {goal_name}"
+            if q:
+                haystack = " ".join(
+                    [goal_name, desc, acc_label, gc_dt.isoformat(), badge_label, "kekayaan"]
+                ).lower()
+                if q not in haystack:
+                    continue
+            gc_closed = _is_in_closed_period(gc_dt)
+            timeline_items.append(
+                {
+                    "id": gc.id,
+                    "transaction_date": gc_dt.isoformat(),
+                    "date_label": format_indonesian_date(gc_dt),
+                    "amount": g_amt,
+                    "amount_formatted": format_rupiah(g_amt),
+                    "category_id": None,
+                    "category_name": badge_label,
+                    "account_id": gc.account_id,
+                    "account_name": acc_label,
+                    "locked_pocket_id": None,
+                    "locked_pocket_name": "",
+                    "split_bill_id": None,
+                    "description": desc,
+                    "is_reward": False,
+                    "is_non_daily": False,
+                    "scope_label": "Kekayaan",
+                    "is_auto_bank": False,
+                    "is_complete": True,
+                    "is_deleted": False,
+                    "deleted_at": None,
+                    "entry_kind": "wealth_flow",
+                    "entity_type": "goal_contribution",
+                    "entity_id": gc.id,
+                    "parent_id": gc.goal_id,
+                    "badge_label": badge_label,
+                    "badge_tone": "teal",
+                    "direction_sign": "-",
+                    "timeline_key": f"wgc-{gc.id}",
+                    "editable": False,
+                    "deletable": not gc_closed,
+                    "sort_priority": 21,
+                }
+            )
+
+        for lp in service.list_wealth_liability_payments():
+            if lp.account_id is None:
+                continue
+            lp_dt = lp.payment_date
+            if lp_dt is None or lp_dt < query_start or lp_dt > query_end:
+                continue
+            if account_id is not None and lp.account_id != account_id:
+                continue
+            l_amt = to_money_number(lp.amount)
+            wealth_flow_sum_d.append(l_amt)
+            if clean_kind not in ("all", "transfer", "wealth_flow", "settlement"):
+                continue
+            liab_obj = liab_by_id.get(int(lp.liability_id))
+            liab_name = lp.liability_name or (liab_obj.name if liab_obj is not None else f"Utang #{lp.liability_id}")
+            acc_label = lp.account_name or f"Akun #{lp.account_id}"
+            badge_label = "Bayar Utang"
+            desc = lp.notes or f"Bayar utang {liab_name}"
+            if q:
+                haystack = " ".join(
+                    [liab_name, desc, acc_label, lp_dt.isoformat(), badge_label, "kekayaan"]
+                ).lower()
+                if q not in haystack:
+                    continue
+            lp_closed = _is_in_closed_period(lp_dt)
+            timeline_items.append(
+                {
+                    "id": lp.id,
+                    "transaction_date": lp_dt.isoformat(),
+                    "date_label": format_indonesian_date(lp_dt),
+                    "amount": l_amt,
+                    "amount_formatted": format_rupiah(l_amt),
+                    "category_id": None,
+                    "category_name": badge_label,
+                    "account_id": lp.account_id,
+                    "account_name": acc_label,
+                    "locked_pocket_id": None,
+                    "locked_pocket_name": "",
+                    "split_bill_id": None,
+                    "description": desc,
+                    "is_reward": False,
+                    "is_non_daily": False,
+                    "scope_label": "Kekayaan",
+                    "is_auto_bank": False,
+                    "is_complete": True,
+                    "is_deleted": False,
+                    "deleted_at": None,
+                    "entry_kind": "wealth_flow",
+                    "entity_type": "wealth_liability_payment",
+                    "entity_id": lp.id,
+                    "parent_id": lp.liability_id,
+                    "badge_label": badge_label,
+                    "badge_tone": "amber",
+                    "direction_sign": "-",
+                    "timeline_key": f"wlp-{lp.id}",
+                    "editable": False,
+                    "deletable": not lp_closed,
+                    "sort_priority": 23,
+                }
+            )
+
     # Urutkan terbaru di atas
     timeline_items.sort(
         key=lambda it: (it["transaction_date"], int(it.get("sort_priority", 0)), int(it.get("entity_id") or 0)),
@@ -708,6 +896,7 @@ def list_transactions(
     transfer_total = sum_money(transfer_sum_d)
     income_total = sum_money(income_sum_d)
     settlement_total = sum_money(settlement_sum_d)
+    wealth_flow_total = sum_money(wealth_flow_sum_d)
 
     active_timeline_count = sum(1 for it in timeline_items if not it.get("is_deleted"))
 
@@ -741,6 +930,8 @@ def list_transactions(
                 "income_total_formatted": format_rupiah(income_total),
                 "settlement_total": settlement_total,
                 "settlement_total_formatted": format_rupiah(settlement_total),
+                "wealth_flow_total": wealth_flow_total,
+                "wealth_flow_total_formatted": format_rupiah(wealth_flow_total),
             },
             "items": timeline_items,
         }

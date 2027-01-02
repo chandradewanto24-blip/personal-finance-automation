@@ -1928,6 +1928,31 @@ class TransactionLedgerMixin:
                         "deletable": False,
                     }
                 )
+            for lp in self.wealth_repo.list_liability_payments():
+                if lp.account_id != account_id:
+                    continue
+                l_amt = to_money_number(lp.amount)
+                lp_dt = lp.payment_date or get_today_wib()
+                liab_title = lp.liability_name or f"Utang #{lp.liability_id}"
+                raw_events.append(
+                    {
+                        "date": lp_dt,
+                        "sort_order": 67,
+                        "same_day_ts": self._same_day_ts_key(lp_dt, lp.created_at),
+                        "entity_type": "wealth_liability_payment",
+                        "entity_id": lp.id,
+                        "parent_id": lp.liability_id,
+                        "split_bill_id": None,
+                        "is_orphan": False,
+                        "kind": "wealth",
+                        "badge": "Bayar Utang",
+                        "title": f"Bayar Utang: {liab_title}",
+                        "subtitle": lp.notes or "Pembayaran utang manual kekayaan",
+                        "delta_amount": -l_amt,
+                        "editable": False,
+                        "deletable": True,
+                    }
+                )
 
         # Urutkan kronologis dari terlama untuk running_balance yang 100% akurat
         raw_events.sort(

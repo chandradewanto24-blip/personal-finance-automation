@@ -46,6 +46,7 @@ from models.domain import (
     WealthAssetMovement,
     WealthCustomCategory,
     WealthLiability,
+    WealthLiabilityPayment,
 )
 from repositories.interfaces import (
     AccountAutomationRepository,
@@ -1062,6 +1063,8 @@ class PostgresAccountRepository(AccountRepository):
             mov_cnt = int(cur.fetchone()["cnt"])
             cur.execute("SELECT COUNT(*) AS cnt FROM public.financial_goal_contributions WHERE account_id = %s;", (account_id,))
             goal_cnt = int(cur.fetchone()["cnt"])
+            cur.execute("SELECT COUNT(*) AS cnt FROM public.wealth_liability_payments WHERE account_id = %s;", (account_id,))
+            liab_pay_cnt = int(cur.fetchone()["cnt"])
             cur.execute("SELECT COUNT(*) AS cnt FROM public.account_automation_logs WHERE account_id = %s;", (account_id,))
             auto_log_cnt = int(cur.fetchone()["cnt"])
         return {
@@ -1075,6 +1078,7 @@ class PostgresAccountRepository(AccountRepository):
             "split_bills": split_cnt,
             "wealth_asset_movements": mov_cnt,
             "financial_goal_contributions": goal_cnt,
+            "wealth_liability_payments": liab_pay_cnt,
             "account_automation_logs": auto_log_cnt,
         }
 
@@ -1129,6 +1133,7 @@ class PostgresAccountRepository(AccountRepository):
                     - COALESCE((SELECT SUM(amount) FROM public.wealth_asset_movements WHERE account_id = a.id AND movement_type = 'topup'), 0)
                     + COALESCE((SELECT SUM(amount) FROM public.wealth_asset_movements WHERE account_id = a.id AND movement_type = 'withdraw'), 0)
                     - COALESCE((SELECT SUM(amount) FROM public.financial_goal_contributions WHERE account_id = a.id), 0)
+                    - COALESCE((SELECT SUM(amount) FROM public.wealth_liability_payments WHERE account_id = a.id), 0)
                 )::NUMERIC, 2),
                 updated_at = %s
                 WHERE a.id = %s
@@ -2971,6 +2976,20 @@ class PostgresWealthRepository(WealthRepository):
             created_at=_as_dt(row.get("created_at")),
         )
 
+    @staticmethod
+    def _row_to_liability_payment(row: dict[str, Any]) -> WealthLiabilityPayment:
+        return WealthLiabilityPayment(
+            id=int(row["id"]),
+            liability_id=int(row["liability_id"]),
+            amount=to_money_number(row["amount"]),
+            account_id=int(row["account_id"]) if row.get("account_id") is not None else None,
+            account_name=str(row["account_name"]) if row.get("account_name") is not None else None,
+            liability_name=str(row["liability_name"]) if row.get("liability_name") is not None else None,
+            payment_date=_as_date(row["payment_date"]) if row.get("payment_date") is not None else None,
+            notes=str(row["notes"]),
+            created_at=_as_dt(row.get("created_at")),
+        )
+
     def list_assets(self, *, asset_group: str | None = None) -> list[WealthAsset]:
         sql = "SELECT * FROM public.wealth_assets"
         params: tuple[Any, ...] = ()
@@ -3213,6 +3232,107 @@ class PostgresWealthRepository(WealthRepository):
         with self._cm.cursor() as cur:
             cur.execute("DELETE FROM public.wealth_liabilities WHERE id = %s;", (liability_id,))
             return bool(cur.rowcount > 0)
+
+    def add_liability_payment(
+        self, payment: WealthLiabilityPayment
+    ) -> WealthLiabilityPayment:
+        now = _utc_now()
+        pay_dt = payment.payment_date or get_today_wib()
+        amt_d = to_money_decimal(payment.amount)
+        if amt_d <= Decimal("0.00"):
+            raise ValueError("Nominal pembayaran utang wajib lebih besar dari Rp0.")
+        with self._cm.cursor() as cur:
+            cur.execute(
+                "SELECT id, name FROM public.wealth_liabilities WHERE id = %s;",
+                (payment.liability_id,),
+            )
+            liab_row = cur.fetchone()
+            if liab_row is None:
+                raise LookupError(f"Utang ID {payment.liability_id} tidak ditemukan.")
+            cur.execute(
+                """
+                WITH inserted AS (
+                    INSERT INTO public.wealth_liability_payments (
+                        liability_id, amount, account_id, payment_date, notes, created_at
+                    )
+                    VALUES (%s, %s, %s, %s, %s, %s)
+                    RETURNING *
+                )
+                SELECT i.*, a.name AS account_name, l.name AS liability_name
+                FROM inserted i
+                LEFT JOIN public.accounts a ON a.id = i.account_id
+                LEFT JOIN public.wealth_liabilities l ON l.id = i.liability_id;
+                """,
+                (
+                    payment.liability_id,
+                    to_money_number(amt_d),
+                    payment.account_id,
+                    pay_dt,
+                    payment.notes,
+                    now,
+                ),
+            )
+            row = cur.fetchone()
+        assert row is not None
+        return self._row_to_liability_payment(row)
+
+    def list_liability_payments(
+        self, *, liability_id: int | None = None
+    ) -> list[WealthLiabilityPayment]:
+        sql = """
+            SELECT p.*, a.name AS account_name, l.name AS liability_name
+            FROM public.wealth_liability_payments p
+            LEFT JOIN public.accounts a ON a.id = p.account_id
+            LEFT JOIN public.wealth_liabilities l ON l.id = p.liability_id
+        """
+        params: tuple[Any, ...] = ()
+        if liability_id is not None:
+            sql += " WHERE p.liability_id = %s"
+            params = (liability_id,)
+        sql += " ORDER BY p.payment_date DESC, p.id DESC;"
+        with self._cm.cursor() as cur:
+            cur.execute(sql, params)
+            rows = cur.fetchall()
+        return [self._row_to_liability_payment(r) for r in rows]
+
+    def get_liability_payment(self, payment_id: int) -> WealthLiabilityPayment | None:
+        with self._cm.cursor() as cur:
+            cur.execute(
+                """
+                SELECT p.*, a.name AS account_name, l.name AS liability_name
+                FROM public.wealth_liability_payments p
+                LEFT JOIN public.accounts a ON a.id = p.account_id
+                LEFT JOIN public.wealth_liabilities l ON l.id = p.liability_id
+                WHERE p.id = %s;
+                """,
+                (payment_id,),
+            )
+            row = cur.fetchone()
+        return self._row_to_liability_payment(row) if row else None
+
+    def delete_liability_payment(
+        self, payment_id: int
+    ) -> WealthLiabilityPayment | None:
+        with self._cm.cursor() as cur:
+            cur.execute(
+                """
+                SELECT p.*, a.name AS account_name, l.name AS liability_name
+                FROM public.wealth_liability_payments p
+                LEFT JOIN public.accounts a ON a.id = p.account_id
+                LEFT JOIN public.wealth_liabilities l ON l.id = p.liability_id
+                WHERE p.id = %s;
+                """,
+                (payment_id,),
+            )
+            row = cur.fetchone()
+            if row is None:
+                return None
+            payment = self._row_to_liability_payment(row)
+            cur.execute(
+                "DELETE FROM public.wealth_liability_payments WHERE id = %s;",
+                (payment_id,),
+            )
+        return payment
 
     def list_snapshots(self) -> list[NetWorthSnapshot]:
         with self._cm.cursor() as cur:

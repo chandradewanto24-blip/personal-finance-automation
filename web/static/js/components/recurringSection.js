@@ -209,7 +209,7 @@ function openRecurringTemplateDrawer(tpl, { state, categories, accounts, pockets
             <select id="rec-type" name="tx_type" class="select">
               <option value="pengeluaran" ${initType === "pengeluaran" ? "selected" : ""}>Pengeluaran</option>
               <option value="pemasukan" ${initType === "pemasukan" ? "selected" : ""}>Pemasukan Dompet</option>
-              ${initType === "pos_terkunci" ? '<option value="pos_terkunci" selected>Pos Lama (Tersimpan)</option>' : ""}
+              ${initType === "pos_terkunci" ? '<option value="pos_terkunci" selected>Non-Harian</option>' : ""}
             </select>
           </div>
           <div class="field">
