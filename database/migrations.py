@@ -1397,6 +1397,28 @@ def _apply_migration_012_period_effective_end_date(conn: sqlite3.Connection) -> 
         )
 
 
+def _apply_migration_013_wealth_liability_payments(conn: sqlite3.Connection) -> None:
+    """Migrasi 013: Tambah tabel wealth_liability_payments untuk pembayaran/cicilan utang manual Kekayaan."""
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS wealth_liability_payments (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            liability_id INTEGER NOT NULL REFERENCES wealth_liabilities(id) ON DELETE CASCADE,
+            amount REAL NOT NULL CHECK (amount > 0),
+            account_id INTEGER NULL REFERENCES accounts(id) ON DELETE SET NULL,
+            payment_date TEXT NOT NULL CHECK (length(payment_date) = 10),
+            notes TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_wealth_liab_pay_liab
+            ON wealth_liability_payments (liability_id, payment_date);
+        CREATE INDEX IF NOT EXISTS idx_wealth_liab_pay_acc
+            ON wealth_liability_payments (account_id, payment_date);
+        """
+    )
+
+
 PYTHON_MIGRATIONS: tuple[tuple[str, str, object], ...] = (
     ("002", "add_period_closing_fields", _apply_migration_002_period_closing),
     ("003", "add_phase2_ledger_and_automation", _apply_migration_003_phase2_ledger),
@@ -1409,6 +1431,7 @@ PYTHON_MIGRATIONS: tuple[tuple[str, str, object], ...] = (
     ("010", "session3_category_keywords", _apply_migration_010_category_keywords),
     ("011", "add_category_budget_scope", _apply_migration_011_category_budget_scope),
     ("012", "add_period_effective_end_date", _apply_migration_012_period_effective_end_date),
+    ("013", "add_wealth_liability_payments", _apply_migration_013_wealth_liability_payments),
 )
 
 

@@ -613,7 +613,7 @@ def evaluate_financial_checkup(
         saving_note = "Memakai nominal asumsi setoran investasi & tabungan buatanmu."
     elif auto_sav_d > Decimal("0.00"):
         saving_d = auto_sav_d
-        saving_note = "Otomatis dari transfer ke akun Tabungan pada bulan aktif."
+        saving_note = "Otomatis dari transfer tabungan, top up investasi, dan setoran target pada bulan aktif."
     elif net_cash_flow_d > Decimal("0.00"):
         saving_d = net_cash_flow_d
         saving_note = "Estimasi otomatis dari surplus arus kas bulan ini (belum ada transfer tabungan tercatat)."

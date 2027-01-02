@@ -58,6 +58,7 @@ from models.domain import (
     RecurringOccurrence,
     Transaction,
     WealthAssetMovement,
+    WealthLiabilityPayment,
 )
 from services.budget_service import BudgetControlService
 from utils.budget_calendar import classify_calendar_day_status
@@ -270,6 +271,7 @@ SECTION_GOALS_MARKER = "TARGET_FINANSIAL"
 SECTION_CUSTOM_CATEGORIES_MARKER = "KATEGORI_CUSTOM_KEKAYAAN"
 SECTION_ASSET_MOVEMENTS_MARKER = "RIWAYAT_ASET"
 SECTION_GOAL_CONTRIBUTIONS_MARKER = "SETORAN_TARGET"
+SECTION_LIABILITY_PAYMENTS_MARKER = "PEMBAYARAN_UTANG_KEKAYAAN"
 
 SECTION_CATEGORIES_MARKER = "DAFTAR_KATEGORI"
 SECTION_CATEGORY_KEYWORDS_MARKER = "KAMUS_KEYWORD"
@@ -398,7 +400,9 @@ REASON_TABS_MAP: dict[str, tuple[str, ...]] = {
     "delete_asset_movement": (TAB_ACCOUNTS, TAB_WEALTH),
     "delete_wealth_asset": (TAB_WEALTH,),
     "save_wealth_liability": (TAB_WEALTH,),
-    "delete_wealth_liability": (TAB_WEALTH,),
+    "delete_wealth_liability": (TAB_ACCOUNTS, TAB_WEALTH),
+    "wealth_liability_payment": (TAB_ACCOUNTS, TAB_WEALTH),
+    "delete_wealth_liability_payment": (TAB_ACCOUNTS, TAB_WEALTH),
     "save_wealth_custom_category": (TAB_WEALTH,),
     "delete_wealth_custom_category": (TAB_WEALTH,),
     "save_net_worth_snapshot": (TAB_WEALTH,),
@@ -1572,8 +1576,10 @@ def _build_sheet_payloads(
         custom_cats = service.list_wealth_custom_categories()
         asset_movements = service.list_wealth_asset_movements()
         goal_contribs = service.list_goal_contributions()
+        liability_payments = service.list_wealth_liability_payments()
 
         asset_name_by_id = {int(a.id): a.name for a in assets if a.id is not None}
+        liability_name_by_id = {int(l.id): l.name for l in liabilities if l.id is not None}
         goal_name_by_id = {int(g.id): g.name for g in goals if g.id is not None}
         account_name_by_id = {
             int(acc.id): acc.name for acc in service.list_accounts(active_only=False) if acc.id is not None
@@ -1719,6 +1725,20 @@ def _build_sheet_payloads(
                     _clean_text(gc.account_name or ""),
                     gc.contribution_date.isoformat() if gc.contribution_date else ref_date.isoformat(),
                     _clean_text(gc.notes),
+                ]
+            )
+
+        wealth_rows.append([])
+        wealth_rows.append([SECTION_LIABILITY_PAYMENTS_MARKER])
+        wealth_rows.append(["Nama Utang", "Nominal", "Dompet", "Tanggal", "Catatan"])
+        for lp in liability_payments:
+            wealth_rows.append(
+                [
+                    _clean_text(liability_name_by_id.get(lp.liability_id, lp.liability_name or "")),
+                    to_money_number(lp.amount),
+                    _clean_text(lp.account_name or ""),
+                    lp.payment_date.isoformat() if lp.payment_date else ref_date.isoformat(),
+                    _clean_text(lp.notes),
                 ]
             )
         result[TAB_WEALTH] = wealth_rows
@@ -2223,7 +2243,7 @@ def _parse_split_bills_sheet(rows: list[list[str]]) -> list[dict[str, Any]]:
 
 
 def _parse_wealth_sheet_full(rows: list[list[str]]) -> dict[str, list[dict[str, Any]]]:
-    """Mengurai tab Kekayaan_NetWorth lengkap dengan kategori custom, riwayat aset, dan setoran target."""
+    """Mengurai tab Kekayaan_NetWorth lengkap dengan kategori custom, riwayat aset, setoran target, dan pembayaran utang."""
     assets: list[dict[str, Any]] = []
     liabilities: list[dict[str, Any]] = []
     snapshots: list[dict[str, Any]] = []
@@ -2231,6 +2251,7 @@ def _parse_wealth_sheet_full(rows: list[list[str]]) -> dict[str, list[dict[str, 
     custom_categories: list[dict[str, Any]] = []
     asset_movements: list[dict[str, Any]] = []
     goal_contributions: list[dict[str, Any]] = []
+    liability_payments: list[dict[str, Any]] = []
     section = "assets"
     skip_next = False
 
@@ -2263,11 +2284,15 @@ def _parse_wealth_sheet_full(rows: list[list[str]]) -> dict[str, list[dict[str, 
             section = "goal_contributions"
             skip_next = True
             continue
+        if first == SECTION_LIABILITY_PAYMENTS_MARKER:
+            section = "liability_payments"
+            skip_next = True
+            continue
         if idx == 0 and first.lower() in ("grup aset", "asset_group"):
             continue
         if skip_next:
             skip_next = False
-            if first.lower() in ("grup utang", "bulan", "nama target", "tipe", "nama aset"):
+            if first.lower() in ("grup utang", "bulan", "nama target", "tipe", "nama aset", "nama utang"):
                 continue
 
         if section == "assets":
@@ -2427,6 +2452,22 @@ def _parse_wealth_sheet_full(rows: list[list[str]]) -> dict[str, list[dict[str, 
                         "notes": notes,
                     }
                 )
+        elif section == "liability_payments":
+            lname = _clean_text(first)
+            amt = max(0, _parse_amount_cell(row[1] if len(row) > 1 else "0", default=0))
+            acc_name = _clean_text(row[2] if len(row) > 2 else "")
+            p_dt = _parse_date_cell(row[3] if len(row) > 3 else "") or get_today_wib()
+            notes = _clean_text(row[4] if len(row) > 4 else "")
+            if lname and amt > 0:
+                liability_payments.append(
+                    {
+                        "liability_name": lname,
+                        "amount": amt,
+                        "account_name": acc_name,
+                        "payment_date": p_dt,
+                        "notes": notes,
+                    }
+                )
 
     return {
         "assets": assets,
@@ -2436,6 +2477,7 @@ def _parse_wealth_sheet_full(rows: list[list[str]]) -> dict[str, list[dict[str, 
         "custom_categories": custom_categories,
         "asset_movements": asset_movements,
         "goal_contributions": goal_contributions,
+        "liability_payments": liability_payments,
     }
 
 
@@ -2714,6 +2756,7 @@ def _clear_sqlite_operational_tables(db_path: Path) -> None:
     cm = SQLiteConnectionManager(db_path)
     with cm.connection() as conn:
         for tbl in (
+            "wealth_liability_payments",
             "financial_goal_contributions",
             "wealth_asset_movements",
             "wealth_custom_categories",
@@ -2758,6 +2801,7 @@ def _clear_postgres_operational_tables() -> None:
     cm = PostgresConnectionManager(url)
     with cm.cursor() as cur:
         for tbl in (
+            "public.wealth_liability_payments",
             "public.financial_goal_contributions",
             "public.wealth_asset_movements",
             "public.wealth_custom_categories",
@@ -3635,12 +3679,39 @@ def pull_from_sheets(
                         if moved_acc_ids:
                             svc._recalculate_accounts(*moved_acc_ids)
 
+                        liab_map: dict[str, int] = {}
                         for l_entry in parsed_wealth["liabilities"]:
                             try:
-                                svc.create_wealth_liability(**l_entry)
+                                created_l = svc.create_wealth_liability(**l_entry)
+                                if created_l.id is not None:
+                                    liab_map[created_l.name.lower()] = int(created_l.id)
                                 liabilities_imported += 1
                             except Exception as row_exc:
                                 skipped_rows.append(f"Utang {l_entry['name']}: {row_exc}")
+
+                        paid_liab_acc_ids: list[int | None] = []
+                        for lp_entry in parsed_wealth.get("liability_payments", []):
+                            lid = liab_map.get(lp_entry["liability_name"].lower())
+                            if lid is None:
+                                continue
+                            try:
+                                acc_id = _ensure_account_id(lp_entry.get("account_name", ""), required=False)
+                                svc.wealth_repo.add_liability_payment(
+                                    WealthLiabilityPayment(
+                                        id=None,
+                                        liability_id=lid,
+                                        amount=lp_entry["amount"],
+                                        account_id=acc_id,
+                                        payment_date=lp_entry["payment_date"],
+                                        notes=lp_entry["notes"],
+                                    )
+                                )
+                                if acc_id is not None:
+                                    paid_liab_acc_ids.append(acc_id)
+                            except Exception as row_exc:
+                                skipped_rows.append(f"Pembayaran Utang {lp_entry['liability_name']}: {row_exc}")
+                        if paid_liab_acc_ids:
+                            svc._recalculate_accounts(*paid_liab_acc_ids)
                         for s_entry in parsed_wealth["snapshots"]:
                             try:
                                 svc.save_net_worth_snapshot(**s_entry)

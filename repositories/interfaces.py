@@ -38,6 +38,7 @@ from models.domain import (
     WealthAssetMovement,
     WealthCustomCategory,
     WealthLiability,
+    WealthLiabilityPayment,
 )
 
 
@@ -646,6 +647,24 @@ class WealthRepository(ABC):
     @abstractmethod
     def delete_liability(self, liability_id: int) -> bool:
         """Menghapus item utang berdasarkan ID."""
+
+    @abstractmethod
+    def add_liability_payment(self, payment: WealthLiabilityPayment) -> WealthLiabilityPayment:
+        """Menyimpan riwayat pembayaran utang manual tanpa mengubah remaining_amount secara implisit."""
+
+    @abstractmethod
+    def list_liability_payments(
+        self, *, liability_id: int | None = None
+    ) -> list[WealthLiabilityPayment]:
+        """Mengambil riwayat pembayaran utang manual kekayaan."""
+
+    @abstractmethod
+    def get_liability_payment(self, payment_id: int) -> WealthLiabilityPayment | None:
+        """Mengambil satu riwayat pembayaran utang manual berdasarkan ID."""
+
+    @abstractmethod
+    def delete_liability_payment(self, payment_id: int) -> WealthLiabilityPayment | None:
+        """Menghapus satu riwayat pembayaran utang manual dan mengembalikannya untuk rollback."""
 
     @abstractmethod
     def list_snapshots(self) -> list[NetWorthSnapshot]:

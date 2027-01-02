@@ -155,11 +155,14 @@ function renderAccountsSubTab(slot, data, walletFilter, rootContainer, app) {
                       ? `<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;">
                           ${
                             hasInterest
-                              ? `<span class="wallet-rule-badge">${escapeHtml(intSum.badge_text)}${
-                                  intSum.estimated_daily_net_formatted
-                                    ? ` | Est. ${escapeHtml(intSum.estimated_daily_net_formatted)}/hr`
-                                    : ""
-                                }</span>`
+                              ? `<span class="wallet-rule-badge">${escapeHtml(intSum.badge_text)}</span>`
+                              : ""
+                          }
+                          ${
+                            hasInterest && (intSum.rounding_label || intSum.tax_status_label)
+                              ? `<span class="wallet-rule-badge">${escapeHtml(
+                                  [intSum.rounding_label, intSum.tax_status_label].filter(Boolean).join(" | ")
+                                )}</span>`
                               : ""
                           }
                           ${
@@ -454,6 +457,9 @@ function openAccountAutomationDrawer(acc, { onSaved }) {
           <button type="button" class="btn btn-danger-soft btn-xs" data-preset="off">Matikan Semua</button>
         </div>
       </div>
+      <div class="callout callout-info" style="margin-bottom:12px;">
+        Info SeaBank: saldo di bawah Rp150jt pakai 2,5% p.a. (di atas Rp150jt pakai 3,5% p.a.), pembulatan ke atas, berbasis saldo akhir kemarin. Pajak 20% berlaku jika total Tabungan dan Deposito di bank yang sama di atas Rp7,5jt (pilih Tarif Khusus 20% jika punya deposito gabungan).
+      </div>
       <form id="acc-auto-form">
         <div class="form-grid">
           <div class="field field-full">
@@ -485,6 +491,7 @@ function openAccountAutomationDrawer(acc, { onSaved }) {
             <label for="auto-rounding">Pembulatan Bunga</label>
             <select id="auto-rounding" name="interest_rounding" class="select">
               <option value="floor_rupiah" ${acc.interest_rounding === "floor_rupiah" ? "selected" : ""}>Bulatkan ke bawah (Rp penuh)</option>
+              <option value="ceil_rupiah" ${acc.interest_rounding === "ceil_rupiah" ? "selected" : ""}>Bulatkan ke atas (Rp penuh, cocok SeaBank)</option>
               <option value="two_decimals" ${acc.interest_rounding === "two_decimals" ? "selected" : ""}>Presisi 2 desimal (Rp0,01)</option>
             </select>
           </div>
@@ -496,12 +503,12 @@ function openAccountAutomationDrawer(acc, { onSaved }) {
             <label for="auto-tax-mode">Aturan Pajak Bunga</label>
             <select id="auto-tax-mode" name="interest_tax_mode" class="select">
               <option value="auto_id_7_5m" ${acc.interest_tax_mode === "auto_id_7_5m" ? "selected" : ""}>Otomatis RI (20% jika saldo > Rp7,5jt)</option>
-              <option value="custom_rate" ${acc.interest_tax_mode === "custom_rate" ? "selected" : ""}>Tarif Pajak Custom (%)</option>
+              <option value="custom_rate" ${acc.interest_tax_mode === "custom_rate" ? "selected" : ""}>Tarif Khusus (%)</option>
               <option value="none" ${acc.interest_tax_mode === "none" ? "selected" : ""}>Bebas Pajak (0%)</option>
             </select>
           </div>
           <div class="field">
-            <label for="auto-tax-rate">Tarif Pajak Custom (%)</label>
+            <label for="auto-tax-rate">Tarif Khusus (%)</label>
             <input id="auto-tax-rate" name="interest_tax_rate" type="number" step="0.01" min="0" max="100" class="input num" value="${escapeHtml(String(acc.interest_tax_rate ?? 0))}" />
           </div>
           <div class="field field-full" style="border-top:1px solid var(--border-subtle);padding-top:12px;margin-top:4px;">
@@ -536,10 +543,10 @@ function openAccountAutomationDrawer(acc, { onSaved }) {
       const applyPreset = (preset) => {
         if (preset === "digital_daily") {
           form.querySelector("#auto-int-enabled").checked = true;
-          form.querySelector("#auto-rate").value = "3.5";
+          form.querySelector("#auto-rate").value = "2.5";
           form.querySelector("#auto-freq").value = "daily";
           form.querySelector("#auto-day-count").value = "365";
-          form.querySelector("#auto-rounding").value = "floor_rupiah";
+          form.querySelector("#auto-rounding").value = "ceil_rupiah";
           form.querySelector("#auto-tax-mode").value = "auto_id_7_5m";
           form.querySelector("#auto-fee-enabled").checked = false;
           if (!form.querySelector("#auto-start-date").value) {

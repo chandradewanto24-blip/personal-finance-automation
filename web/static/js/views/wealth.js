@@ -260,6 +260,9 @@ function renderNetWorthTab(body, data, app) {
   const recSum = data.receivables_summary || { count: 0, total_formatted: "Rp0" };
   const paySum = data.payables_summary || { count: 0, total_formatted: "Rp0" };
   const movements = data.asset_movements || [];
+  const liabilityPayments = data.liability_payments || [];
+  const openPayablePeople = data.open_payable_people || [];
+  const openReceivablePeople = data.open_receivable_people || [];
 
   const renderAssetList = (items, emptyText) =>
     items.length
@@ -317,30 +320,50 @@ function renderNetWorthTab(body, data, app) {
     items.length
       ? `<div class="list-stack">
           ${items
-            .map(
-              (l) => `
-            <div class="list-row" data-liab-row="${l.id}">
+            .map((l) => {
+              const isPaidOff = Number(l.remaining_amount || 0) <= 0;
+              const recentPays = liabilityPayments.filter((p) => p.liability_id === l.id).slice(0, 5);
+              return `
+            <div class="list-row" style="align-items:flex-start;" data-liab-row="${l.id}">
               <div class="list-row-main">
                 <div class="list-row-title">
                   <span>${escapeHtml(l.name)}</span>
                   <span class="badge badge-neutral">${escapeHtml(l.category)}</span>
+                  ${isPaidOff ? '<span class="badge badge-green">Lunas</span>' : ""}
                 </div>
                 <div class="list-row-sub">
                   ${l.monthly_installment > 0 ? `Cicilan ${escapeHtml(l.monthly_installment_formatted)}/bulan` : "Tanpa cicilan rutin"}
                   ${l.due_date_label ? ` | Jatuh tempo ${escapeHtml(l.due_date_label)}` : ""}
                   ${l.notes ? ` | ${escapeHtml(l.notes)}` : ""}
                 </div>
-              </div>
-              <div class="list-row-right">
-                <span class="tx-amount text-neg">${escapeHtml(l.remaining_amount_formatted)}</span>
-                <div class="row-actions">
+                ${
+                  recentPays.length
+                    ? `<div class="debt-payment-history">
+                        ${recentPays
+                          .map(
+                            (p) => `
+                              <div class="debt-pay-row">
+                                <span>${escapeHtml(p.date_label)} | -<strong class="num">${escapeHtml(p.amount_formatted)}</strong>${p.account_name ? ` (${escapeHtml(p.account_name)})` : ""}</span>
+                                <button type="button" class="btn btn-danger-soft btn-xs" data-del-liab-pay="${p.id}">Hapus</button>
+                              </div>
+                            `
+                          )
+                          .join("")}
+                      </div>`
+                    : ""
+                }
+                <div class="wealth-item-actions">
+                  ${isPaidOff ? "" : `<button type="button" class="btn btn-primary btn-xs" data-pay-liab="${l.id}">Bayar / Cicil</button>`}
                   <button type="button" class="btn btn-subtle btn-xs" data-edit-liab="${l.id}">Edit</button>
                   <button type="button" class="btn btn-danger-soft btn-xs" data-del-liab="${l.id}">Hapus</button>
                 </div>
               </div>
+              <div class="list-row-right">
+                <span class="tx-amount ${isPaidOff ? "text-pos" : "text-neg"}">${escapeHtml(l.remaining_amount_formatted)}</span>
+              </div>
             </div>
-          `
-            )
+          `;
+            })
             .join("")}
         </div>`
       : `<p class="text-muted" style="font-size:var(--fs-body);">${escapeHtml(emptyText)}</p>`;
@@ -473,6 +496,36 @@ function renderNetWorthTab(body, data, app) {
             </div>`
           : ""
       }
+      ${
+        integration.include_receivables && openReceivablePeople.length
+          ? `<div style="padding-top:10px;border-top:1px solid var(--border-subtle);margin-bottom:10px;">
+              <div class="metric-label" style="margin-bottom:6px;">Piutang Aktif per Orang (Buku Utang/Piutang)</div>
+              <div class="list-stack">
+                ${openReceivablePeople
+                  .map(
+                    (p) => `
+                  <div class="list-row" data-rec-person="${escapeHtml(p.person_key)}">
+                    <div class="list-row-main">
+                      <div class="list-row-title">
+                        <span>${escapeHtml(p.canonical_name)}</span>
+                        <span class="badge badge-neutral">${Number(p.open_count)} catatan terbuka</span>
+                      </div>
+                      <div class="list-row-sub">Saldo bersih piutang dari Buku Utang/Piutang</div>
+                    </div>
+                    <div class="list-row-right">
+                      <span class="tx-amount text-pos">${escapeHtml(p.net_amount_formatted)}</span>
+                      <div class="row-actions">
+                        <button type="button" class="btn btn-primary btn-xs" data-settle-rec-person="${escapeHtml(p.person_key)}">Terima Pelunasan</button>
+                      </div>
+                    </div>
+                  </div>
+                `
+                  )
+                  .join("")}
+              </div>
+            </div>`
+          : ""
+      }
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding-top:10px;border-top:1px solid var(--border-subtle);">
         <span class="text-muted" style="font-size:var(--fs-subhead);">Aset Kas Manual tambahan (${(data.liquid_assets || []).length} item):</span>
         <div style="display:flex;gap:8px;">
@@ -521,7 +574,34 @@ function renderNetWorthTab(body, data, app) {
         ${
           integration.include_payables && nw.payable_talangan > 0
             ? `<div class="callout callout-warn" style="margin-bottom:10px;">
-                Termasuk utang aktif dari Buku Utang/Piutang: <strong class="num">${escapeHtml(nw.payable_talangan_formatted)}</strong> (${paySum.count} orang bersih).
+                Utang harian dari Buku Utang/Piutang sudah otomatis dihitung di total ini (<strong class="num">${escapeHtml(nw.payable_talangan_formatted)}</strong>, ${paySum.count} orang). Lunasi langsung di bawah dan hindari mencatat ulang utang teman yang sama secara manual.
+              </div>`
+            : ""
+        }
+        ${
+          integration.include_payables && openPayablePeople.length
+            ? `<div class="list-stack" style="margin-bottom:12px;">
+                ${openPayablePeople
+                  .map(
+                    (p) => `
+                  <div class="list-row" data-pay-person="${escapeHtml(p.person_key)}">
+                    <div class="list-row-main">
+                      <div class="list-row-title">
+                        <span>${escapeHtml(p.canonical_name)}</span>
+                        <span class="badge badge-neutral">${Number(p.open_count)} catatan terbuka</span>
+                      </div>
+                      <div class="list-row-sub">Utang bersih di Buku Utang/Piutang</div>
+                    </div>
+                    <div class="list-row-right">
+                      <span class="tx-amount text-neg">${escapeHtml(p.net_amount_formatted)}</span>
+                      <div class="row-actions">
+                        <button type="button" class="btn btn-primary btn-xs" data-settle-pay-person="${escapeHtml(p.person_key)}">Bayar / Lunasi</button>
+                      </div>
+                    </div>
+                  </div>
+                `
+                  )
+                  .join("")}
               </div>`
             : ""
         }
@@ -622,8 +702,7 @@ function renderNetWorthTab(body, data, app) {
     app.setAppMode("daily", "wallets");
   });
   body.querySelector("#btn-wealth-go-debts")?.addEventListener("click", () => {
-    state.walletSubTab = "debts";
-    app.setAppMode("daily", "wallets");
+    app.navigate("transactions", { txSubTab: "talangan" });
   });
 
   // Capture Snapshot
@@ -746,6 +825,64 @@ function renderNetWorthTab(body, data, app) {
       if (!ok) return;
       try {
         const res = await api.deleteWealthLiability(id);
+        showToast(res.message, { type: "success" });
+        await app.refreshAll();
+      } catch (err) {
+        showToast(err.message, { type: "error" });
+      }
+    });
+  });
+
+  body.querySelectorAll("[data-settle-pay-person]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const personKey = btn.dataset.settlePayPerson;
+      const person = openPayablePeople.find((p) => p.person_key === personKey);
+      if (person) {
+        openWealthPersonSettleDrawer(person, "payable", {
+          state,
+          accounts: data.cash_accounts || [],
+          onSaved: () => app.refreshAll(),
+        });
+      }
+    });
+  });
+  body.querySelectorAll("[data-settle-rec-person]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const personKey = btn.dataset.settleRecPerson;
+      const person = openReceivablePeople.find((p) => p.person_key === personKey);
+      if (person) {
+        openWealthPersonSettleDrawer(person, "receivable", {
+          state,
+          accounts: data.cash_accounts || [],
+          onSaved: () => app.refreshAll(),
+        });
+      }
+    });
+  });
+  body.querySelectorAll("[data-pay-liab]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const liab = (data.liabilities || []).find((l) => l.id === Number(btn.dataset.payLiab));
+      if (liab) {
+        openLiabilityPaymentDrawer(liab, {
+          state,
+          accounts: data.cash_accounts || [],
+          onSaved: () => app.refreshAll(),
+        });
+      }
+    });
+  });
+  body.querySelectorAll("[data-del-liab-pay]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const id = Number(btn.dataset.delLiabPay);
+      const ok = await confirmDialog({
+        title: "Hapus riwayat pembayaran utang ini?",
+        message: "Sisa utang dan saldo dompet terkait akan dikembalikan.",
+        okLabel: "Hapus Pembayaran",
+        danger: true,
+      });
+      if (!ok) return;
+      try {
+        const res = await api.deleteWealthLiabilityPayment(id);
         showToast(res.message, { type: "success" });
         await app.refreshAll();
       } catch (err) {
@@ -1571,6 +1708,7 @@ function openManualSnapshotDrawer(data, { state, onSaved }) {
 }
 
 function openGoalContributeDrawer(goal, { state, accounts, onSaved }) {
+  const linkedAccId = goal.linked_account_id ? Number(goal.linked_account_id) : null;
   openDrawer({
     title: `+ Tambah Dana Target: ${goal.name}`,
     subtitle: `Terkumpul ${goal.current_amount_formatted} dari ${goal.target_amount_formatted} (Sisa ${goal.remaining_amount_formatted}).`,
@@ -1585,8 +1723,18 @@ function openGoalContributeDrawer(goal, { state, accounts, onSaved }) {
             <label for="gc-acc">Ambil dari Dompet (Opsional)</label>
             <select id="gc-acc" name="account_id" class="select">
               <option value="">Tidak potong dompet (hanya tambah progres target)</option>
-              ${accounts.map((a) => `<option value="${a.id}">${escapeHtml(a.name)} (${escapeHtml(a.current_balance_formatted)})</option>`).join("")}
+              ${accounts
+                .map((a) => {
+                  const isLinked = linkedAccId !== null && Number(a.id) === linkedAccId;
+                  return `<option value="${a.id}" ${isLinked ? "disabled" : ""}>${escapeHtml(a.name)} (${escapeHtml(a.current_balance_formatted)})${isLinked ? " (Sudah tertaut ke target ini)" : ""}</option>`;
+                })
+                .join("")}
             </select>
+            ${
+              linkedAccId !== null
+                ? '<p class="form-hint">Target ini sudah terhubung langsung ke dompet yang dinonaktifkan di atas. Pilih dompet sumber lain atau transfer ke dompet tujuan agar saldo tidak terhitung ganda.</p>'
+                : ""
+            }
           </div>
           <div class="field">
             <label for="gc-date">Tanggal Setoran</label>
@@ -1619,6 +1767,197 @@ function openGoalContributeDrawer(goal, { state, accounts, onSaved }) {
           const res = await api.contributeFinancialGoal(goal.id, {
             amount: amt,
             contribution_date: String(fd.get("contribution_date") || ""),
+            account_id: fd.get("account_id") ? Number(fd.get("account_id")) : null,
+            notes: String(fd.get("notes") || "").trim(),
+          });
+          showToast(res.message, { type: "success" });
+          closeDrawer();
+          if (typeof onSaved === "function") await onSaved();
+        } catch (err) {
+          showToast(err.message, { type: "error" });
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    },
+  });
+}
+
+function openWealthPersonSettleDrawer(person, direction, { state, accounts, onSaved }) {
+  const isPayable = direction === "payable";
+  const activeAccounts = (accounts || []).filter((a) => a.is_active !== false);
+  const chosenAccId = person.default_account_id || activeAccounts[0]?.id || "";
+  const fullAmt = Number(person.net_amount || 0);
+  const todayIso = state?.asOfDate || getLocalTodayIso();
+
+  openDrawer({
+    title: isPayable ? `Bayar / Lunasi ke ${person.canonical_name}` : `Terima Pelunasan dari ${person.canonical_name}`,
+    subtitle: `Saldo bersih terbuka: ${person.net_amount_formatted} (${person.open_count} catatan). Langsung sinkron ke Buku Utang/Piutang & Dompet.`,
+    html: `
+      <form id="drawer-wealth-settle-person-form">
+        <div class="form-grid">
+          <div class="field field-full">
+            <label for="wsp-mode">Jenis Pelunasan</label>
+            <select id="wsp-mode" name="mode" class="select">
+              <option value="net_settle">Lunas penuh (${escapeHtml(person.net_amount_formatted)})</option>
+              <option value="installment">${isPayable ? "Bayar sebagian / cicil" : "Terima sebagian / cicil"}</option>
+            </select>
+          </div>
+          <div class="field field-full">
+            <label for="wsp-acc">${isPayable ? "Dompet Sumber" : "Dompet Tujuan"}</label>
+            <select id="wsp-acc" name="account_id" class="select" required>
+              ${activeAccounts
+                .map(
+                  (a) =>
+                    `<option value="${a.id}" ${Number(a.id) === Number(chosenAccId) ? "selected" : ""}>${escapeHtml(a.name)} (${escapeHtml(a.current_balance_formatted)})</option>`
+                )
+                .join("")}
+            </select>
+          </div>
+          <div class="field">
+            <label for="wsp-amt">Nominal (Rp)</label>
+            <input id="wsp-amt" name="amount" type="text" class="input num" inputmode="decimal" data-nominal value="${escapeHtml(formatNominalInputValue(fullAmt))}" required />
+          </div>
+          <div class="field">
+            <label for="wsp-date">Tanggal</label>
+            <input id="wsp-date" name="payment_date" type="date" class="input" value="${escapeHtml(todayIso)}" required />
+          </div>
+          <div class="field field-full">
+            <label for="wsp-notes">Catatan (Opsional)</label>
+            <input id="wsp-notes" name="notes" type="text" class="input" placeholder="Misal: Transfer via m-Banking" />
+          </div>
+        </div>
+        <div class="form-actions">
+          <button type="button" class="btn btn-subtle" data-action="cancel">Batal</button>
+          <button type="submit" class="btn btn-primary">${isPayable ? "Simpan Pembayaran" : "Terima Dana"}</button>
+        </div>
+      </form>
+    `,
+    onMount(bodyEl) {
+      const formEl = bodyEl.querySelector("#drawer-wealth-settle-person-form");
+      const modeSel = bodyEl.querySelector("#wsp-mode");
+      const amtIn = bodyEl.querySelector("#wsp-amt");
+      bodyEl.querySelector('[data-action="cancel"]')?.addEventListener("click", closeDrawer);
+
+      modeSel?.addEventListener("change", () => {
+        if (modeSel.value === "net_settle") {
+          amtIn.value = formatNominalInputValue(fullAmt);
+        }
+      });
+
+      formEl?.addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        const fd = new FormData(formEl);
+        const payAmt = parseNominal(fd.get("amount"));
+        const accId = Number(fd.get("account_id"));
+        if (!payAmt || payAmt <= 0) {
+          showToast("Isi nominal lebih dari Rp0 dulu ya.", { type: "error" });
+          amtIn.focus();
+          return;
+        }
+        if (!accId) {
+          showToast("Pilih dompet terlebih dahulu.", { type: "error" });
+          return;
+        }
+        const selectedMode = String(fd.get("mode") || "net_settle");
+        const isFullNet = selectedMode === "net_settle" && Math.abs(payAmt - fullAmt) < 0.01;
+        const payload = isFullNet
+          ? {
+              person_key: person.person_key,
+              mode: "net_settle",
+              account_id: accId,
+              payment_date: String(fd.get("payment_date") || todayIso),
+              notes: String(fd.get("notes") || "").trim(),
+            }
+          : {
+              person_key: person.person_key,
+              mode: "installment",
+              account_id: accId,
+              amount: payAmt,
+              direction,
+              payment_date: String(fd.get("payment_date") || todayIso),
+              notes: String(fd.get("notes") || "").trim(),
+            };
+
+        const btn = formEl.querySelector('button[type="submit"]');
+        btn.disabled = true;
+        try {
+          const res = await api.settlePerson(payload);
+          showToast(res.message, { type: "success" });
+          closeDrawer();
+          if (typeof onSaved === "function") await onSaved();
+        } catch (err) {
+          showToast(err.message, { type: "error" });
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    },
+  });
+}
+
+function openLiabilityPaymentDrawer(liab, { state, accounts, onSaved }) {
+  const activeAccounts = (accounts || []).filter((a) => a.is_active !== false);
+  const remAmt = Number(liab.remaining_amount || 0);
+  const instAmt = Number(liab.monthly_installment || 0);
+  const defaultAmt = instAmt > 0 ? Math.min(instAmt, remAmt) : remAmt;
+  const todayIso = state?.asOfDate || getLocalTodayIso();
+
+  openDrawer({
+    title: `Bayar / Cicil Utang: ${liab.name}`,
+    subtitle: `Sisa utang saat ini ${liab.remaining_amount_formatted}. Pembayaran ini tidak mengurangi batas pengeluaran harian.`,
+    html: `
+      <form id="drawer-liab-pay-form">
+        <div class="form-grid">
+          <div class="field field-full">
+            <label for="wlp-acc">Dompet Sumber (Opsional)</label>
+            <select id="wlp-acc" name="account_id" class="select">
+              <option value="">Tidak potong dompet (hanya kurangi sisa utang)</option>
+              ${activeAccounts
+                .map(
+                  (a) =>
+                    `<option value="${a.id}">${escapeHtml(a.name)} (${escapeHtml(a.current_balance_formatted)})</option>`
+                )
+                .join("")}
+            </select>
+          </div>
+          <div class="field">
+            <label for="wlp-amt">Nominal Pembayaran (Rp)</label>
+            <input id="wlp-amt" name="amount" type="text" class="input num" inputmode="decimal" data-nominal value="${escapeHtml(formatNominalInputValue(defaultAmt))}" required />
+          </div>
+          <div class="field">
+            <label for="wlp-date">Tanggal Bayar</label>
+            <input id="wlp-date" name="payment_date" type="date" class="input" value="${escapeHtml(todayIso)}" required />
+          </div>
+          <div class="field field-full">
+            <label for="wlp-notes">Catatan (Opsional)</label>
+            <input id="wlp-notes" name="notes" type="text" class="input" placeholder="Misal: Cicilan bulan ini" />
+          </div>
+        </div>
+        <p class="form-hint" style="margin-top:8px;">Pembayaran ini mengurangi sisa utang dan saldo dompet (bila dipilih) tanpa mengurangi batas pengeluaran harian.</p>
+        <div class="form-actions">
+          <button type="button" class="btn btn-subtle" data-action="cancel">Batal</button>
+          <button type="submit" class="btn btn-primary">Simpan Pembayaran</button>
+        </div>
+      </form>
+    `,
+    onMount(bodyEl) {
+      const formEl = bodyEl.querySelector("#drawer-liab-pay-form");
+      bodyEl.querySelector('[data-action="cancel"]')?.addEventListener("click", closeDrawer);
+      formEl?.addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        const fd = new FormData(formEl);
+        const payAmt = parseNominal(fd.get("amount"));
+        if (!payAmt || payAmt <= 0) {
+          showToast("Isi nominal pembayaran lebih dari Rp0 dulu ya.", { type: "error" });
+          return;
+        }
+        const btn = formEl.querySelector('button[type="submit"]');
+        btn.disabled = true;
+        try {
+          const res = await api.payWealthLiability(liab.id, {
+            amount: payAmt,
+            payment_date: String(fd.get("payment_date") || todayIso),
             account_id: fd.get("account_id") ? Number(fd.get("account_id")) : null,
             notes: String(fd.get("notes") || "").trim(),
           });

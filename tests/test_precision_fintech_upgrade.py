@@ -550,9 +550,19 @@ def test_wealth_custom_categories_movements_goals_toggles_sheets_and_excel(
         },
     ).json()["goal"]
 
+    mandiri = client.post(
+        "/api/wallets/accounts",
+        json={"name": "Bank Mandiri", "account_type": "bank", "initial_balance": "1000000.00"},
+    ).json()["account"]
+    bad_same_acc = client.post(
+        f"/api/wealth/goals/{goal['id']}/contribute",
+        json={"amount": "250000.50", "contribution_date": "2026-11-12", "account_id": bca["id"], "notes": "Ditolak"},
+    )
+    assert bad_same_acc.status_code == 422
+
     contrib = client.post(
         f"/api/wealth/goals/{goal['id']}/contribute",
-        json={"amount": "250000.50", "contribution_date": "2026-11-12", "account_id": bca["id"], "notes": "Setoran awal"},
+        json={"amount": "250000.50", "contribution_date": "2026-11-12", "account_id": mandiri["id"], "notes": "Setoran awal"},
     )
     assert contrib.status_code == 201, contrib.text
     assert contrib.json()["goal"]["current_amount"] == 350000.50

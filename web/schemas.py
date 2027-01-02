@@ -465,6 +465,13 @@ class FinancialGoalContributeRequest(BaseModel):
     notes: str = ""
 
 
+class WealthLiabilityPaymentRequest(BaseModel):
+    amount: int | float | str
+    payment_date: str | None = None
+    account_id: int | None = None
+    notes: str = ""
+
+
 class WealthSettingsSaveRequest(BaseModel):
     include_receivables: bool = True
     include_payables: bool = True

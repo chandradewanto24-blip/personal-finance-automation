@@ -377,6 +377,12 @@ export const api = {
   deleteWealthLiability(id) {
     return request("DELETE", `/api/wealth/liabilities/${id}`);
   },
+  payWealthLiability(id, body) {
+    return request("POST", `/api/wealth/liabilities/${id}/pay`, body);
+  },
+  deleteWealthLiabilityPayment(paymentId) {
+    return request("DELETE", `/api/wealth/liability-payments/${paymentId}`);
+  },
   createFinancialGoal(body) {
     return request("POST", "/api/wealth/goals", body);
   },
