@@ -9,6 +9,7 @@ import {
 import {
   applyPrivacyMask,
   closeDrawer,
+  debounce,
   escapeHtml,
   formatNominalInputValue,
   formatRupiah,
@@ -69,6 +70,9 @@ export function openQuickAddModal(
     .map((src) => `<option value="${escapeHtml(src)}">${escapeHtml(src)}</option>`)
     .join("");
 
+  const categoryNameById = new Map(categories.map((c) => [String(c.id), c.name]));
+  const accountNameById = new Map(accounts.map((a) => [String(a.id), a.name]));
+
   let activeTab = isEditingSplitBill
     ? "split_bill"
     : ["expense", "income", "transfer", "split_bill"].includes(initialTab)
@@ -87,6 +91,12 @@ export function openQuickAddModal(
   let sbScanRequestSeq = 0;
   let sbLastPickedFile = null;
   let sbIsScanning = false;
+
+  let quickParseSeq = 0;
+  let quickDebounceGen = 0;
+  let quickLoadingTimer = null;
+  const autofillTimers = new Map();
+  let isSubmittingForm = false;
 
   function revokePreviewUrl() {
     if (previewObjectUrl) {
@@ -109,24 +119,23 @@ export function openQuickAddModal(
       : "Scan struk atau screenshot m-Banking, Split Bill ala GoPay, atau catat manual.",
     html: `
       <div class="qa-wrap">
-        <!-- Catat Cepat 1 Baris di Dalam Drawer (Autofokus / Enter) -->
+        <!-- Catat Cepat 1 Baris di Dalam Drawer (Ketik Langsung / Enter) -->
         <div class="qa-quickbar-wrap" id="qa-drawer-quickbar" ${isEditingSplitBill ? "hidden" : ""}>
           <div class="qa-quickbar-header">
-            <span class="qa-quickbar-title">Catat Cepat 1 Baris</span>
-            <span class="badge badge-teal">Enter: Pratinjau / Simpan</span>
+            <label class="qa-quickbar-title" for="qa-drawer-quick-input">Catat Cepat 1 Baris</label>
+            <span class="badge badge-teal">Ketik langsung · otomatis isi form</span>
           </div>
           <div class="qa-quickbar-row">
             <input
               type="text"
               id="qa-drawer-quick-input"
               class="input"
-              placeholder="Contoh: makan siang 35rb bca  atau  kopi 45k reward  atau  tf bca ke gopay 200rb"
+              placeholder="Contoh: makan siang 35rb bca · kopi 45k khusus · tf bca ke gopay 200rb"
               autocomplete="off"
-              aria-label="Catat cepat 1 baris di drawer"
+              enterkeyhint="done"
             />
-            <button type="button" class="btn btn-primary btn-sm" id="qa-drawer-quick-parse">Pratinjau</button>
           </div>
-          <div class="qa-quickbar-preview" id="qa-drawer-quick-preview" hidden></div>
+          <div class="qa-quickbar-preview" id="qa-drawer-quick-preview" aria-live="polite" hidden></div>
         </div>
 
         <!-- Tab Jenis Transaksi -->
@@ -136,36 +145,6 @@ export function openQuickAddModal(
           <button type="button" class="tab-btn ${activeTab === "transfer" ? "is-active" : ""}" role="tab" aria-selected="${activeTab === "transfer"}" data-qa-tab="transfer" id="qa-tab-transfer">Transfer</button>
           <button type="button" class="tab-btn ${activeTab === "split_bill" ? "is-active" : ""}" role="tab" aria-selected="${activeTab === "split_bill"}" data-qa-tab="split_bill" id="qa-tab-split_bill">Split Bill</button>
           <button type="button" class="tab-btn" role="tab" aria-selected="false" data-qa-debt="1" id="qa-tab-debt">Utang & Piutang</button>
-        </div>
-
-        <!-- Area Scan Struk / Screenshot Pintar (Transaksi Tunggal) -->
-        <div id="qa-single-scan-wrap" ${activeTab === "split_bill" ? "hidden" : ""}>
-          <div class="receipt-dropzone" id="qa-dropzone" tabindex="0" role="button" aria-label="Unggah atau tempel gambar struk atau screenshot transaksi">
-            <input type="file" id="qa-receipt-file" accept="image/*" hidden />
-            <div class="receipt-dropzone-idle" id="qa-drop-idle">
-              <div class="receipt-drop-icon" aria-hidden="true">
-                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
-              </div>
-              <div class="receipt-drop-text">
-                <div class="receipt-drop-title">Scan Struk / Screenshot</div>
-                <div class="receipt-drop-sub">Pilih foto/galeri HP, tarik gambar ke sini, atau tekan <kbd>Ctrl+V</kbd></div>
-              </div>
-              <button type="button" class="btn btn-subtle btn-xs" id="qa-btn-pick">Pilih Gambar</button>
-            </div>
-
-            <div class="receipt-dropzone-preview" id="qa-drop-preview" hidden>
-              <img id="qa-preview-img" class="receipt-thumb" alt="Pratinjau struk" />
-              <div class="receipt-preview-meta">
-                <div id="qa-scan-status" class="receipt-scan-status"></div>
-                <div id="qa-scan-warnings" class="receipt-scan-warnings"></div>
-              </div>
-              <button type="button" class="btn btn-ghost btn-xs" id="qa-btn-rescan">Ganti</button>
-            </div>
-          </div>
-
-          <div id="qa-unconfigured-note" class="receipt-info-box" ${scannerConfigured ? "hidden" : ""} style="margin-top:8px;">
-            Fitur Scan Struk otomatis butuh <strong>GEMINI_API_KEY</strong> di pengaturan server. Kamu tetap bisa isi form manual di bawah.
-          </div>
         </div>
 
         <!-- Form Utama Transaksi Tunggal -->
@@ -254,6 +233,36 @@ export function openQuickAddModal(
             <button type="submit" class="btn btn-primary" id="qa-btn-submit">Simpan Pengeluaran</button>
           </div>
         </form>
+
+        <!-- Area Scan Struk / Screenshot Pintar (Transaksi Tunggal, Strip Kompak) -->
+        <div id="qa-single-scan-wrap" ${activeTab === "split_bill" ? "hidden" : ""}>
+          <div class="receipt-dropzone receipt-dropzone-compact" id="qa-dropzone" tabindex="0" role="button" aria-label="Unggah atau tempel gambar struk atau screenshot transaksi">
+            <input type="file" id="qa-receipt-file" accept="image/*" hidden />
+            <div class="receipt-dropzone-idle" id="qa-drop-idle">
+              <div class="receipt-drop-icon" aria-hidden="true">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
+              </div>
+              <div class="receipt-drop-text">
+                <div class="receipt-drop-title">Scan Struk / Screenshot</div>
+                <div class="receipt-drop-sub">Pilih foto, tarik ke sini, atau <kbd>Ctrl+V</kbd></div>
+              </div>
+              <button type="button" class="btn btn-subtle btn-xs" id="qa-btn-pick">Pilih Gambar</button>
+            </div>
+
+            <div class="receipt-dropzone-preview" id="qa-drop-preview" hidden>
+              <img id="qa-preview-img" class="receipt-thumb" width="48" height="48" alt="Pratinjau struk" />
+              <div class="receipt-preview-meta">
+                <div id="qa-scan-status" class="receipt-scan-status"></div>
+                <div id="qa-scan-warnings" class="receipt-scan-warnings"></div>
+              </div>
+              <button type="button" class="btn btn-ghost btn-xs" id="qa-btn-rescan">Ganti</button>
+            </div>
+          </div>
+
+          <div id="qa-unconfigured-note" class="receipt-info-box" ${scannerConfigured ? "hidden" : ""} style="margin-top:8px;">
+            Fitur Scan Struk otomatis butuh <strong>GEMINI_API_KEY</strong> di pengaturan server. Kamu tetap bisa isi form manual di atas.
+          </div>
+        </div>
 
         <!-- Mode Split Bill Ala GoPay -->
         <div id="qa-fields-split_bill" class="sb-section" ${activeTab === "split_bill" ? "" : "hidden"}>
@@ -404,6 +413,14 @@ export function openQuickAddModal(
       </div>
     `,
     onClose: () => {
+      quickDebounceGen += 1;
+      quickParseSeq += 1;
+      if (quickLoadingTimer) {
+        clearTimeout(quickLoadingTimer);
+        quickLoadingTimer = null;
+      }
+      autofillTimers.forEach((timerId) => clearTimeout(timerId));
+      autofillTimers.clear();
       if (scanController) {
         scanController.abort();
         scanController = null;
@@ -423,6 +440,9 @@ export function openQuickAddModal(
       const singleScanWrap = bodyEl.querySelector("#qa-single-scan-wrap");
       const qaForm = bodyEl.querySelector("#qa-form");
       const splitPanel = bodyEl.querySelector("#qa-fields-split_bill");
+      const dqInput = bodyEl.querySelector("#qa-drawer-quick-input");
+      const dqPreview = bodyEl.querySelector("#qa-drawer-quick-preview");
+      let lastDrawerQuickParsed = null;
 
       const dropzone = bodyEl.querySelector("#qa-dropzone");
       const fileInput = bodyEl.querySelector("#qa-receipt-file");
@@ -451,7 +471,7 @@ export function openQuickAddModal(
         transfer: "Simpan Transfer",
       };
 
-      function switchTab(nextTab) {
+      function switchTab(nextTab, { skipPreviewSync = false } = {}) {
         if (!["expense", "income", "transfer", "split_bill"].includes(nextTab)) return;
         activeTab = nextTab;
         let activeBtn = null;
@@ -466,11 +486,16 @@ export function openQuickAddModal(
         singleScanWrap.hidden = isSplit;
         qaForm.hidden = isSplit;
         splitPanel.hidden = !isSplit;
-        if (!isSplit) {
+        if (isSplit) {
+          if (dqPreview) dqPreview.hidden = true;
+        } else {
           expFields.hidden = activeTab !== "expense";
           incFields.hidden = activeTab !== "income";
           trFields.hidden = activeTab !== "transfer";
           submitBtn.textContent = tabLabels[activeTab];
+          if (!skipPreviewSync && dqPreview && !dqPreview.hidden) {
+            renderDrawerQuickPreviewFromForm();
+          }
         }
       }
 
@@ -579,6 +604,7 @@ export function openQuickAddModal(
         dropPreview.hidden = false;
         dropzone.classList.add("is-scanning");
         dropzone.classList.remove("is-detected", "is-warn");
+        dropzone?.scrollIntoView({ block: "nearest" });
         statusEl.innerHTML = `<span class="receipt-spinner" aria-hidden="true"></span><span>Menganalisis struk dengan AI...</span>`;
         warnEl.innerHTML = "";
 
@@ -604,17 +630,17 @@ export function openQuickAddModal(
               unconfEl.hidden = false;
               unconfEl.textContent = res.message || unconfEl.textContent;
             }
+            dropzone?.scrollIntoView({ block: "nearest" });
             return;
           }
 
           if (unconfEl) unconfEl.hidden = true;
           dropzone.classList.add("is-detected");
-          bodyEl.scrollTop = 0;
           statusEl.innerHTML = `<strong>Terdeteksi:</strong> ${escapeHtml(res.summary_text || "Data struk berhasil dibaca")}`;
           const warnings = Array.isArray(res.warnings) ? res.warnings : [];
           warnEl.innerHTML = warnings.length
             ? warnings.map((w) => `<div>Catatan: ${escapeHtml(w)}</div>`).join("")
-            : `<div>Cek sekilas hasil di bawah, lalu tekan Simpan.</div>`;
+            : `<div>Cek sekilas hasil di atas, lalu tekan Simpan.</div>`;
 
           switchTab(res.type || "expense");
 
@@ -663,6 +689,9 @@ export function openQuickAddModal(
             }
           }
 
+          if (dqPreview && !dqPreview.hidden) {
+            renderDrawerQuickPreviewFromForm();
+          }
           showToast("Struk berhasil dibaca. Cek sekilas lalu tekan Simpan.", { type: "success" });
         } catch (err) {
           if (err?.name === "AbortError" || reqId !== scanRequestSeq) return;
@@ -679,6 +708,7 @@ export function openQuickAddModal(
             e.stopPropagation();
             if (lastPickedFile) processReceiptFile(lastPickedFile);
           });
+          dropzone?.scrollIntoView({ block: "nearest" });
           showToast(friendly, { type: "error" });
         }
       }
@@ -687,6 +717,7 @@ export function openQuickAddModal(
 
       qaForm?.addEventListener("submit", async (ev) => {
         ev.preventDefault();
+        if (isSubmittingForm) return;
         const entryDate = bodyEl.querySelector("#qa-date")?.value;
         const amountVal = parseNominal(bodyEl.querySelector("#qa-amount")?.value);
         if (!amountVal || amountVal <= 0) {
@@ -695,7 +726,10 @@ export function openQuickAddModal(
           return;
         }
 
+        isSubmittingForm = true;
         submitBtn.disabled = true;
+        const dqCommitBtn = dqPreview?.querySelector("#qa-dq-commit");
+        if (dqCommitBtn) dqCommitBtn.disabled = true;
         try {
           if (activeTab === "expense") {
             const categoryId = Number(bodyEl.querySelector("#qa-category")?.value);
@@ -766,7 +800,11 @@ export function openQuickAddModal(
         } catch (err) {
           showToast(err.message, { type: "error" });
         } finally {
+          isSubmittingForm = false;
           submitBtn.disabled = false;
+          if (dqPreview && !dqPreview.hidden && activeTab !== "split_bill") {
+            renderDrawerQuickPreviewFromForm();
+          }
         }
       });
 
@@ -1414,163 +1452,368 @@ export function openQuickAddModal(
       }
 
       /* ================== CATAT CEPAT 1 BARIS DI DALAM DRAWER ================== */
-      const dqInput = bodyEl.querySelector("#qa-drawer-quick-input");
-      const dqParseBtn = bodyEl.querySelector("#qa-drawer-quick-parse");
-      const dqPreview = bodyEl.querySelector("#qa-drawer-quick-preview");
-      let lastDrawerQuickParsed = null;
+      function markFieldAutofilled(el) {
+        if (!el) return;
+        const prevTimer = autofillTimers.get(el);
+        if (prevTimer) clearTimeout(prevTimer);
+        el.classList.remove("is-autofilled");
+        void el.offsetWidth;
+        el.classList.add("is-autofilled");
+        const timerId = setTimeout(() => {
+          el.classList.remove("is-autofilled");
+          autofillTimers.delete(el);
+        }, 520);
+        autofillTimers.set(el, timerId);
+      }
+
+      function setFieldValue(el, nextValue, { highlightWhenFilled = false } = {}) {
+        if (!el) return;
+        const nextStr = nextValue === null || nextValue === undefined ? "" : String(nextValue);
+        const changed = el.value !== nextStr;
+        el.value = nextStr;
+        if (changed || (highlightWhenFilled && nextStr !== "")) {
+          markFieldAutofilled(el);
+        }
+      }
 
       function applyParsedToDrawerForm(parsed) {
         if (!parsed) return;
+        const isFirstParse = !lastDrawerQuickParsed;
         const targetTab = ["expense", "income", "transfer"].includes(parsed.kind) ? parsed.kind : "expense";
-        switchTab(targetTab);
+        switchTab(targetTab, { skipPreviewSync: true });
+
         const dateIn = bodyEl.querySelector("#qa-date");
-        if (dateIn && parsed.entry_date) dateIn.value = parsed.entry_date;
+        setFieldValue(dateIn, parsed.entry_date || defaultDate, { highlightWhenFilled: false });
+
         const amtIn = bodyEl.querySelector("#qa-amount");
-        if (amtIn && Number(parsed.amount) > 0) {
-          amtIn.value = formatNominalInputValue(parsed.amount, { keepZero: false });
-        }
+        const amtStr = Number(parsed.amount) > 0 ? formatNominalInputValue(parsed.amount, { keepZero: false }) : "";
+        setFieldValue(amtIn, amtStr, { highlightWhenFilled: isFirstParse });
+
         if (targetTab === "expense") {
           const cSel = bodyEl.querySelector("#qa-category");
-          if (cSel && parsed.category_id) cSel.value = String(parsed.category_id);
+          if (cSel && parsed.category_id && Array.from(cSel.options).some((o) => o.value === String(parsed.category_id))) {
+            setFieldValue(cSel, String(parsed.category_id), { highlightWhenFilled: isFirstParse });
+          }
           const aSel = bodyEl.querySelector("#qa-exp-account");
-          if (aSel && parsed.account_id) aSel.value = String(parsed.account_id);
+          if (aSel) {
+            const accVal =
+              parsed.account_id && Array.from(aSel.options).some((o) => o.value === String(parsed.account_id))
+                ? String(parsed.account_id)
+                : "";
+            setFieldValue(aSel, accVal, { highlightWhenFilled: isFirstParse && accVal !== "" });
+          }
           const dIn = bodyEl.querySelector("#qa-exp-desc");
-          if (dIn && parsed.description) dIn.value = parsed.description;
+          setFieldValue(dIn, parsed.description || "", { highlightWhenFilled: isFirstParse });
           const rChk = bodyEl.querySelector("#qa-exp-reward");
-          if (rChk) rChk.checked = Boolean(parsed.is_reward);
+          if (rChk) {
+            const nextReward = Boolean(parsed.is_reward);
+            const rewardChanged = rChk.checked !== nextReward;
+            rChk.checked = nextReward;
+            if (rewardChanged || (isFirstParse && nextReward)) {
+              markFieldAutofilled(rChk.closest(".inline-check") || rChk);
+            }
+          }
         } else if (targetTab === "income") {
           const sSel = bodyEl.querySelector("#qa-inc-source");
-          if (sSel && parsed.income_source) {
-            if (Array.from(sSel.options).some((o) => o.value === parsed.income_source)) {
-              sSel.value = parsed.income_source;
+          if (sSel) {
+            if (parsed.income_source && Array.from(sSel.options).some((o) => o.value === parsed.income_source)) {
+              setFieldValue(sSel, parsed.income_source, { highlightWhenFilled: isFirstParse });
+            } else if (Array.from(sSel.options).some((o) => o.value === "Lainnya")) {
+              setFieldValue(sSel, "Lainnya", { highlightWhenFilled: false });
             }
           }
           const aSel = bodyEl.querySelector("#qa-inc-account");
-          if (aSel && parsed.account_id) aSel.value = String(parsed.account_id);
-          const nIn = bodyEl.querySelector("#qa-inc-notes");
-          if (nIn && parsed.description) nIn.value = parsed.description;
-        } else if (targetTab === "transfer") {
-          if (trFrom && parsed.from_account_id) trFrom.value = String(parsed.from_account_id);
-          if (trTo && parsed.to_account_id) trTo.value = String(parsed.to_account_id);
-          const fIn = bodyEl.querySelector("#qa-tr-fee");
-          if (fIn && Number(parsed.fee_amount) > 0) {
-            fIn.value = formatNominalInputValue(parsed.fee_amount, { keepZero: false });
+          if (aSel && parsed.account_id && Array.from(aSel.options).some((o) => o.value === String(parsed.account_id))) {
+            setFieldValue(aSel, String(parsed.account_id), { highlightWhenFilled: isFirstParse });
           }
+          const nIn = bodyEl.querySelector("#qa-inc-notes");
+          setFieldValue(nIn, parsed.description || "", { highlightWhenFilled: isFirstParse });
+        } else if (targetTab === "transfer") {
+          if (trFrom && parsed.from_account_id && Array.from(trFrom.options).some((o) => o.value === String(parsed.from_account_id))) {
+            setFieldValue(trFrom, String(parsed.from_account_id), { highlightWhenFilled: isFirstParse });
+          }
+          if (trTo && parsed.to_account_id && Array.from(trTo.options).some((o) => o.value === String(parsed.to_account_id))) {
+            setFieldValue(trTo, String(parsed.to_account_id), { highlightWhenFilled: isFirstParse });
+          }
+          const fIn = bodyEl.querySelector("#qa-tr-fee");
+          const feeStr = Number(parsed.fee_amount) > 0 ? formatNominalInputValue(parsed.fee_amount, { keepZero: false }) : "";
+          setFieldValue(fIn, feeStr, { highlightWhenFilled: isFirstParse && feeStr !== "" });
           const nIn = bodyEl.querySelector("#qa-tr-notes");
-          if (nIn && parsed.description) nIn.value = parsed.description;
+          setFieldValue(nIn, parsed.description || "", { highlightWhenFilled: isFirstParse });
         }
       }
 
-      async function saveDrawerQuickParsed(parsed) {
-        if (!parsed || !parsed.is_ready) {
-          showToast("Lengkapi nominal/kategori/akun di form bawah dulu ya.", { type: "error" });
-          return;
-        }
-        try {
-          const res = await api.commitQuickInput({
-            kind: parsed.kind,
-            entry_date: parsed.entry_date,
-            amount: parsed.amount,
-            fee_amount: parsed.fee_amount || 0,
-            description: parsed.description || "",
-            category_id: parsed.category_id,
-            income_source: parsed.income_source,
-            account_id: parsed.account_id,
-            from_account_id: parsed.from_account_id,
-            to_account_id: parsed.to_account_id,
-            is_reward: Boolean(parsed.is_reward),
+      function ensureDrawerPreviewNodes() {
+        if (!dqPreview) return null;
+        let rowEl = dqPreview.querySelector(".qa-quickbar-preview-row");
+        if (!rowEl) {
+          dqPreview.innerHTML = `
+            <div class="qa-quickbar-preview-row">
+              <div class="qa-quickbar-preview-info">
+                <span class="badge badge-teal" data-dq-badge></span>
+                <strong class="qa-quickbar-preview-amt num" data-dq-amt></strong>
+                <span class="qa-quickbar-preview-meta" data-dq-meta hidden></span>
+              </div>
+              <button type="button" class="btn btn-primary btn-xs qa-quickbar-save-btn" id="qa-dq-commit">Simpan</button>
+            </div>
+            <div class="qa-quickbar-preview-warn" data-dq-warn hidden></div>
+            <div data-dq-status hidden></div>
+          `;
+          rowEl = dqPreview.querySelector(".qa-quickbar-preview-row");
+          dqPreview.querySelector("#qa-dq-commit")?.addEventListener("click", () => {
+            qaForm?.requestSubmit();
           });
-          closeDrawer();
-          showToast(res.message || "Berhasil disimpan.", { type: "success" });
-          await app.refreshAll();
-        } catch (err) {
-          showToast(err.message || "Gagal menyimpan Catat Cepat.", { type: "error" });
         }
+        return {
+          rowEl,
+          badgeEl: dqPreview.querySelector("[data-dq-badge]"),
+          amtEl: dqPreview.querySelector("[data-dq-amt]"),
+          metaEl: dqPreview.querySelector("[data-dq-meta]"),
+          commitBtn: dqPreview.querySelector("#qa-dq-commit"),
+          warnEl: dqPreview.querySelector("[data-dq-warn]"),
+          statusEl: dqPreview.querySelector("[data-dq-status]"),
+        };
       }
 
-      function renderDrawerQuickPreview(parsed) {
-        lastDrawerQuickParsed = parsed;
-        if (!dqPreview) return;
-        if (!parsed || !parsed.raw_text) {
-          dqPreview.hidden = true;
-          return;
+      function renderDrawerQuickPreviewFromForm() {
+        if (!dqPreview || activeTab === "split_bill") return;
+        const nodes = ensureDrawerPreviewNodes();
+        if (!nodes) return;
+
+        const amountVal = parseNominal(bodyEl.querySelector("#qa-amount")?.value);
+        const amountValid = amountVal !== null && amountVal > 0;
+        const amountText = amountValid ? formatRupiah(amountVal) : "Nominal belum diisi";
+
+        let kindLabel = "Pengeluaran";
+        let kindBadgeClass = "badge badge-teal";
+        let metaText = "";
+        let canSubmit = false;
+        let categoryId = "";
+        let accountId = "";
+        let fromId = "";
+        let toId = "";
+
+        if (activeTab === "expense") {
+          const isReward = Boolean(bodyEl.querySelector("#qa-exp-reward")?.checked);
+          kindLabel = isReward ? "Non-Harian" : "Pengeluaran";
+          kindBadgeClass = isReward ? "badge badge-terracotta" : "badge badge-teal";
+          categoryId = bodyEl.querySelector("#qa-category")?.value || "";
+          accountId = bodyEl.querySelector("#qa-exp-account")?.value || "";
+          const categoryName = categoryNameById.get(categoryId) || "";
+          const accountName = accountId ? accountNameById.get(accountId) || "" : "";
+          metaText = [categoryName, accountName].filter(Boolean).join(" · ");
+          canSubmit = amountValid && Boolean(categoryId);
+        } else if (activeTab === "income") {
+          kindLabel = "Pemasukan";
+          kindBadgeClass = "badge badge-green";
+          const source = bodyEl.querySelector("#qa-inc-source")?.value || "";
+          accountId = bodyEl.querySelector("#qa-inc-account")?.value || "";
+          const accountName = accountId ? accountNameById.get(accountId) || "" : "";
+          metaText = [source, accountName].filter(Boolean).join(" · ");
+          canSubmit = amountValid && Boolean(accountId);
+        } else if (activeTab === "transfer") {
+          kindLabel = "Transfer";
+          kindBadgeClass = "badge badge-neutral";
+          fromId = trFrom?.value || "";
+          toId = trTo?.value || "";
+          const fromName = fromId ? accountNameById.get(fromId) || "?" : "?";
+          const toName = toId ? accountNameById.get(toId) || "?" : "?";
+          const feeVal = parseNominal(bodyEl.querySelector("#qa-tr-fee")?.value);
+          const feeText = feeVal !== null && feeVal > 0 ? `biaya ${formatRupiah(feeVal)}` : "";
+          metaText = [`${fromName} ke ${toName}`, feeText].filter(Boolean).join(" · ");
+          canSubmit = amountValid && Boolean(fromId) && Boolean(toId) && fromId !== toId;
         }
-        const kindLabel =
-          parsed.kind === "income"
-            ? "Pemasukan"
-            : parsed.kind === "transfer"
-              ? "Transfer"
-              : parsed.is_reward
-                ? "Non-Harian"
-                : "Pengeluaran";
-        const catOrSrc =
-          parsed.kind === "income"
-            ? parsed.income_source || "-"
-            : parsed.kind === "transfer"
-              ? `${parsed.from_account_name || "?"} -> ${parsed.to_account_name || "?"}`
-              : parsed.category_name || "Belum ada";
-        const accLabel = parsed.kind === "transfer" ? "" : parsed.account_name ? ` | ${parsed.account_name}` : "";
-        const warnText =
-          Array.isArray(parsed.warnings) && parsed.warnings.length
-            ? `<div class="text-muted" style="font-size:var(--fs-caption);margin-top:4px;">${escapeHtml(parsed.warnings.join(" "))}</div>`
-            : "";
 
-        dqPreview.hidden = false;
-        dqPreview.innerHTML = `
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-            <div>
-              <div style="font-size:var(--fs-subhead);font-weight:800;">
-                ${escapeHtml(kindLabel)}: <span class="num nowrap-val">${escapeHtml(parsed.amount_formatted || "Rp0")}</span>
-              </div>
-              <div class="text-muted" style="font-size:var(--fs-caption);">
-                ${escapeHtml(parsed.description || "-")} | ${escapeHtml(catOrSrc)}${escapeHtml(accLabel)} | ${escapeHtml(parsed.entry_date)}
-              </div>
-              ${warnText}
-            </div>
-            <div style="display:flex;gap:6px;align-items:center;">
-              <button type="button" class="btn btn-primary btn-xs" id="qa-dq-commit" ${parsed.is_ready ? "" : "disabled"}>Simpan Instan</button>
-            </div>
-          </div>
-        `;
-        if (isPrivacyMode()) applyPrivacyMask(dqPreview);
-
-        dqPreview.querySelector("#qa-dq-commit")?.addEventListener("click", () => saveDrawerQuickParsed(parsed));
-      }
-
-      async function handleDrawerQuickAction({ allowInstantCommit = false } = {}) {
-        const raw = (dqInput?.value || "").trim();
-        if (!raw) return;
+        const rawWarnings =
+          lastDrawerQuickParsed &&
+          lastDrawerQuickParsed.kind === activeTab &&
+          Array.isArray(lastDrawerQuickParsed.warnings)
+            ? lastDrawerQuickParsed.warnings
+            : [];
+        const activeWarnings = rawWarnings.filter((msg) => {
+          const text = String(msg || "");
+          if (amountValid && /nominal.*belum terdeteksi/i.test(text)) return false;
+          if (activeTab === "expense" && categoryId && /kategori belum terdeteksi/i.test(text)) return false;
+          if (activeTab !== "transfer" && accountId && /akun.*(?:belum terdeteksi|belum disebut)/i.test(text)) {
+            return false;
+          }
+          if (activeTab === "transfer") {
+            if (fromId && /akun asal.*belum terdeteksi/i.test(text)) return false;
+            if (toId && /akun tujuan.*belum terdeteksi/i.test(text)) return false;
+            if (fromId && toId && fromId !== toId && /asal dan tujuan transfer harus berbeda/i.test(text)) {
+              return false;
+            }
+          }
+          return true;
+        });
 
         if (
-          allowInstantCommit &&
-          lastDrawerQuickParsed &&
-          lastDrawerQuickParsed.raw_text === raw &&
-          lastDrawerQuickParsed.is_ready
+          activeTab === "transfer" &&
+          fromId &&
+          toId &&
+          fromId === toId &&
+          !activeWarnings.some((w) => /asal dan tujuan.*harus berbeda/i.test(String(w)))
         ) {
-          await saveDrawerQuickParsed(lastDrawerQuickParsed);
-          return;
+          activeWarnings.push("Rekening asal dan tujuan harus berbeda.");
         }
 
-        if (dqParseBtn) dqParseBtn.disabled = true;
+        dqPreview.hidden = false;
+        dqPreview.removeAttribute("aria-busy");
+        if (nodes.statusEl) {
+          nodes.statusEl.hidden = true;
+          nodes.statusEl.className = "";
+          nodes.statusEl.textContent = "";
+        }
+        nodes.rowEl.hidden = false;
+        if (nodes.badgeEl) {
+          nodes.badgeEl.className = kindBadgeClass;
+          nodes.badgeEl.textContent = kindLabel;
+        }
+        if (nodes.amtEl) {
+          nodes.amtEl.textContent = amountText;
+        }
+        if (nodes.metaEl) {
+          nodes.metaEl.hidden = !metaText;
+          nodes.metaEl.textContent = metaText;
+        }
+        if (nodes.commitBtn) {
+          nodes.commitBtn.disabled = !(canSubmit && !isSubmittingForm);
+        }
+        if (nodes.warnEl) {
+          nodes.warnEl.hidden = !activeWarnings.length;
+          nodes.warnEl.textContent = activeWarnings.join(" ");
+        }
+        if (isPrivacyMode()) applyPrivacyMask(dqPreview);
+      }
+
+      const syncPreviewFromForm = () => {
+        if (dqPreview && !dqPreview.hidden && activeTab !== "split_bill") {
+          renderDrawerQuickPreviewFromForm();
+        }
+      };
+      qaForm?.addEventListener("input", syncPreviewFromForm);
+      qaForm?.addEventListener("change", syncPreviewFromForm);
+
+      function showDrawerPreviewStatus(className, message) {
+        const nodes = ensureDrawerPreviewNodes();
+        if (!nodes || !dqPreview) return;
+        dqPreview.hidden = false;
+        nodes.rowEl.hidden = true;
+        if (nodes.warnEl) nodes.warnEl.hidden = true;
+        if (nodes.statusEl) {
+          nodes.statusEl.hidden = false;
+          nodes.statusEl.className = className;
+          nodes.statusEl.textContent = message;
+        }
+      }
+
+      async function runDrawerQuickParse({ showErrorToast = false } = {}) {
+        const raw = (dqInput?.value || "").trim();
+        if (!raw) {
+          lastDrawerQuickParsed = null;
+          if (dqPreview) {
+            dqPreview.hidden = true;
+            dqPreview.innerHTML = "";
+            dqPreview.removeAttribute("aria-busy");
+          }
+          return null;
+        }
+
+        const mySeq = ++quickParseSeq;
+        if (quickLoadingTimer) clearTimeout(quickLoadingTimer);
+        dqPreview?.setAttribute("aria-busy", "true");
+        if (dqPreview && dqPreview.hidden) {
+          quickLoadingTimer = setTimeout(() => {
+            if (mySeq !== quickParseSeq || !dqPreview.hidden) return;
+            showDrawerPreviewStatus("qa-quickbar-preview-loading", "Mengurai catatan...");
+          }, 160);
+        }
+
         try {
           const parsed = await api.parseQuickInput({
             text: raw,
             reference_date: app.state.asOfDate || meta.today,
           });
+          if (quickLoadingTimer) {
+            clearTimeout(quickLoadingTimer);
+            quickLoadingTimer = null;
+          }
+          if (mySeq !== quickParseSeq) return null;
           applyParsedToDrawerForm(parsed);
-          renderDrawerQuickPreview(parsed);
+          lastDrawerQuickParsed = parsed;
+          if (dqPreview) dqPreview.hidden = false;
+          renderDrawerQuickPreviewFromForm();
+          return parsed;
         } catch (err) {
-          showToast(err.message || "Gagal mengurai teks cepat.", { type: "error" });
-        } finally {
-          if (dqParseBtn) dqParseBtn.disabled = false;
+          if (quickLoadingTimer) {
+            clearTimeout(quickLoadingTimer);
+            quickLoadingTimer = null;
+          }
+          if (mySeq !== quickParseSeq) return null;
+          if (dqPreview) {
+            dqPreview.removeAttribute("aria-busy");
+            showDrawerPreviewStatus(
+              "qa-quickbar-preview-error",
+              "Gagal mengurai teks cepat. Coba lagi atau isi form di bawah."
+            );
+          }
+          if (showErrorToast) {
+            showToast(err.message || "Gagal mengurai teks cepat.", { type: "error" });
+          }
+          return null;
         }
       }
 
-      dqParseBtn?.addEventListener("click", () => handleDrawerQuickAction({ allowInstantCommit: false }));
-      dqInput?.addEventListener("keydown", (ev) => {
-        if (ev.key === "Enter") {
-          ev.preventDefault();
-          handleDrawerQuickAction({ allowInstantCommit: true });
+      const debouncedQuickParse = debounce((gen) => {
+        if (gen !== quickDebounceGen) return;
+        runDrawerQuickParse({ showErrorToast: false });
+      }, 220);
+
+      dqInput?.addEventListener("input", () => {
+        const raw = (dqInput.value || "").trim();
+        const gen = ++quickDebounceGen;
+        if (quickLoadingTimer) {
+          clearTimeout(quickLoadingTimer);
+          quickLoadingTimer = null;
+        }
+        if (!raw) {
+          quickParseSeq += 1;
+          lastDrawerQuickParsed = null;
+          if (dqPreview) {
+            dqPreview.hidden = true;
+            dqPreview.innerHTML = "";
+            dqPreview.removeAttribute("aria-busy");
+          }
+          return;
+        }
+        debouncedQuickParse(gen);
+      });
+
+      dqInput?.addEventListener("keydown", async (ev) => {
+        if (ev.isComposing) return;
+        if (ev.key !== "Enter") return;
+        ev.preventDefault();
+        const raw = (dqInput.value || "").trim();
+        if (!raw) return;
+
+        // Batalkan debounce agar Enter tidak memicu parse ganda.
+        quickDebounceGen += 1;
+        if (quickLoadingTimer) {
+          clearTimeout(quickLoadingTimer);
+          quickLoadingTimer = null;
+        }
+
+        if (!lastDrawerQuickParsed || lastDrawerQuickParsed.raw_text !== raw || qaForm?.hidden) {
+          await runDrawerQuickParse({ showErrorToast: true });
+          return;
+        }
+
+        const currentAmount = parseNominal(bodyEl.querySelector("#qa-amount")?.value);
+        if (currentAmount !== null && currentAmount > 0) {
+          qaForm?.requestSubmit();
+        } else {
+          showToast("Isi nominal lebih dari Rp0 dulu ya.", { type: "error" });
+          bodyEl.querySelector("#qa-amount")?.focus();
         }
       });
     },

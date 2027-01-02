@@ -278,7 +278,15 @@ INCOME_SOURCE_KEYWORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
 )
 
 TRANSFER_TRIGGER_WORDS = ("tf", "transfer", "topup", "top-up", "pindah", "pindahkan", "kirim")
-REWARD_TRIGGER_WORDS = ("reward", "self-reward", "hadiah", "treat")
+REWARD_TRIGGER_WORDS = (
+    "reward",
+    "self-reward",
+    "hadiah",
+    "treat",
+    "non-harian",
+    "nonharian",
+    "khusus",
+)
 
 _AMOUNT_RE = re.compile(
     r"^(?:rp\.?)?(\d+(?:[.,]\d+)?)(rb|ribu|k|jt|juta|m)?$",
@@ -599,6 +607,7 @@ def parse_quick_input(
     working = re.sub(r"\brp\.?\s+(\d)", r"Rp\1", working, flags=re.IGNORECASE)
     working = re.sub(r"\btop\s+up\b", "topup", working, flags=re.IGNORECASE)
     working = re.sub(r"\bself\s+reward\b", "self-reward", working, flags=re.IGNORECASE)
+    working = re.sub(r"\bnon\s+harian\b", "non-harian", working, flags=re.IGNORECASE)
 
     tokens = working.split()
     first_lower = tokens[0].lower() if tokens else ""
@@ -701,7 +710,7 @@ def parse_quick_input(
     is_reward = False
     tokens_no_reward: list[str] = []
     for tok in tokens:
-        if tok.lower().strip(",.") in REWARD_TRIGGER_WORDS:
+        if tok.lower().strip(",.;:()") in REWARD_TRIGGER_WORDS:
             is_reward = True
         else:
             tokens_no_reward.append(tok)
