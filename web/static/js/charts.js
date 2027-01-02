@@ -416,14 +416,66 @@ export function renderDailyPatternChart(container, dailySeries, dailyStats) {
       const visibleLabel = isPrivacyMode() ? "Normal •••" : rawNormalLabel;
       const boxW = Math.max(76, Math.round(visibleLabel.length * 7.4 + 14));
       const boxH = 20;
-      const boxX = W - pad.right - boxW;
-      const boxY = Math.max(pad.top + 2, Math.min(pad.top + plotH - boxH - 4, medianY - boxH - 4));
+      const minY = pad.top + 2;
+      const maxY = pad.top + plotH - boxH - 2;
+      const yAbove = Math.max(minY, Math.min(maxY, medianY - boxH - 4));
+      const yBelow = Math.max(minY, Math.min(maxY, medianY + 4));
+      const xLeft = pad.left + 6;
+      const xRight = Math.max(xLeft, W - pad.right - boxW - 2);
+
+      const measureClearance = (candX, candY) => {
+        const spanMin = candX - barW / 2 - 4;
+        const spanMax = candX + boxW + barW / 2 + 4;
+        const boxBottom = candY + boxH;
+        let minClear = 999;
+        for (let i = 0; i < rows.length; i += 1) {
+          const cx = xCenter(i);
+          if (cx < spanMin || cx > spanMax) continue;
+          const d = rows[i];
+          const barTop = yScale(Number(d.daily_spent || 0));
+          const trendRaw = d.ewma_smoothed ?? d.ma7_smoothed;
+          const pointsY = [barTop];
+          if (trendRaw !== null && trendRaw !== undefined) {
+            pointsY.push(yScale(Number(trendRaw)));
+          }
+          for (const py of pointsY) {
+            const overlapsY = py >= candY - 2 && py <= boxBottom + 2;
+            const dist = overlapsY
+              ? -Math.min(Math.abs(py - candY), Math.abs(boxBottom - py)) - 6
+              : Math.min(Math.abs(candY - py), Math.abs(py - boxBottom));
+            if (dist < minClear) minClear = dist;
+          }
+        }
+        return minClear;
+      };
+
+      const candidates = [
+        { side: "left", pos: "above", x: xLeft, y: yAbove, bonus: 12 },
+        { side: "left", pos: "below", x: xLeft, y: yBelow, bonus: 8 },
+        { side: "right", pos: "above", x: xRight, y: yAbove, bonus: 4 },
+        { side: "right", pos: "below", x: xRight, y: yBelow, bonus: 0 },
+      ];
+      let chosen = candidates[0];
+      let bestScore = -Infinity;
+      for (const cand of candidates) {
+        const score = measureClearance(cand.x, cand.y) + cand.bonus;
+        if (score > bestScore) {
+          bestScore = score;
+          chosen = cand;
+        }
+      }
+
+      const boxX = chosen.x;
+      const boxY = chosen.y;
       const textY = boxY + 14;
+      const isLeft = chosen.side === "left";
+      const textX = isLeft ? boxX + 7 : boxX + boxW - 7;
+      const textAnchor = isLeft ? "start" : "end";
       medianLine = `
         <line x1="${pad.left}" y1="${medianY.toFixed(1)}" x2="${W - pad.right}" y2="${medianY.toFixed(1)}" stroke="var(--chart-ideal)" stroke-width="1.6" stroke-dasharray="6 4" />
         <rect x="${boxX.toFixed(1)}" y="${boxY.toFixed(1)}" width="${boxW}" height="${boxH}" rx="4" fill="var(--bg-surface)" fill-opacity="0.92" stroke="var(--border-subtle)" stroke-width="0.8" />
         ${svgPrivacyText(
-          `x="${(W - pad.right - 7).toFixed(1)}" y="${textY.toFixed(1)}" text-anchor="end" fill="var(--text-secondary)" font-size="12" font-weight="700"`,
+          `x="${textX.toFixed(1)}" y="${textY.toFixed(1)}" text-anchor="${textAnchor}" fill="var(--text-secondary)" font-size="12" font-weight="700"`,
           rawNormalLabel,
           "Normal •••"
         )}

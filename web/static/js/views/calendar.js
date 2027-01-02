@@ -201,6 +201,67 @@ export async function renderCalendarView(container, app, { embeddedInBudget = fa
           : ""
       }
 
+      ${(() => {
+        const flatCells = activeWeeks.flat().filter(Boolean);
+        const scopeSum = data.period_scope_summary || {};
+        const calDailySpent = Number(
+          scopeSum.daily_spent ??
+            flatCells.reduce((acc, c) => acc + Number(c.actual_today || 0), 0)
+        );
+        const calDailyBudget = Number(scopeSum.daily_budget_total ?? dyn.monthly_budget ?? 0);
+        const calDailyRem = Number(
+          scopeSum.daily_remaining ?? calDailyBudget - calDailySpent
+        );
+        const calDailyOver = Boolean(data.period_exists && (scopeSum.daily_is_over || calDailyRem < 0));
+        const calDailySub = !data.period_exists
+          ? "Target belum diatur"
+          : calDailyOver
+            ? `Lewat ${formatRupiah(Math.abs(calDailyRem))} dari ${scopeSum.daily_budget_total_formatted || formatRupiah(calDailyBudget)}`
+            : `Sisa ${scopeSum.daily_remaining_formatted || formatRupiah(calDailyRem)} dari ${scopeSum.daily_budget_total_formatted || formatRupiah(calDailyBudget)}`;
+
+        const calNonDailySpent = Number(
+          scopeSum.non_daily_spent ??
+            flatCells.reduce((acc, c) => acc + Number(c.non_daily_spent || 0), 0)
+        );
+        const calNonDailyBudget = Number(scopeSum.non_daily_budget_total ?? 0);
+        const calNonDailyDays = Number(scopeSum.non_daily_days_count ?? nonDailyDaysCount);
+        const hasNdBudget = calNonDailyBudget > 0;
+        const calNonDailyRem = hasNdBudget
+          ? Number(scopeSum.non_daily_remaining ?? calNonDailyBudget - calNonDailySpent)
+          : null;
+        const calNonDailyOver = Boolean(
+          hasNdBudget && (scopeSum.non_daily_is_over || (calNonDailyRem !== null && calNonDailyRem < 0))
+        );
+        const calNonDailySub = hasNdBudget
+          ? calNonDailyOver
+            ? `Lewat ${formatRupiah(Math.abs(calNonDailyRem))} dari ${scopeSum.non_daily_budget_total_formatted || formatRupiah(calNonDailyBudget)}`
+            : `Sisa ${scopeSum.non_daily_remaining_formatted || formatRupiah(calNonDailyRem)} dari ${scopeSum.non_daily_budget_total_formatted || formatRupiah(calNonDailyBudget)}`
+          : calNonDailyDays > 0
+            ? `${calNonDailyDays} hari tercatat · Tanpa batas`
+            : "Tanpa batas";
+
+        return `
+          <div class="cal-scope-strip" id="cal-scope-strip" aria-label="Ringkasan Harian dan Non-Harian periode ini">
+            <div class="cal-scope-item">
+              <div class="cal-scope-head">
+                <span class="cal-scope-title">Harian</span>
+                <span class="badge ${!data.period_exists ? "badge-neutral" : calDailyOver ? "badge-red" : "badge-teal"}">${!data.period_exists ? "Belum diatur" : calDailyOver ? "Lewat" : "Aman"}</span>
+              </div>
+              <div class="cal-scope-val num nowrap-val">Terpakai ${escapeHtml(scopeSum.daily_spent_formatted || formatRupiah(calDailySpent))}</div>
+              <div class="cal-scope-sub num ${calDailyOver ? "text-neg" : ""}">${escapeHtml(calDailySub)}</div>
+            </div>
+            <div class="cal-scope-item is-nondaily">
+              <div class="cal-scope-head">
+                <span class="cal-scope-title is-nondaily">Non-Harian</span>
+                <span class="badge ${!hasNdBudget ? "badge-neutral" : calNonDailyOver ? "badge-red" : "badge-terracotta"}">${!hasNdBudget ? "Fleksibel" : calNonDailyOver ? "Lewat" : "Terpantau"}</span>
+              </div>
+              <div class="cal-scope-val num nowrap-val">Terpakai ${escapeHtml(scopeSum.non_daily_spent_formatted || formatRupiah(calNonDailySpent))}</div>
+              <div class="cal-scope-sub num ${calNonDailyOver ? "text-neg" : ""}">${escapeHtml(calNonDailySub)}</div>
+            </div>
+          </div>
+        `;
+      })()}
+
       <div class="grid-4 cal-rebalance-grid">
         <div class="metric-card">
           <div class="metric-label">Target Periode</div>

@@ -123,12 +123,14 @@ def quick_input_parse(
     categories = service.list_categories(active_only=True)
     accounts = service.list_accounts(active_only=True)
     custom_keywords = service.list_category_keywords()
+    history_signals = service.get_category_history_signals()
     parsed = parse_quick_input(
         body.text,
         categories=categories,
         accounts=accounts,
         reference_date=ref_date,
         custom_keywords=custom_keywords,
+        history_signals=history_signals,
     )
     parsed_amt = to_money_number(parsed.amount) if parsed.amount is not None else None
     parsed_fee = to_money_number(parsed.fee_amount)
@@ -143,6 +145,7 @@ def quick_input_parse(
             "description": parsed.description,
             "category_id": parsed.category_id,
             "category_name": parsed.category_name,
+            "category_suggestions": parsed.category_suggestions,
             "income_source": parsed.income_source,
             "account_id": parsed.account_id,
             "account_name": parsed.account_name,
@@ -938,6 +941,44 @@ def list_transactions(
     )
 
 
+def _try_auto_learn_keyword(
+    service: BudgetControlService,
+    description: str | None,
+    category_id: int | None,
+) -> bool:
+    """Mempelajari keyword dari deskripsi transaksi secara aman tanpa menggagalkan penyimpanan."""
+    if not description or category_id is None:
+        return False
+    try:
+        return bool(
+            service.learn_category_keyword_from_transaction(description, int(category_id))
+        )
+    except Exception:
+        return False
+
+
+def _trigger_tx_sheets_sync(
+    service: BudgetControlService,
+    *,
+    reason: str,
+    learned_keyword: bool = False,
+) -> None:
+    if not learned_keyword:
+        trigger_sheets_sync_after_write(service, reason=reason)
+        return
+    from services.google_sheets_sync import (
+        TAB_SETTINGS,
+        resolve_tabs_for_reason,
+    )
+    from services.google_sheets_sync import (
+        trigger_sheets_sync_after_write as _enqueue_sync_with_tabs,
+    )
+
+    base_tabs = resolve_tabs_for_reason(reason)
+    merged_tabs = base_tabs if TAB_SETTINGS in base_tabs else (*base_tabs, TAB_SETTINGS)
+    _enqueue_sync_with_tabs(service, reason=reason, tabs=merged_tabs)
+
+
 @router.post("/transactions")
 def create_transaction(
     body: TransactionCreateRequest,
@@ -955,7 +996,8 @@ def create_transaction(
         account_id=body.account_id,
         locked_pocket_id=body.locked_pocket_id,
     )
-    trigger_sheets_sync_after_write(service, reason="create_transaction")
+    learned = _try_auto_learn_keyword(service, created.description, created.category_id)
+    _trigger_tx_sheets_sync(service, reason="create_transaction", learned_keyword=learned)
     return sanitize_payload(
         {
             "transaction": serialize_transaction(created),
@@ -999,6 +1041,7 @@ def update_transaction(
 ) -> dict:
     tx_date = parse_iso_date(body.transaction_date, field_name="Tanggal transaksi")
     amount_val = parse_rupiah_input(body.amount, "Nominal", allow_zero=False)
+    prev_tx = service.transaction_repo.get_by_id(tx_id, include_deleted=False)
     sync_reason, is_split = _resolve_tx_sync_reason(
         service, tx_id, action="update", default_reason="update_transaction"
     )
@@ -1023,7 +1066,14 @@ def update_transaction(
         locked_pocket_id=locked_pocket_arg,
         clear_locked_pocket=bool(body.clear_locked_pocket),
     )
-    trigger_sheets_sync_after_write(service, reason=sync_reason)
+    learned = False
+    if (
+        prev_tx is None
+        or prev_tx.category_id != updated.category_id
+        or (prev_tx.description or "").strip() != (updated.description or "").strip()
+    ):
+        learned = _try_auto_learn_keyword(service, updated.description, updated.category_id)
+    _trigger_tx_sheets_sync(service, reason=sync_reason, learned_keyword=learned)
     msg = (
         f"Perubahan Split Bill ({format_rupiah(updated.amount)}) beserta talangan & saldo dompet berhasil diperbarui."
         if is_split
@@ -1071,7 +1121,10 @@ def patch_transaction_category(
     saved = result["transaction"]
     cat = result["category"]
     suggested_kw = result["suggested_keyword"]
-    trigger_sheets_sync_after_write(service, reason=sync_reason)
+    learned = _try_auto_learn_keyword(
+        service, saved.description, int(cat.id) if cat.id is not None else None
+    )
+    _trigger_tx_sheets_sync(service, reason=sync_reason, learned_keyword=learned)
     return sanitize_payload(
         {
             "transaction": serialize_transaction(saved),

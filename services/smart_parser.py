@@ -277,7 +277,407 @@ INCOME_SOURCE_KEYWORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("Lainnya", ("pemasukan", "income", "uang masuk")),
 )
 
-TRANSFER_TRIGGER_WORDS = ("tf", "transfer", "topup", "top-up", "pindah", "pindahkan", "kirim")
+STRICT_TRANSFER_TRIGGERS: tuple[str, ...] = (
+    "tf",
+    "transfer",
+    "topup",
+    "top-up",
+    "isi_saldo",
+    "pindah",
+    "pindahkan",
+    "tarik_tunai",
+    "ambil_cash",
+    "ambil_tunai",
+    "setor_tunai",
+)
+SOFT_TRANSFER_TRIGGERS: tuple[str, ...] = ("isi", "kirim", "tarik")
+TRANSFER_TRIGGER_WORDS: tuple[str, ...] = STRICT_TRANSFER_TRIGGERS + SOFT_TRANSFER_TRIGGERS
+TRANSFER_DIRECTION_WORDS: frozenset[str] = frozenset({"ke", "dari", "dr", "->", "=>"})
+CASH_WITHDRAW_TRIGGERS: frozenset[str] = frozenset({"tarik_tunai", "ambil_cash", "ambil_tunai"})
+CASH_DEPOSIT_TRIGGERS: frozenset[str] = frozenset({"setor_tunai"})
+
+ACCOUNT_PREPOSITIONS: frozenset[str] = frozenset(
+    {"pakai", "pake", "via", "dari", "dr", "lewat", "ke", "di"}
+)
+LEADING_FILLER_WORDS: frozenset[str] = frozenset(
+    {"aku", "saya", "tadi", "pakai", "pake", "via", "dari", "dr", "ke", "lewat", "di"}
+)
+TRAILING_FILLER_WORDS: frozenset[str] = frozenset(
+    {"pakai", "pake", "via", "dari", "dr", "ke", "lewat", "di", "beli", "bayar"}
+)
+LEADING_VERB_FILLERS: frozenset[str] = frozenset({"beli", "bayar"})
+
+_INFORMAL_STEM_MAP: dict[str, tuple[str, ...]] = {
+    "ngopi": ("kopi", "nongkrong", "kafe"),
+    "nongki": ("nongkrong", "kopi"),
+    "ngekos": ("kos",),
+    "kost": ("kos",),
+    "ngeteh": ("teh",),
+    "nyemil": ("camilan", "snack"),
+    "ngemil": ("camilan", "snack"),
+    "ngegym": ("gym", "olahraga"),
+    "ngedate": ("date", "relationship"),
+    "ngemall": ("mall",),
+    "mkn": ("makan",),
+    "ojol": ("ojek", "transport"),
+    "kado": ("hadiah", "gift"),
+    "pacaran": ("date", "relationship"),
+    "kencan": ("date", "relationship"),
+    "temen": ("nongkrong", "teman"),
+    "teman": ("nongkrong",),
+}
+
+_CATEGORY_SYNONYM_CLUSTERS: tuple[tuple[frozenset[str], frozenset[str]], ...] = (
+    (
+        frozenset({"nongkrong", "kopi", "kafe", "cafe", "hangout", "coffee"}),
+        frozenset(
+            {
+                "nongkrong",
+                "nongki",
+                "hangout",
+                "ngopi",
+                "kopi",
+                "coffee",
+                "cafe",
+                "kafe",
+                "wfc",
+                "matcha",
+                "latte",
+                "espresso",
+                "americano",
+                "boba",
+                "fore",
+                "kenangan",
+                "starbucks",
+                "tuku",
+                "janji jiwa",
+                "tomoro",
+                "mixue",
+                "bareng",
+                "temen",
+                "teman",
+            }
+        ),
+    ),
+    (
+        frozenset({"makan", "makanan", "minum", "minuman", "food", "kuliner", "jajan"}),
+        frozenset(
+            {
+                "makan",
+                "makanan",
+                "mkn",
+                "sarapan",
+                "lunch",
+                "dinner",
+                "warteg",
+                "ayam",
+                "nasi",
+                "mie",
+                "bakso",
+                "soto",
+                "sate",
+                "padang",
+                "gofood",
+                "grabfood",
+                "shopeefood",
+                "kuliner",
+                "resto",
+                "restoran",
+                "kantin",
+                "bekal",
+                "jajan",
+                "snack",
+                "camilan",
+                "roti",
+                "bakery",
+                "burger",
+                "pizza",
+                "sushi",
+                "minum",
+                "minuman",
+                "teh",
+            }
+        ),
+    ),
+    (
+        frozenset({"date", "relationship", "pacar", "pasangan", "kencan", "couple"}),
+        frozenset(
+            {
+                "date",
+                "ngedate",
+                "kencan",
+                "pacaran",
+                "pacar",
+                "doi",
+                "pasangan",
+                "anniversary",
+                "valentine",
+                "nonton bareng",
+                "makan berdua",
+                "couple",
+                "relationship",
+            }
+        ),
+    ),
+    (
+        frozenset({"gift", "hadiah", "kado", "sedekah", "donasi", "sosial"}),
+        frozenset(
+            {
+                "gift",
+                "hadiah",
+                "kado",
+                "bingkisan",
+                "hampers",
+                "parcel",
+                "souvenir",
+                "sumbangan",
+                "donasi",
+                "sedekah",
+                "amplop",
+                "traktir",
+            }
+        ),
+    ),
+    (
+        frozenset({"kos", "kost", "kontrakan", "sewa", "hunian", "rumah"}),
+        frozenset({"kos", "kost", "ngekos", "kontrakan", "sewa", "apartemen", "ipl", "laundry"}),
+    ),
+    (
+        frozenset({"skincare", "kecantikan", "perawatan", "beauty", "grooming"}),
+        frozenset(
+            {
+                "skincare",
+                "serum",
+                "sunscreen",
+                "toner",
+                "moisturizer",
+                "cleanser",
+                "facial",
+                "makeup",
+                "kosmetik",
+                "perawatan",
+                "salon",
+                "barbershop",
+                "potong rambut",
+                "creambath",
+            }
+        ),
+    ),
+    (
+        frozenset({"olahraga", "sport", "gym", "fitness"}),
+        frozenset(
+            {
+                "olahraga",
+                "sport",
+                "gym",
+                "ngegym",
+                "fitness",
+                "badminton",
+                "bulutangkis",
+                "futsal",
+                "lari",
+                "running",
+                "renang",
+                "sepeda",
+                "yoga",
+                "padel",
+                "tenis",
+            }
+        ),
+    ),
+    (
+        frozenset({"transport", "transportasi", "bensin", "kendaraan", "ojol", "komuter"}),
+        frozenset(
+            {
+                "transport",
+                "transportasi",
+                "bensin",
+                "bbm",
+                "pertamax",
+                "pertalite",
+                "pertamina",
+                "shell",
+                "ojol",
+                "ojek",
+                "grab",
+                "gojek",
+                "goride",
+                "gocar",
+                "grabcar",
+                "grabbike",
+                "parkir",
+                "tol",
+                "etoll",
+                "mrt",
+                "krl",
+                "lrt",
+                "transjakarta",
+                "kereta",
+                "angkot",
+                "taksi",
+                "taxi",
+                "bluebird",
+                "servis",
+                "oli",
+            }
+        ),
+    ),
+    (
+        frozenset({"kesehatan", "medis", "obat", "dokter"}),
+        frozenset(
+            {
+                "apotek",
+                "apotik",
+                "obat",
+                "vitamin",
+                "dokter",
+                "klinik",
+                "rumah sakit",
+                "halodoc",
+                "alodokter",
+                "gigi",
+                "suplemen",
+                "kesehatan",
+                "puskesmas",
+            }
+        ),
+    ),
+    (
+        frozenset({"tagihan", "utilitas", "listrik", "internet", "pulsa"}),
+        frozenset(
+            {
+                "listrik",
+                "pln",
+                "token",
+                "pdam",
+                "internet",
+                "wifi",
+                "indihome",
+                "biznet",
+                "pulsa",
+                "paket data",
+                "telkomsel",
+                "xl",
+                "indosat",
+                "bpjs",
+                "pajak",
+                "iuran",
+                "tagihan",
+            }
+        ),
+    ),
+    (
+        frozenset({"hiburan", "hobi", "hobby", "game", "entertainment", "gaya", "hidup"}),
+        frozenset(
+            {
+                "bioskop",
+                "xxi",
+                "cgv",
+                "nonton",
+                "netflix",
+                "spotify",
+                "youtube",
+                "disney",
+                "game",
+                "steam",
+                "konser",
+                "liburan",
+                "hotel",
+                "mall",
+                "baju",
+                "sepatu",
+                "fashion",
+                "uniqlo",
+                "hobi",
+                "buku",
+                "gramedia",
+                "hiburan",
+            }
+        ),
+    ),
+    (
+        frozenset({"pendidikan", "belajar", "kursus", "pengembangan", "edukasi"}),
+        frozenset(
+            {
+                "kursus",
+                "kelas",
+                "udemy",
+                "coursera",
+                "kuliah",
+                "seminar",
+                "workshop",
+                "bootcamp",
+                "sertifikasi",
+                "pelatihan",
+                "belajar",
+                "ebook",
+                "pendidikan",
+            }
+        ),
+    ),
+)
+
+_HISTORY_STOPWORDS: frozenset[str] = frozenset(
+    {
+        "dan",
+        "di",
+        "ke",
+        "dari",
+        "dr",
+        "yang",
+        "beli",
+        "bayar",
+        "pembayaran",
+        "belanja",
+        "transaksi",
+        "pengeluaran",
+        "transfer",
+        "topup",
+        "top-up",
+        "dana",
+        "uang",
+        "biaya",
+        "harga",
+        "untuk",
+        "atau",
+        "dengan",
+        "pada",
+        "pakai",
+        "pake",
+        "via",
+        "lewat",
+        "oleh",
+        "aku",
+        "saya",
+        "tadi",
+        "hari",
+        "ini",
+        "kemarin",
+        "lusa",
+        "bulan",
+        "minggu",
+        "tahun",
+        "pagi",
+        "siang",
+        "sore",
+        "malam",
+        "rp",
+        "idr",
+        "lainnya",
+        "harian",
+        "khusus",
+        "reward",
+        "non",
+        "split",
+        "bill",
+        "auto",
+        "otomatis",
+        "admin",
+        "bunga",
+        "pajak",
+    }
+)
+
 REWARD_TRIGGER_WORDS = (
     "reward",
     "self-reward",
@@ -295,6 +695,9 @@ _AMOUNT_RE = re.compile(
 _THOUSANDS_RE = re.compile(r"^(?:rp\.?)?(\d{1,3}(?:[.,]\d{3})+)$", re.IGNORECASE)
 _ISO_DATE_RE = re.compile(r"\b(\d{4}-\d{2}-\d{2})\b")
 _DMY_DATE_RE = re.compile(r"\b(\d{1,2})[/-](\d{1,2})[/-](\d{4})\b")
+_N_DAYS_AGO_RE = re.compile(r"\b(\d{1,2})\s+hari(?:\s+yang)?\s+lalu\b", re.IGNORECASE)
+_DAY_BEFORE_YESTERDAY_RE = re.compile(r"\blusa\s+lalu\b", re.IGNORECASE)
+_TGL_DATE_RE = re.compile(r"\b(?:tgl\.?|tanggal)\s+(\d{1,2})\b", re.IGNORECASE)
 
 
 @dataclass
@@ -309,6 +712,7 @@ class ParsedQuickInput:
     description: str = ""
     category_id: int | None = None
     category_name: str | None = None
+    category_suggestions: list[dict[str, Any]] = field(default_factory=list)
     income_source: str | None = None
     account_id: int | None = None
     account_name: str | None = None
@@ -390,14 +794,110 @@ def _extract_kw_pair(entry: Any) -> tuple[str, int] | None:
     return None
 
 
-def auto_categorize_description(
+def _stem_id_word(word: str) -> set[str]:
+    """Menurunkan bentuk akar dan sinonim informal sederhana untuk kata bahasa Indonesia."""
+    w = re.sub(r"[^a-z0-9]", "", word.lower())
+    if not w:
+        return set()
+    stems: set[str] = {w}
+    if w in _INFORMAL_STEM_MAP:
+        stems.update(_INFORMAL_STEM_MAP[w])
+
+    candidates = [w]
+    for suf in ("nya", "ku", "mu", "kan", "an"):
+        if w.endswith(suf) and len(w) - len(suf) >= 3:
+            trimmed = w[: -len(suf)]
+            stems.add(trimmed)
+            candidates.append(trimmed)
+
+    for cand in list(candidates):
+        if cand.startswith("nge") and len(cand) >= 6:
+            stems.add(cand[3:])
+        elif cand.startswith("ng") and len(cand) >= 5:
+            rem = cand[2:]
+            stems.add(rem)
+            stems.add(f"k{rem}")
+        elif cand.startswith("ny") and len(cand) >= 5:
+            rem = cand[2:]
+            stems.add(f"s{rem}")
+            stems.add(f"c{rem}")
+        else:
+            for pre in ("meng", "mem", "men", "ber", "ter", "me"):
+                if cand.startswith(pre) and len(cand) - len(pre) >= 3:
+                    stems.add(cand[len(pre) :])
+    return stems
+
+
+def _is_edit_distance_at_most_one(a: str, b: str) -> bool:
+    """Mengembalikan True jika jarak edit antara dua kata maksimal 1."""
+    if a == b:
+        return True
+    la, lb = len(a), len(b)
+    if abs(la - lb) > 1:
+        return False
+    if la == lb:
+        diffs = 0
+        for ca, cb in zip(a, b):
+            if ca != cb:
+                diffs += 1
+                if diffs > 1:
+                    return False
+        return True
+    short, long_ = (a, b) if la < lb else (b, a)
+    i = 0
+    j = 0
+    skipped = False
+    while i < len(short) and j < len(long_):
+        if short[i] == long_[j]:
+            i += 1
+            j += 1
+        elif not skipped:
+            skipped = True
+            j += 1
+        else:
+            return False
+    return True
+
+
+def _extract_desc_tokens_and_bigrams(text: str) -> tuple[list[str], list[str]]:
+    """Mengekstrak token dan bigram bersih dari deskripsi untuk pencocokan riwayat."""
+    raw_tokens = re.findall(r"[a-z0-9][a-z0-9\-']{1,}", str(text or "").strip().lower())
+    tokens: list[str] = []
+    for tok in raw_tokens:
+        clean = tok.strip("-'")
+        if len(clean) < 3 or clean.isdigit() or clean in _HISTORY_STOPWORDS:
+            continue
+        if re.fullmatch(r"\d+(?:k|rb|ribu|jt|juta|m)", clean):
+            continue
+        tokens.append(clean)
+    bigrams: list[str] = []
+    for i in range(min(len(tokens) - 1, 6)):
+        bigrams.append(f"{tokens[i]} {tokens[i + 1]}")
+    return tokens, bigrams
+
+
+def _kw_matches_text(kw: str, text_lower: str, desc_stems: set[str] | None = None) -> bool:
+    if " " in kw:
+        return kw in text_lower
+    if re.search(rf"\b{re.escape(kw)}\b", text_lower):
+        return True
+    if not kw.isalnum() and kw in text_lower:
+        return True
+    if desc_stems and kw in desc_stems:
+        return True
+    return False
+
+
+def rank_categories_for_description(
     description: str,
     categories: list[Category],
     *,
     is_reward: bool = False,
     custom_keywords: list[Any] | tuple[Any, ...] | None = None,
-) -> tuple[int | None, str | None]:
-    """Memilih kategori pengeluaran paling relevan berdasarkan Kamus Keyword pengguna lalu heuristik."""
+    history_signals: dict[str, dict[int, int]] | None = None,
+    max_suggestions: int = 3,
+) -> list[dict[str, Any]]:
+    """Memberi skor kategori 4 lapis dan mengembalikan kandidat teratas."""
     by_lower_name = {
         c.name.lower(): c for c in categories if c.is_active and c.id is not None
     }
@@ -405,15 +905,24 @@ def auto_categorize_description(
         int(c.id): c for c in categories if c.is_active and c.id is not None
     }
     if not by_lower_name:
-        return None, None
+        return []
 
-    if is_reward and "reward pribadi" in by_lower_name:
-        cat = by_lower_name["reward pribadi"]
-        return int(cat.id), cat.name  # type: ignore[arg-type]
+    raw_desc = str(description or "").strip().lower()
+    text_lower = f" {raw_desc} "
+    desc_raw_tokens = [t for t in re.findall(r"[a-z0-9]+", raw_desc) if len(t) >= 2]
+    desc_stems: set[str] = set()
+    for tok in desc_raw_tokens:
+        desc_stems.update(_stem_id_word(tok))
 
-    text_lower = f" {description.lower()} "
+    # Best score per category strictly preserves Layer 1 > reward > Layer 2 > Layer 3 > Layer 4
+    best_by_cid: dict[int, tuple[int, int, str]] = {}
 
-    # Prioritas 1: Kamus Keyword pribadi pengguna (diurutkan dari kata kunci terpanjang)
+    def _record_score(cid: int, score: int, layer: int, reason: str) -> None:
+        prev = best_by_cid.get(cid)
+        if prev is None or (score, -layer) > (prev[0], -prev[1]):
+            best_by_cid[cid] = (score, layer, reason)
+
+    # Lapis 1: Kamus Keyword Pribadi pengguna (skor 300-380)
     if custom_keywords:
         pairs: list[tuple[str, int]] = []
         for entry in custom_keywords:
@@ -422,36 +931,173 @@ def auto_categorize_description(
                 pairs.append(extracted)
         pairs.sort(key=lambda item: (-len(item[0]), item[0]))
         for kw, cid in pairs:
-            if " " in kw:
-                matched = kw in text_lower
-            else:
-                matched = bool(re.search(rf"\b{re.escape(kw)}\b", text_lower))
-                if not matched and not kw.isalnum():
-                    matched = kw in text_lower
-            if matched:
-                cat = by_id[cid]
-                return int(cat.id), cat.name  # type: ignore[arg-type]
+            if _kw_matches_text(kw, text_lower):
+                is_phrase = " " in kw
+                pts = (340 if is_phrase else 300) + min(40 if is_phrase else 30, len(kw) * 2)
+                _record_score(cid, pts, 1, "Cocok kamus pribadi")
 
-    # Prioritas 2: Heuristik kata kunci bawaan
-    for category_name, keywords in CATEGORY_KEYWORDS:
-        if category_name.lower() not in by_lower_name:
+    # Penanda Non-Harian eksplisit mengarah ke Reward Pribadi (kalah dari override Kamus pribadi)
+    if is_reward and "reward pribadi" in by_lower_name:
+        rew_cat = by_lower_name["reward pribadi"]
+        _record_score(int(rew_cat.id), 260, 1, "Ditandai Non-Harian")  # type: ignore[arg-type]
+
+    # Lapis 2: Sinyal Riwayat Transaksi pengguna (skor 165-255)
+    if history_signals:
+        hist_tokens, hist_bigrams = _extract_desc_tokens_and_bigrams(raw_desc)
+        matched_keys: list[tuple[str, bool]] = [(bg, True) for bg in dict.fromkeys(hist_bigrams)]
+        matched_keys.extend((tok, False) for tok in dict.fromkeys(hist_tokens))
+        hist_best: dict[int, int] = {}
+        hist_hits: dict[int, int] = {}
+        for key, is_bigram in matched_keys:
+            counts_map = history_signals.get(key)
+            if not counts_map:
+                continue
+            valid_counts = {
+                int(cid): int(cnt)
+                for cid, cnt in counts_map.items()
+                if int(cid) in by_id and int(cnt) > 0
+            }
+            if not valid_counts:
+                continue
+            total_cnt = sum(valid_counts.values())
+            for cid, cnt in valid_counts.items():
+                if by_id[cid].name.strip().lower() == "lainnya":
+                    continue
+                dominance = cnt / max(1, total_cnt)
+                base = 210 if is_bigram else 175
+                pts = int((base + min(45, cnt * 15)) * (0.55 + 0.45 * dominance))
+                if pts > hist_best.get(cid, 0):
+                    hist_best[cid] = pts
+                hist_hits[cid] = hist_hits.get(cid, 0) + 1
+        for cid, base_pts in hist_best.items():
+            extra = min(30, max(0, hist_hits.get(cid, 1) - 1) * 15)
+            _record_score(cid, min(255, base_pts + extra), 2, "Dari riwayatmu")
+
+    # Lapis 3: Nama Kategori Aktif pengguna + stem + sinonim gaul + prefix/typo ringan (skor 100-160)
+    ignored_cat_tokens = {"dan", "atau", "non"}
+    for cid, cat in by_id.items():
+        cat_lower = cat.name.strip().lower()
+        if cat_lower == "lainnya":
             continue
+        cat_tokens = [
+            t
+            for t in re.findall(r"[a-z0-9]+", cat_lower)
+            if len(t) >= 3 and t not in ignored_cat_tokens
+        ]
+        cat_stems: set[str] = set()
+        for c_tok in cat_tokens:
+            cat_stems.update(_stem_id_word(c_tok))
+
+        l3_score = 0
+        l3_reason = ""
+        if " " in cat_lower and cat_lower in text_lower:
+            l3_score = 155
+            l3_reason = "Cocok nama kategori"
+
+        direct_overlap = len(cat_stems & desc_stems)
+        if direct_overlap >= 1:
+            pts = min(160, 140 + (direct_overlap - 1) * 15)
+            if pts > l3_score:
+                l3_score = pts
+                l3_reason = "Cocok nama kategori"
+
+        for target_stems, trigger_terms in _CATEGORY_SYNONYM_CLUSTERS:
+            if not (cat_stems & target_stems):
+                continue
+            hits = 0
+            for term in trigger_terms:
+                if _kw_matches_text(term, text_lower, desc_stems):
+                    hits += 1
+            if hits >= 1:
+                pts = min(145, 115 + (hits - 1) * 15)
+                if pts > l3_score:
+                    l3_score = pts
+                    l3_reason = "Cocok kategori aktif"
+
+        if l3_score == 0:
+            for d_tok in desc_raw_tokens:
+                if len(d_tok) < 4:
+                    continue
+                for c_tok in cat_tokens:
+                    if len(c_tok) < 4:
+                        continue
+                    if c_tok.startswith(d_tok) or d_tok.startswith(c_tok):
+                        if 105 > l3_score:
+                            l3_score = 105
+                            l3_reason = "Mirip nama kategori"
+                    elif len(d_tok) >= 5 and len(c_tok) >= 5 and _is_edit_distance_at_most_one(d_tok, c_tok):
+                        if 100 > l3_score:
+                            l3_score = 100
+                            l3_reason = "Mirip nama kategori"
+
+        if l3_score > 0:
+            _record_score(cid, l3_score, 3, l3_reason)
+
+    # Lapis 4: Heuristik kata kunci bawaan (skor 75-90)
+    for category_name, keywords in CATEGORY_KEYWORDS:
+        cat_obj = by_lower_name.get(category_name.lower())
+        if cat_obj is None or cat_obj.id is None:
+            continue
+        cid = int(cat_obj.id)
         for kw in keywords:
-            if " " in kw:
-                if kw in text_lower:
-                    cat = by_lower_name[category_name.lower()]
-                    return int(cat.id), cat.name  # type: ignore[arg-type]
-            else:
-                if re.search(rf"\b{re.escape(kw)}\b", text_lower):
-                    cat = by_lower_name[category_name.lower()]
-                    return int(cat.id), cat.name  # type: ignore[arg-type]
+            if _kw_matches_text(kw, text_lower, desc_stems):
+                pts = 85 if " " in kw else 75
+                _record_score(cid, pts, 4, "Saran umum")
+                break
 
-    if "lainnya" in by_lower_name:
-        fallback = by_lower_name["lainnya"]
-        return int(fallback.id), fallback.name  # type: ignore[arg-type]
+    if not best_by_cid:
+        fallback = by_lower_name.get("lainnya") or next(iter(by_lower_name.values()))
+        return [
+            {
+                "category_id": int(fallback.id),  # type: ignore[arg-type]
+                "category_name": fallback.name,
+                "budget_scope": "special" if getattr(fallback, "budget_scope", "daily") == "special" else "daily",
+                "reason": "Kategori bawaan",
+                "score": 10,
+            }
+        ]
 
-    first = next(iter(by_lower_name.values()))
-    return int(first.id), first.name  # type: ignore[arg-type]
+    ranked = sorted(
+        best_by_cid.items(),
+        key=lambda item: (-item[1][0], item[1][1], by_id[item[0]].name.lower()),
+    )
+    limit = max(1, int(max_suggestions))
+    results: list[dict[str, Any]] = []
+    for cid, (score, _layer, reason) in ranked[:limit]:
+        cat_obj = by_id[cid]
+        results.append(
+            {
+                "category_id": cid,
+                "category_name": cat_obj.name,
+                "budget_scope": "special" if getattr(cat_obj, "budget_scope", "daily") == "special" else "daily",
+                "reason": reason,
+                "score": int(score),
+            }
+        )
+    return results
+
+
+def auto_categorize_description(
+    description: str,
+    categories: list[Category],
+    *,
+    is_reward: bool = False,
+    custom_keywords: list[Any] | tuple[Any, ...] | None = None,
+    history_signals: dict[str, dict[int, int]] | None = None,
+) -> tuple[int | None, str | None]:
+    """Memilih kategori pengeluaran teratas berdasarkan mesin skor 4 lapis."""
+    ranked = rank_categories_for_description(
+        description,
+        categories,
+        is_reward=is_reward,
+        custom_keywords=custom_keywords,
+        history_signals=history_signals,
+        max_suggestions=1,
+    )
+    if not ranked:
+        return None, None
+    top = ranked[0]
+    return int(top["category_id"]), str(top["category_name"])
 
 
 def detect_income_source(text: str) -> str | None:
@@ -478,12 +1124,10 @@ def _build_account_aliases(accounts: list[Account]) -> list[tuple[tuple[str, ...
         full_tokens = tuple(re.findall(r"[a-z0-9]+", acc.name.lower()))
         if full_tokens:
             alias_entries.append((full_tokens, acc))
-        # Tambahkan alias tanpa prefix umum (misal "Bank BCA" -> ("bca",), "Dompet Tunai" -> ("tunai",))
         if len(full_tokens) >= 2 and full_tokens[0] in generic_prefixes:
             short = full_tokens[1:]
             if short and short != ("utama",):
                 alias_entries.append((short, acc))
-        # Alias khusus berdasarkan account_type
         if acc.account_type == "cash":
             alias_entries.append((("cash",), acc))
             alias_entries.append((("tunai",), acc))
@@ -493,9 +1137,34 @@ def _build_account_aliases(accounts: list[Account]) -> list[tuple[tuple[str, ...
         elif acc.account_type == "reward_wallet":
             alias_entries.append((("dompet", "reward"), acc))
 
-    # Urutkan dari alias terpanjang agar match multi-kata menang atas match satu kata
     alias_entries.sort(key=lambda item: (-len(item[0]), len(item[1].name)))
     return alias_entries
+
+
+def _find_account_spans(
+    tokens: list[str],
+    accounts: list[Account],
+) -> list[tuple[int, int, Account]]:
+    """Mencari seluruh rentang token akun aktif secara tidak tumpang tindih dari kiri ke kanan."""
+    if not tokens or not accounts:
+        return []
+    norm_tokens = [re.sub(r"[^a-z0-9]", "", t.lower()) for t in tokens]
+    aliases = _build_account_aliases(accounts)
+    used: set[int] = set()
+    spans: list[tuple[int, int, Account]] = []
+    for alias_tokens, acc in aliases:
+        n = len(alias_tokens)
+        if n == 0:
+            continue
+        for i in range(len(norm_tokens) - n + 1):
+            indices = set(range(i, i + n))
+            if indices & used:
+                continue
+            if tuple(norm_tokens[i : i + n]) == alias_tokens:
+                spans.append((i, i + n, acc))
+                used.update(indices)
+    spans.sort(key=lambda item: item[0])
+    return spans
 
 
 def _match_account_text(fragment: str, accounts: list[Account]) -> Account | None:
@@ -519,7 +1188,7 @@ def _extract_account_from_tokens(
     tokens: list[str],
     accounts: list[Account],
 ) -> tuple[Account | None, list[str]]:
-    """Mencari dan menghapus token nama akun dari daftar kata input."""
+    """Mencari dan menghapus token nama akun beserta preposisi akun tepat di depannya."""
     if not tokens or not accounts:
         return None, tokens
 
@@ -528,16 +1197,42 @@ def _extract_account_from_tokens(
 
     for alias_tokens, acc in aliases:
         n = len(alias_tokens)
-        # Cari dari kanan ke kiri karena pengguna biasanya menulis akun di akhir kalimat
         for i in range(len(norm_tokens) - n, -1, -1):
             if tuple(norm_tokens[i : i + n]) == alias_tokens:
-                remaining = tokens[:i] + tokens[i + n :]
+                start_idx = i
+                if start_idx > 0 and norm_tokens[start_idx - 1] in ACCOUNT_PREPOSITIONS:
+                    start_idx -= 1
+                remaining = tokens[:start_idx] + tokens[i + n :]
                 return acc, remaining
     return None, tokens
 
 
+def _is_strong_amount_token(token: str, parsed_val: MoneyAmount) -> bool:
+    low = token.strip().lower().strip(";()[]").rstrip(",")
+    if low.startswith("rp"):
+        return True
+    if re.search(r"(?:rb|ribu|k|jt|juta|m)$", low):
+        return True
+    if "." in low or "," in low:
+        return True
+    return Decimal(str(parsed_val)) >= Decimal("100")
+
+
+def _extract_primary_amount(tokens: list[str]) -> tuple[MoneyAmount | None, list[str]]:
+    """Mengekstrak nominal utama dari posisi mana saja dengan prioritas token nominal yang kuat."""
+    for idx, tok in enumerate(tokens):
+        parsed = parse_indonesian_amount(tok)
+        if parsed is not None and _is_strong_amount_token(tok, parsed):
+            return parsed, tokens[:idx] + tokens[idx + 1 :]
+    for idx, tok in enumerate(tokens):
+        parsed = parse_indonesian_amount(tok)
+        if parsed is not None:
+            return parsed, tokens[:idx] + tokens[idx + 1 :]
+    return None, list(tokens)
+
+
 def _extract_date_from_text(text: str, reference_date: date) -> tuple[date, str]:
-    """Mengekstrak tanggal eksplisit atau relatif ('kemarin', 'hari ini') dari teks."""
+    """Mengekstrak tanggal eksplisit atau relatif dari teks."""
     working = text
 
     iso_match = _ISO_DATE_RE.search(working)
@@ -563,6 +1258,28 @@ def _extract_date_from_text(text: str, reference_date: date) -> tuple[date, str]
         except ValueError:
             pass
 
+    n_days_match = _N_DAYS_AGO_RE.search(working)
+    if n_days_match:
+        days_ago = int(n_days_match.group(1))
+        if 1 <= days_ago <= 30:
+            working = (working[: n_days_match.start()] + " " + working[n_days_match.end() :]).strip()
+            return reference_date - timedelta(days=days_ago), working
+
+    lusa_match = _DAY_BEFORE_YESTERDAY_RE.search(working)
+    if lusa_match:
+        working = (working[: lusa_match.start()] + " " + working[lusa_match.end() :]).strip()
+        return reference_date - timedelta(days=2), working
+
+    tgl_match = _TGL_DATE_RE.search(working)
+    if tgl_match:
+        day_i = int(tgl_match.group(1))
+        try:
+            parsed = date(reference_date.year, reference_date.month, day_i)
+            working = (working[: tgl_match.start()] + " " + working[tgl_match.end() :]).strip()
+            return parsed, working
+        except ValueError:
+            pass
+
     if re.search(r"\bkemarin\b", working, flags=re.IGNORECASE):
         working = re.sub(r"\bkemarin\b", " ", working, count=1, flags=re.IGNORECASE).strip()
         return reference_date - timedelta(days=1), working
@@ -581,15 +1298,9 @@ def parse_quick_input(
     accounts: list[Account],
     reference_date: date | None = None,
     custom_keywords: list[Any] | tuple[Any, ...] | None = None,
+    history_signals: dict[str, dict[int, int]] | None = None,
 ) -> ParsedQuickInput:
-    """Mengurai teks transaksi natural Bahasa Indonesia menjadi struktur siap pratinjau.
-
-    Contoh input yang didukung penuh:
-    - `"makan siang 35rb bca"` -> Expense Rp35.000, Makanan & Minuman, Bank BCA
-    - `"kopi 45k reward gopay"` -> Reward Expense Rp45.000, Reward Pribadi, GoPay
-    - `"gaji bulanan 8.5jt mandiri"` -> Income Rp8.500.000, Gaji Bulanan, Bank Mandiri
-    - `"tf bca ke gopay 200rb admin 2500"` -> Transfer Bank BCA -> GoPay Rp200.000 + fee Rp2.500
-    """
+    """Mengurai teks transaksi natural Bahasa Indonesia dengan urutan kata bebas."""
     ref_date = reference_date or get_today_wib()
     raw = (text or "").strip()
     if not raw:
@@ -603,26 +1314,44 @@ def parse_quick_input(
         )
 
     entry_date, working = _extract_date_from_text(raw, ref_date)
-    # Normalisasi "Rp 35.000" -> "Rp35.000" agar nominal menjadi satu token
     working = re.sub(r"\brp\.?\s+(\d)", r"Rp\1", working, flags=re.IGNORECASE)
+    working = re.sub(r"\s*(->|=>)\s*", r" \1 ", working)
     working = re.sub(r"\btop\s+up\b", "topup", working, flags=re.IGNORECASE)
+    working = re.sub(r"\bisi\s+saldo\b", "isi_saldo", working, flags=re.IGNORECASE)
+    working = re.sub(r"\btarik\s+tunai\b", "tarik_tunai", working, flags=re.IGNORECASE)
+    working = re.sub(r"\bambil\s+cash\b", "ambil_cash", working, flags=re.IGNORECASE)
+    working = re.sub(r"\bambil\s+tunai\b", "ambil_tunai", working, flags=re.IGNORECASE)
+    working = re.sub(r"\bsetor\s+tunai\b", "setor_tunai", working, flags=re.IGNORECASE)
     working = re.sub(r"\bself\s+reward\b", "self-reward", working, flags=re.IGNORECASE)
     working = re.sub(r"\bnon\s+harian\b", "non-harian", working, flags=re.IGNORECASE)
 
     tokens = working.split()
-    first_lower = tokens[0].lower() if tokens else ""
+    lower_tokens = [t.lower().strip(",.;:()") for t in tokens]
+    account_spans = _find_account_spans(tokens, accounts)
+    distinct_acc_ids = {acc.id for _, _, acc in account_spans if acc.id is not None}
 
-    # ------------------------------------------------------------------
-    # 1. Deteksi Transfer Antar-Akun (misal: "tf bca ke gopay 200rb admin 2500")
-    # ------------------------------------------------------------------
-    has_transfer_trigger = first_lower in TRANSFER_TRIGGER_WORDS or (
-        any(t.lower() in ("tf", "transfer", "topup") for t in tokens)
-        and any(t.lower() == "ke" for t in tokens)
+    has_any_trigger = any(t in TRANSFER_TRIGGER_WORDS for t in lower_tokens)
+    has_strict_first = bool(lower_tokens) and lower_tokens[0] in STRICT_TRANSFER_TRIGGERS
+    has_dir = any(t in TRANSFER_DIRECTION_WORDS for t in lower_tokens)
+    has_cash_withdraw = any(t in CASH_WITHDRAW_TRIGGERS for t in lower_tokens)
+    has_cash_deposit = any(t in CASH_DEPOSIT_TRIGGERS for t in lower_tokens)
+
+    is_transfer = (
+        has_strict_first
+        or (
+            has_any_trigger
+            and (
+                has_dir
+                or len(distinct_acc_ids) >= 2
+                or ((has_cash_withdraw or has_cash_deposit) and len(account_spans) >= 1)
+            )
+        )
+        or (len(distinct_acc_ids) >= 2 and has_dir)
     )
-    if has_transfer_trigger:
+
+    if is_transfer:
         warnings: list[str] = []
-        fee_amount = 0
-        # Ekstrak biaya admin: "admin 2500" / "biaya 2500" / "fee 2.5rb"
+        fee_amount: MoneyAmount = 0
         fee_match = re.search(
             r"\b(?:admin|biaya(?:\s+admin)?|fee)\s+(\S+)",
             working,
@@ -639,39 +1368,65 @@ def parse_quick_input(
                     + cleaned_for_transfer[fee_match.end() :]
                 ).strip()
 
-        # Ekstrak nominal utama transfer
-        transfer_tokens = cleaned_for_transfer.split()
-        amount: int | None = None
-        remaining_tokens: list[str] = []
-        for tok in transfer_tokens:
-            if amount is None:
-                parsed_amt = parse_indonesian_amount(tok)
-                if parsed_amt is not None:
-                    amount = parsed_amt
-                    continue
-            remaining_tokens.append(tok)
+        amount, remaining_tokens = _extract_primary_amount(cleaned_for_transfer.split())
+        transfer_noise = {*TRANSFER_TRIGGER_WORDS, "aku", "saya", "tadi", "uang", "saldo"}
+        rem = [
+            tok for tok in remaining_tokens if tok.lower().strip(",.;:()") not in transfer_noise
+        ]
+        lower_rem = [tok.lower().strip(",.;:()") for tok in rem]
 
-        # Hapus trigger word di awal ("tf", "transfer", "dari")
-        while remaining_tokens and remaining_tokens[0].lower() in (
-            *TRANSFER_TRIGGER_WORDS,
-            "dari",
-        ):
-            remaining_tokens.pop(0)
+        ke_idx = next((i for i, t in enumerate(lower_rem) if t in {"ke", "->", "=>"}), None)
+        dari_idx = next((i for i, t in enumerate(lower_rem) if t in {"dari", "dr"}), None)
 
         from_acc: Account | None = None
         to_acc: Account | None = None
-        lower_rem = [t.lower() for t in remaining_tokens]
-        if "ke" in lower_rem:
-            ke_idx = lower_rem.index("ke")
-            left_frag = " ".join(remaining_tokens[:ke_idx])
-            right_frag = " ".join(remaining_tokens[ke_idx + 1 :])
-            from_acc = _match_account_text(left_frag, accounts)
-            to_acc = _match_account_text(right_frag, accounts)
+        if ke_idx is not None and dari_idx is not None:
+            if dari_idx < ke_idx:
+                from_acc = _match_account_text(" ".join(rem[dari_idx + 1 : ke_idx]), accounts)
+                to_acc = _match_account_text(" ".join(rem[ke_idx + 1 :]), accounts)
+            else:
+                to_acc = _match_account_text(" ".join(rem[ke_idx + 1 : dari_idx]), accounts)
+                from_acc = _match_account_text(" ".join(rem[dari_idx + 1 :]), accounts)
+        elif ke_idx is not None:
+            from_acc = _match_account_text(" ".join(rem[:ke_idx]), accounts)
+            to_acc = _match_account_text(" ".join(rem[ke_idx + 1 :]), accounts)
+        elif dari_idx is not None:
+            to_acc = _match_account_text(" ".join(rem[:dari_idx]), accounts)
+            right_tokens = rem[dari_idx + 1 :]
+            from_acc = _match_account_text(" ".join(right_tokens), accounts)
+            if to_acc is None:
+                right_spans = _find_account_spans(right_tokens, accounts)
+                if len(right_spans) >= 2:
+                    from_acc = right_spans[0][2]
+                    to_acc = right_spans[1][2]
         else:
-            # Fallback: ekstrak dua akun berurutan
-            first_acc, rest_after_first = _extract_account_from_tokens(remaining_tokens, accounts)
-            second_acc, _ = _extract_account_from_tokens(rest_after_first, accounts)
-            from_acc, to_acc = second_acc, first_acc
+            spans = _find_account_spans(rem, accounts)
+            if len(spans) >= 2:
+                from_acc = spans[0][2]
+                to_acc = spans[1][2]
+            elif len(spans) == 1:
+                if has_cash_deposit:
+                    to_acc = spans[0][2]
+                else:
+                    from_acc = spans[0][2]
+
+        cash_acc = next((a for a in accounts if a.is_active and a.account_type == "cash"), None)
+        if (
+            has_cash_withdraw
+            and from_acc is not None
+            and to_acc is None
+            and cash_acc is not None
+            and cash_acc.id != from_acc.id
+        ):
+            to_acc = cash_acc
+        elif (
+            has_cash_deposit
+            and to_acc is not None
+            and from_acc is None
+            and cash_acc is not None
+            and cash_acc.id != to_acc.id
+        ):
+            from_acc = cash_acc
 
         if amount is None:
             warnings.append("Nominal transfer belum terdeteksi. Mohon isi nominal sebelum menyimpan.")
@@ -703,9 +1458,6 @@ def parse_quick_input(
             warnings=warnings,
         )
 
-    # ------------------------------------------------------------------
-    # 2. Deteksi Flag Reward & Pemasukan (Income) vs Pengeluaran (Expense)
-    # ------------------------------------------------------------------
     warnings = []
     is_reward = False
     tokens_no_reward: list[str] = []
@@ -715,28 +1467,24 @@ def parse_quick_input(
         else:
             tokens_no_reward.append(tok)
 
-    # Ekstrak nominal rupiah
-    amount = None
-    tokens_no_amount: list[str] = []
-    for tok in tokens_no_reward:
-        if amount is None:
-            parsed_amt = parse_indonesian_amount(tok)
-            if parsed_amt is not None:
-                amount = parsed_amt
-                continue
-        tokens_no_amount.append(tok)
-
-    # Ekstrak akun
+    amount, tokens_no_amount = _extract_primary_amount(tokens_no_reward)
     matched_acc, desc_tokens = _extract_account_from_tokens(tokens_no_amount, accounts)
-    # Hapus kata penghubung ujung ("pakai", "via", "dari", "ke", "di") jika tertinggal di akhir
-    while desc_tokens and desc_tokens[-1].lower() in ("pakai", "via", "dari", "ke", "lewat"):
+
+    while desc_tokens and desc_tokens[0].lower().strip(",.;:()") in LEADING_FILLER_WORDS:
+        desc_tokens.pop(0)
+    while len(desc_tokens) > 1 and desc_tokens[0].lower().strip(",.;:()") in LEADING_VERB_FILLERS:
+        desc_tokens.pop(0)
+    while desc_tokens and desc_tokens[-1].lower().strip(",.;:()") in TRAILING_FILLER_WORDS:
         desc_tokens.pop()
+    if len(desc_tokens) == 1 and desc_tokens[0].lower().strip(",.;:()") in (
+        LEADING_FILLER_WORDS | LEADING_VERB_FILLERS
+    ):
+        desc_tokens.clear()
 
     clean_desc = " ".join(desc_tokens).strip()
     if clean_desc:
         clean_desc = clean_desc[0].upper() + clean_desc[1:]
 
-    # Cek apakah teks merupakan pemasukan (jika tidak ditandai reward)
     income_source = None if is_reward else detect_income_source(" ".join(tokens_no_amount))
     if income_source is not None:
         if amount is None:
@@ -758,13 +1506,17 @@ def parse_quick_input(
             warnings=warnings,
         )
 
-    # Default: Pengeluaran (Reguler atau Reward)
-    cat_id, cat_name = auto_categorize_description(
+    suggestions = rank_categories_for_description(
         clean_desc or raw,
         categories,
         is_reward=is_reward,
         custom_keywords=custom_keywords,
+        history_signals=history_signals,
+        max_suggestions=3,
     )
+    cat_id = int(suggestions[0]["category_id"]) if suggestions else None
+    cat_name = str(suggestions[0]["category_name"]) if suggestions else None
+
     if amount is None:
         warnings.append("Nominal pengeluaran belum terdeteksi. Mohon isi nominal sebelum menyimpan.")
     if cat_id is None:
@@ -784,6 +1536,7 @@ def parse_quick_input(
         description=clean_desc or ("Pengeluaran reward" if is_reward else "Pengeluaran harian"),
         category_id=cat_id,
         category_name=cat_name,
+        category_suggestions=suggestions,
         account_id=matched_acc.id if matched_acc else None,
         account_name=matched_acc.name if matched_acc else None,
         is_reward=is_reward,
