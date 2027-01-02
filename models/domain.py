@@ -237,7 +237,7 @@ class Account:
     interest_frequency: str = "daily"  # "daily" | "monthly"
     interest_day: int = 1
     interest_day_count: int = 365
-    interest_rounding: str = "floor_rupiah"  # "floor_rupiah" | "two_decimals"
+    interest_rounding: str = "floor_rupiah"  # "floor_rupiah" | "ceil_rupiah" | "two_decimals"
     interest_start_date: date | None = None
     interest_tax_mode: str = "auto_id_7_5m"  # "auto_id_7_5m" | "custom_rate" | "none"
     interest_tax_rate: float = 0.0
@@ -644,6 +644,21 @@ class WealthLiability:
     notes: str = ""
     created_at: datetime | None = None
     updated_at: datetime | None = None
+
+
+@dataclass
+class WealthLiabilityPayment:
+    """Riwayat pembayaran atau cicilan utang manual pada Mode Kekayaan."""
+
+    id: int | None
+    liability_id: int
+    amount: MoneyAmount
+    account_id: int | None = None
+    account_name: str | None = None
+    liability_name: str | None = None
+    payment_date: date | None = None
+    notes: str = ""
+    created_at: datetime | None = None
 
 
 @dataclass

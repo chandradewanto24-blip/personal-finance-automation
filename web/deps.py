@@ -64,6 +64,7 @@ from models.domain import (
     WealthAssetMovement,
     WealthCustomCategory,
     WealthLiability,
+    WealthLiabilityPayment,
 )
 from models.validators import ValidationError, validate_rupiah_amount
 from services.account_automation import estimate_daily_interest_summary
@@ -590,7 +591,7 @@ def serialize_recurring_template(tpl: RecurringTransaction) -> dict[str, Any]:
     type_labels = {
         "pengeluaran": "Pengeluaran",
         "pemasukan": "Pemasukan",
-        "pos_terkunci": "Pos Terkunci",
+        "pos_terkunci": "Non-Harian",
     }
     return {
         "id": tpl.id,
@@ -1142,6 +1143,22 @@ def serialize_wealth_liability(item: WealthLiability) -> dict[str, Any]:
         "due_date": item.due_date.isoformat() if item.due_date else None,
         "due_date_label": format_indonesian_date(item.due_date) if item.due_date else "",
         "notes": sanitize_copy(item.notes or ""),
+    }
+
+
+def serialize_wealth_liability_payment(p: WealthLiabilityPayment) -> dict[str, Any]:
+    amt = to_money_number(p.amount)
+    return {
+        "id": p.id,
+        "liability_id": p.liability_id,
+        "liability_name": sanitize_copy(p.liability_name or ""),
+        "amount": amt,
+        "amount_formatted": format_rupiah(amt),
+        "account_id": p.account_id,
+        "account_name": sanitize_copy(p.account_name or ""),
+        "payment_date": p.payment_date.isoformat() if p.payment_date else "",
+        "date_label": format_indonesian_date(p.payment_date) if p.payment_date else "",
+        "notes": sanitize_copy(p.notes or ""),
     }
 
 

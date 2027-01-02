@@ -151,6 +151,7 @@ def cleanup_orphan_reimbursements(
     )
 
 
+@router.post("/persons/settle")
 @router.post("/settle-person")
 def settle_person(
     body: PersonSettleRequest,

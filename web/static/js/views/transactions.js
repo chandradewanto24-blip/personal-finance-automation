@@ -329,6 +329,15 @@ async function renderHistoryTab(subBody, app) {
         const tone = item.direction === "receivable" ? "badge-green" : "badge-neutral";
         return `<span class="badge ${tone}">${escapeHtml(item.badge_label || "Pelunasan")}</span>`;
       }
+      if (item.entry_kind === "wealth_flow") {
+        const tone =
+          item.badge_tone === "green"
+            ? "badge-green"
+            : item.badge_tone === "amber"
+              ? "badge-amber"
+              : "badge-teal";
+        return `<span class="badge ${tone}">${escapeHtml(item.badge_label || "Kekayaan")}</span>`;
+      }
       const isNonDaily = Boolean(
         item.is_non_daily ||
           ["special", "reward", "locked"].includes(item.entry_kind) ||
@@ -346,7 +355,10 @@ async function renderHistoryTab(subBody, app) {
 
     const renderCategoryChipOrDropdown = (item) => {
       if (item.entity_type !== "transaction" || item.is_deleted || res.period_closed || !item.editable) {
-        return item.category_name && item.entry_kind !== "transfer" && item.entry_kind !== "income"
+        return item.category_name &&
+          item.entry_kind !== "transfer" &&
+          item.entry_kind !== "income" &&
+          item.entry_kind !== "wealth_flow"
           ? `<span class="badge badge-neutral">${escapeHtml(item.category_name)}</span>`
           : "";
       }
@@ -608,6 +620,63 @@ async function renderHistoryTab(subBody, app) {
           try {
             const delRes = await api.deleteReimbursementPayment(item.parent_id, item.entity_id);
             showToast(delRes.message || "Pelunasan berhasil dihapus.", { type: "success" });
+            await app.refreshMeta();
+            await loadList();
+          } catch (err) {
+            showToast(err.message, { type: "error" });
+          }
+          return;
+        }
+
+        if (item.entity_type === "wealth_asset_movement") {
+          const ok = await confirmDialog({
+            title: "Hapus riwayat mutasi aset ini?",
+            message: "Nilai aset dan saldo dompet terkait akan dikembalikan otomatis.",
+            okLabel: "Hapus Mutasi",
+            danger: true,
+          });
+          if (!ok) return;
+          try {
+            const delRes = await api.deleteWealthAssetMovement(item.entity_id);
+            showToast(delRes.message || "Mutasi aset berhasil dihapus.", { type: "success" });
+            await app.refreshMeta();
+            await loadList();
+          } catch (err) {
+            showToast(err.message, { type: "error" });
+          }
+          return;
+        }
+
+        if (item.entity_type === "goal_contribution") {
+          const ok = await confirmDialog({
+            title: "Hapus riwayat setoran target ini?",
+            message: "Progres target dan saldo dompet terkait akan dikembalikan otomatis.",
+            okLabel: "Hapus Setoran",
+            danger: true,
+          });
+          if (!ok) return;
+          try {
+            const delRes = await api.deleteGoalContribution(item.entity_id);
+            showToast(delRes.message || "Setoran target berhasil dihapus.", { type: "success" });
+            await app.refreshMeta();
+            await loadList();
+          } catch (err) {
+            showToast(err.message, { type: "error" });
+          }
+          return;
+        }
+
+        if (item.entity_type === "wealth_liability_payment") {
+          const ok = await confirmDialog({
+            title: "Hapus riwayat pembayaran utang ini?",
+            message: "Sisa utang dan saldo dompet terkait akan dikembalikan otomatis.",
+            okLabel: "Hapus Pembayaran",
+            danger: true,
+          });
+          if (!ok) return;
+          try {
+            const delRes = await api.deleteWealthLiabilityPayment(item.entity_id);
+            showToast(delRes.message || "Pembayaran utang berhasil dihapus.", { type: "success" });
             await app.refreshMeta();
             await loadList();
           } catch (err) {

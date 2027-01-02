@@ -736,6 +736,8 @@ export async function openAccountMutationsDrawer({
                 }
               } else if (m.entity_type === "reimbursement_payment") {
                 await api.deleteReimbursementPayment(m.parent_id, m.entity_id);
+              } else if (m.entity_type === "wealth_liability_payment") {
+                await api.deleteWealthLiabilityPayment(m.entity_id);
               }
               showToast("Mutasi dihapus & saldo diperbarui.", { type: "success" });
               await refreshUnderlying();

@@ -1028,8 +1028,10 @@ def validate_account_automation_rules(
         raise ValidationError("Basis jumlah hari per tahun harus antara 360 sampai 366.")
 
     rounding = str(interest_rounding or "floor_rupiah").strip().lower()
-    if rounding not in ("floor_rupiah", "two_decimals"):
-        raise ValidationError("Pembulatan bunga harus 'floor_rupiah' atau 'two_decimals'.")
+    if rounding not in ("floor_rupiah", "ceil_rupiah", "two_decimals"):
+        raise ValidationError(
+            "Pembulatan bunga harus 'floor_rupiah', 'ceil_rupiah', atau 'two_decimals'."
+        )
 
     clean_start_date: date | None = None
     if interest_start_date is not None and str(interest_start_date).strip():

@@ -164,6 +164,7 @@ def reset_to_clean_zero(db_path: str | Path | None = None) -> dict[str, int | st
     with cm.connection() as conn:
         for tbl in (
             "financial_goal_contributions",
+            "wealth_liability_payments",
             "wealth_asset_movements",
             "wealth_custom_categories",
             "financial_goals",
