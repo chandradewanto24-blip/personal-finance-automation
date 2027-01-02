@@ -1224,13 +1224,14 @@ class BudgetCoreMixin:
         repo = self._require_keyword_repo()
         return repo.delete(int(keyword_id))
 
-    @staticmethod
-    def extract_suggested_keyword(description: str) -> str | None:
-        """Mengekstrak kata kunci merchant/item utama dari deskripsi transaksi."""
-        text = str(description or "").strip().lower()
-        if not text:
-            return None
-        stop_words = {
+    _HISTORY_AND_LEARN_STOPWORDS: frozenset[str] = frozenset(
+        {
+            "dan",
+            "di",
+            "ke",
+            "dari",
+            "dr",
+            "yang",
             "beli",
             "bayar",
             "pembayaran",
@@ -1245,35 +1246,192 @@ class BudgetCoreMixin:
             "biaya",
             "harga",
             "untuk",
-            "dari",
-            "yang",
-            "dan",
             "atau",
             "dengan",
             "pada",
             "pakai",
+            "pake",
             "via",
+            "lewat",
             "oleh",
+            "aku",
+            "saya",
+            "tadi",
             "hari",
+            "ini",
+            "kemarin",
+            "lusa",
             "bulan",
             "minggu",
             "tahun",
+            "pagi",
+            "siang",
+            "sore",
+            "malam",
             "rp",
             "idr",
+            "lainnya",
+            "harian",
+            "khusus",
+            "reward",
+            "non",
+            "split",
+            "bill",
+            "auto",
+            "otomatis",
+            "admin",
+            "bunga",
+            "pajak",
         }
-        tokens = re.findall(r"[a-z0-9][a-z0-9\-']{1,}", text)
-        for token in tokens:
+    )
+    _GENERIC_LEARN_DESCRIPTIONS: frozenset[str] = frozenset(
+        {
+            "pengeluaran harian",
+            "pengeluaran reward",
+            "lainnya",
+            "pengeluaran",
+            "transaksi",
+            "belanja",
+            "transfer antar-akun",
+        }
+    )
+    _COMPOUND_HEAD_WORDS: frozenset[str] = frozenset(
+        {
+            "kopi",
+            "makan",
+            "minum",
+            "nasi",
+            "mie",
+            "ayam",
+            "es",
+            "teh",
+            "soto",
+            "bakso",
+            "sate",
+            "tiket",
+            "baju",
+            "sepatu",
+            "obat",
+            "tagihan",
+            "iuran",
+            "sewa",
+            "kado",
+            "hadiah",
+            "paket",
+            "langganan",
+            "service",
+            "servis",
+        }
+    )
+    _AUTO_BANK_SKIP_PHRASES: tuple[str, ...] = (
+        "biaya admin",
+        "pajak bunga",
+        "bunga bank",
+        "bunga tabungan",
+    )
+
+    @classmethod
+    def _extract_clean_learning_tokens(cls, description: str) -> list[str]:
+        raw_tokens = re.findall(r"[a-z0-9][a-z0-9\-']{1,}", str(description or "").strip().lower())
+        tokens: list[str] = []
+        for token in raw_tokens:
             clean = token.strip("-'")
-            if len(clean) < 3:
+            if len(clean) < 3 or clean.isdigit() or clean in cls._HISTORY_AND_LEARN_STOPWORDS:
                 continue
-            if clean.isdigit():
+            if re.fullmatch(r"\d+(?:k|rb|ribu|jt|juta|m)", clean):
                 continue
-            if clean in stop_words:
+            tokens.append(clean)
+        return tokens
+
+    @staticmethod
+    def extract_suggested_keyword(description: str) -> str | None:
+        """Mengekstrak kata kunci merchant/item utama dari deskripsi transaksi."""
+        tokens = BudgetCoreMixin._extract_clean_learning_tokens(description)
+        if not tokens:
+            return None
+        return tokens[0][:40]
+
+    def get_category_history_signals(self, limit: int = 300) -> dict[str, dict[int, int]]:
+        """Membangun peta token/bigram deskripsi transaksi aktif terbaru ke frekuensi kategori."""
+        safe_limit = max(1, int(limit))
+        recent = self.transaction_repo.list_recent(limit=safe_limit)
+        signals: dict[str, dict[int, int]] = {}
+        for tx in recent:
+            if (
+                tx.deleted_at is not None
+                or tx.transaction_type != "expense"
+                or tx.category_id is None
+            ):
                 continue
-            if re.fullmatch(r"\d+(?:k|rb|ribu|jt|juta)", clean):
+            desc = re.sub(r"\s+", " ", str(tx.description or "").strip().lower())
+            if not desc or desc in self._GENERIC_LEARN_DESCRIPTIONS:
                 continue
-            return clean[:40]
-        return None
+            cid = int(tx.category_id)
+            tokens = self._extract_clean_learning_tokens(desc)
+            if not tokens:
+                continue
+            keys = set(tokens)
+            for i in range(min(len(tokens) - 1, 4)):
+                keys.add(f"{tokens[i]} {tokens[i + 1]}")
+            for key in keys:
+                bucket = signals.setdefault(key, {})
+                bucket[cid] = bucket.get(cid, 0) + 1
+        return signals
+
+    @staticmethod
+    def _is_covered_by_builtin_category_keywords(candidate: str, category_name: str) -> bool:
+        """Cek apakah kandidat keyword sudah tercakup oleh daftar kata kunci bawaan kategori."""
+        from services.smart_parser import CATEGORY_KEYWORDS
+
+        target_name = category_name.strip().lower()
+        padded = f" {candidate.strip().lower()} "
+        for builtin_cat_name, keywords in CATEGORY_KEYWORDS:
+            if builtin_cat_name.strip().lower() != target_name:
+                continue
+            for kw in keywords:
+                kw_lower = kw.strip().lower()
+                if not kw_lower:
+                    continue
+                if " " in kw_lower:
+                    if kw_lower in padded:
+                        return True
+                elif re.search(rf"\b{re.escape(kw_lower)}\b", padded):
+                    return True
+        return False
+
+    def learn_category_keyword_from_transaction(self, description: str, category_id: int) -> bool:
+        """Menyimpan kata/frasa inti deskripsi ke Kamus Keyword secara idempoten."""
+        if self.keyword_repo is None or category_id is None:
+            return False
+        cat = self.category_repo.get_by_id(int(category_id))
+        if cat is None or not cat.is_active or cat.name.strip().lower() == "lainnya":
+            return False
+        desc = re.sub(r"\s+", " ", str(description or "").strip().lower())
+        if not desc or desc in self._GENERIC_LEARN_DESCRIPTIONS:
+            return False
+        if any(phrase in desc for phrase in self._AUTO_BANK_SKIP_PHRASES):
+            return False
+        tokens = self._extract_clean_learning_tokens(desc)
+        if not tokens:
+            return False
+        if len(tokens) >= 2 and tokens[0] in self._COMPOUND_HEAD_WORDS:
+            candidate = f"{tokens[0]} {tokens[1]}"[:40]
+        else:
+            candidate = tokens[0][:40]
+        if len(candidate) < 3:
+            return False
+        existing = self.keyword_repo.get_by_keyword(candidate)
+        if existing is not None and int(existing.category_id) == int(category_id):
+            return False
+        if existing is None and self._is_covered_by_builtin_category_keywords(candidate, cat.name):
+            from services.smart_parser import auto_categorize_description
+
+            active_cats = self.category_repo.list_all(active_only=True)
+            predicted_id, _ = auto_categorize_description(candidate, active_cats)
+            if predicted_id == int(category_id):
+                return False
+        self.keyword_repo.upsert(candidate, int(category_id))
+        return True
 
     def update_transaction_category(
         self,

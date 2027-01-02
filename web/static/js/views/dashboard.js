@@ -212,8 +212,20 @@ function renderDashboardSummaryTab(body, data, recentTxRes, rootContainer, app, 
         : "Belum ada pemasukan";
 
   const dailySpentFormatted = catMap.daily_spent_formatted || ms.core_budget_expense_formatted || "Rp0";
+  const dailyUtilBadgeText = data.period_exists ? `${Math.round(utilPct)}%` : "Belum diatur";
+  const dailyUtilBadgeCls = !data.period_exists
+    ? "badge-neutral"
+    : utilPct > 100
+      ? "badge-red"
+      : "badge-teal";
+  const dailyLensSub =
+    Number(dailyStats.median_daily || 0) > 0
+      ? `Normal ${dailyStats.median_daily_formatted || "Rp0"}/hari`
+      : "Belum ada belanja";
+
   const nonDailySpentNum = Number(catMap.non_daily_spent ?? specialSum.spent_total ?? 0);
-  const nonDailySpentFormatted = catMap.non_daily_spent_formatted || specialSum.spent_total_formatted || "Rp0";
+  const nonDailySpentFormatted =
+    catMap.non_daily_spent_formatted || specialSum.spent_total_formatted || formatRupiah(nonDailySpentNum);
   const nonDailyCats = Array.isArray(catMap.non_daily_categories) ? catMap.non_daily_categories : [];
   const nonDailyLimitNum =
     Number(specialSum.allocated_total || 0) ||
@@ -221,17 +233,30 @@ function renderDashboardSummaryTab(body, data, recentTxRes, rootContainer, app, 
 
   let nonDailyBadgeText = "Fleksibel";
   let nonDailyBadgeCls = "badge-neutral";
-  let nonDailySub = `${nonDailyCats.length} kategori fleksibel`;
+  let nonDailySub = "Tanpa batas";
+  let nonDailyRemLabel = "Tanpa batas";
+  let nonDailyIsOver = false;
+  let nonDailyBarPct = 0;
+  let nonDailyFillCls = "is-nondaily";
+  let nonDailyPctText = "Fleksibel";
   if (nonDailyLimitNum > 0) {
     const diff = nonDailyLimitNum - nonDailySpentNum;
+    const rawPct = Math.max(0, (nonDailySpentNum / nonDailyLimitNum) * 100);
+    nonDailyBarPct = Math.min(100, rawPct);
+    nonDailyPctText = `${Math.round(rawPct)}%`;
     if (diff < 0) {
+      nonDailyIsOver = true;
       nonDailyBadgeText = "Lewat";
       nonDailyBadgeCls = "badge-red";
       nonDailySub = `Lewat ${formatRupiah(Math.abs(diff))}`;
+      nonDailyRemLabel = nonDailySub;
+      nonDailyFillCls = "is-over";
     } else {
       nonDailyBadgeText = "Sisa";
       nonDailyBadgeCls = "badge-green";
       nonDailySub = `Sisa ${formatRupiah(diff)}`;
+      nonDailyRemLabel = nonDailySub;
+      nonDailyFillCls = rawPct >= 85 ? "is-tight" : "is-nondaily";
     }
   }
 
@@ -294,18 +319,47 @@ function renderDashboardSummaryTab(body, data, recentTxRes, rootContainer, app, 
         <div class="bento-period-bar">
           <div class="bento-subhead-row">
             <span class="bento-subhead">Sisa Belanja Periode Ini</span>
-            ${safeDayPillHtml}
           </div>
-          <div class="bento-period-rem-row">
-            <div class="bento-period-rem-val num nowrap-val ${pbsIsOver ? "text-neg" : "text-pos"}">${escapeHtml(pbsRemLabel)}</div>
-            <span class="badge ${utilPct > 100 ? "badge-red" : "badge-teal"} num nowrap-val">${escapeHtml(ms.budget_utilization_formatted || "0%")}</span>
+
+          <div class="bento-period-scope-row">
+            <div class="bento-period-scope-head">
+              <span class="bento-scope-label">Harian</span>
+              ${safeDayPillHtml}
+            </div>
+            <div class="bento-period-rem-row">
+              <div class="bento-period-rem-val num nowrap-val ${pbsIsOver ? "text-neg" : "text-pos"}">${escapeHtml(pbsRemLabel)}</div>
+              <span class="badge ${utilPct > 100 ? "badge-red" : "badge-teal"} num nowrap-val">${escapeHtml(ms.budget_utilization_formatted || "0%")}</span>
+            </div>
+            <div class="cat-thin-track" role="progressbar" aria-label="Pemakaian budget Harian" aria-valuenow="${Math.round(utilBarPct)}" aria-valuemin="0" aria-valuemax="100">
+              <div class="cat-thin-fill ${utilFillCls}" style="width:${utilBarPct.toFixed(1)}%;"></div>
+            </div>
+            <div class="bento-period-bar-meta num">
+              <span>Terpakai ${escapeHtml(pbs.daily_budget_spent_formatted || ms.core_budget_expense_formatted || "Rp0")}</span>
+              <span class="text-muted">dari ${escapeHtml(pbs.daily_budget_total_formatted || ms.monthly_budget_formatted || "Rp0")}</span>
+            </div>
           </div>
-          <div class="cat-thin-track" role="progressbar" aria-valuenow="${Math.round(utilBarPct)}" aria-valuemin="0" aria-valuemax="100">
-            <div class="cat-thin-fill ${utilFillCls}" style="width:${utilBarPct.toFixed(1)}%;"></div>
-          </div>
-          <div class="bento-period-bar-meta num">
-            <span>Terpakai ${escapeHtml(pbs.daily_budget_spent_formatted || ms.core_budget_expense_formatted || "Rp0")}</span>
-            <span class="text-muted">dari ${escapeHtml(pbs.daily_budget_total_formatted || ms.monthly_budget_formatted || "Rp0")}</span>
+
+          <div class="bento-period-scope-row is-nondaily">
+            <div class="bento-period-scope-head">
+              <span class="bento-scope-label is-nondaily">Non-Harian</span>
+              <span class="badge ${nonDailyLimitNum > 0 ? nonDailyBadgeCls : "badge-neutral"} num nowrap-val">${escapeHtml(nonDailyPctText)}</span>
+            </div>
+            <div class="bento-period-rem-row">
+              <div class="bento-period-rem-val is-secondary num nowrap-val ${nonDailyLimitNum > 0 ? (nonDailyIsOver ? "text-neg" : "text-terracotta") : ""}">${escapeHtml(nonDailyRemLabel)}</div>
+            </div>
+            ${
+              nonDailyLimitNum > 0
+                ? `<div class="cat-thin-track" role="progressbar" aria-label="Pemakaian budget Non-Harian" aria-valuenow="${Math.round(nonDailyBarPct)}" aria-valuemin="0" aria-valuemax="100">
+                    <div class="cat-thin-fill ${nonDailyFillCls}" style="width:${nonDailyBarPct.toFixed(1)}%;"></div>
+                  </div>
+                  <div class="bento-period-bar-meta num">
+                    <span>Terpakai ${escapeHtml(nonDailySpentFormatted)}</span>
+                    <span class="text-muted">dari ${escapeHtml(formatRupiah(nonDailyLimitNum))}</span>
+                  </div>`
+                : `<div class="bento-period-bar-meta num">
+                    <span>Terpakai ${escapeHtml(nonDailySpentFormatted)} &middot; fleksibel</span>
+                  </div>`
+            }
           </div>
         </div>
 
@@ -323,7 +377,7 @@ function renderDashboardSummaryTab(body, data, recentTxRes, rootContainer, app, 
           <div class="bento-free-cash-row">
             <div>
               <span class="bento-free-cash-label">Uang Bebas</span>
-              <span class="bento-free-cash-hint">Belum terikat sisa Harian &amp; Non-Harian</span>
+              <span class="bento-free-cash-hint">Saldo dikurangi sisa Harian &amp; Non-Harian</span>
             </div>
             <strong class="num nowrap-val ${freeCashNum < 0 ? "text-neg" : "text-pos"}">${escapeHtml(freeCashFormatted)}</strong>
           </div>
@@ -368,10 +422,10 @@ function renderDashboardSummaryTab(body, data, recentTxRes, rootContainer, app, 
           <button type="button" class="bento-metric-card ${activeLens === "daily" ? "is-active is-highlight" : ""}" id="btn-dash-card-normal" data-dash-lens="daily" aria-pressed="${activeLens === "daily"}">
             <div class="bento-metric-head">
               <span class="bento-metric-label">Harian</span>
-              <span class="badge badge-neutral">Normal/hari</span>
+              <span class="badge ${dailyUtilBadgeCls} num nowrap-val">${escapeHtml(dailyUtilBadgeText)}</span>
             </div>
-            <span class="bento-metric-val num nowrap-val">${escapeHtml(dailyStats.median_daily_formatted || "Rp0")}</span>
-            <span class="bento-metric-sub num">Total Harian ${escapeHtml(dailySpentFormatted)}</span>
+            <span class="bento-metric-val num nowrap-val">${escapeHtml(dailySpentFormatted)}</span>
+            <span class="bento-metric-sub num">${escapeHtml(dailyLensSub)}</span>
           </button>
 
           <button type="button" class="bento-metric-card ${activeLens === "non_daily" ? "is-active is-highlight" : ""}" id="btn-dash-card-special" data-dash-lens="non_daily" aria-pressed="${activeLens === "non_daily"}">

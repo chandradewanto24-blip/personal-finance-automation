@@ -248,6 +248,62 @@ def get_calendar(
         end_date=period_end,
     )
 
+    ms = snapshot.monthly_summary
+    saved_allocs = service.list_budget_allocations(y, m)
+    all_cats_map = {
+        int(c.id): c for c in service.list_categories(active_only=False) if c.id is not None
+    }
+    daily_budget_total_d = to_money_decimal(ms.monthly_budget) if period_exists else Decimal("0.00")
+    daily_spent_d = to_money_decimal(ms.core_budget_expense)
+    daily_remaining_d = daily_budget_total_d - daily_spent_d
+
+    non_daily_spent_d = Decimal("0.00")
+    non_daily_days_count = 0
+    for d_item in active_daily:
+        d_rew = to_money_decimal(d_item.reward_spending_today)
+        d_lock = to_money_decimal(getattr(d_item, "locked_pocket_spending_today", 0))
+        d_nd = d_rew + d_lock
+        non_daily_spent_d += d_nd
+        if d_nd > Decimal("0.00"):
+            non_daily_days_count += 1
+
+    non_daily_budget_total_d = sum(
+        (
+            to_money_decimal(al.allocated_amount)
+            for al in saved_allocs
+            if al.category_id is not None
+            and getattr(all_cats_map.get(int(al.category_id)), "budget_scope", "daily") == "special"
+            and to_money_decimal(al.allocated_amount) > Decimal("0.00")
+        ),
+        Decimal("0.00"),
+    )
+    has_non_daily_budget = non_daily_budget_total_d > Decimal("0.00")
+    non_daily_rem_d = non_daily_budget_total_d - non_daily_spent_d if has_non_daily_budget else None
+
+    period_scope_summary = {
+        "daily_spent": to_money_number(daily_spent_d),
+        "daily_spent_formatted": format_rupiah(daily_spent_d),
+        "daily_budget_total": to_money_number(daily_budget_total_d),
+        "daily_budget_total_formatted": format_rupiah(daily_budget_total_d),
+        "daily_remaining": to_money_number(daily_remaining_d),
+        "daily_remaining_formatted": format_rupiah(daily_remaining_d),
+        "daily_is_over": bool(period_exists and daily_remaining_d < Decimal("0.00")),
+        "non_daily_spent": to_money_number(non_daily_spent_d),
+        "non_daily_spent_formatted": format_rupiah(non_daily_spent_d),
+        "non_daily_budget_total": to_money_number(non_daily_budget_total_d),
+        "non_daily_budget_total_formatted": format_rupiah(non_daily_budget_total_d),
+        "non_daily_remaining": (
+            to_money_number(non_daily_rem_d) if non_daily_rem_d is not None else None
+        ),
+        "non_daily_remaining_formatted": (
+            format_rupiah(non_daily_rem_d) if non_daily_rem_d is not None else ""
+        ),
+        "non_daily_is_over": bool(
+            non_daily_rem_d is not None and non_daily_rem_d < Decimal("0.00")
+        ),
+        "non_daily_days_count": int(non_daily_days_count),
+    }
+
     return sanitize_payload(
         {
             "year": y,
@@ -265,6 +321,7 @@ def get_calendar(
             "period_exists": period_exists,
             "period_closed": bool(snapshot.budget_period.period_closed),
             "weekdays": list(WEEKDAY_SHORT_LABELS),
+            "period_scope_summary": period_scope_summary,
             "dynamic_plan": {
                 "monthly_budget": dynamic_plan["monthly_budget"],
                 "monthly_budget_formatted": format_rupiah(dynamic_plan["monthly_budget"]),

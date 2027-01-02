@@ -6759,3 +6759,182 @@ button.dash-summary-card:focus-visible {
     min-height: 44px;
   }
 }
+
+/* PR #24: Ergonomi Ringkasan, Kalender Harian+Non-Harian, & Chip Rekomendasi Kategori */
+.bento-period-scope-row {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.bento-period-scope-row.is-nondaily {
+  margin-top: 6px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.bento-period-scope-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.bento-scope-label {
+  font-size: var(--fs-subhead);
+  font-weight: 600;
+  color: var(--brand-accent-text);
+}
+
+.bento-scope-label.is-nondaily {
+  color: var(--accent-terracotta-text);
+}
+
+.bento-period-rem-val.is-secondary {
+  font-size: var(--fs-headline);
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+.cal-scope-strip {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0;
+  margin-bottom: 10px;
+  padding: 10px 0;
+  border-top: 1px solid var(--border-subtle);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.cal-scope-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  padding-right: 16px;
+}
+
+.cal-scope-item + .cal-scope-item {
+  padding-right: 0;
+  padding-left: 16px;
+  border-left: 1px solid var(--border-subtle);
+}
+
+.cal-scope-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.cal-scope-title {
+  font-size: var(--fs-subhead);
+  font-weight: 600;
+  color: var(--brand-accent-text);
+}
+
+.cal-scope-title.is-nondaily {
+  color: var(--accent-terracotta-text);
+}
+
+.cal-scope-val {
+  font-size: var(--fs-headline);
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.cal-scope-sub {
+  font-size: var(--fs-caption);
+  color: var(--text-secondary);
+  line-height: 1.33;
+}
+
+.qa-cat-suggestions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.qa-cat-suggestions[hidden] {
+  display: none;
+}
+
+.qa-cat-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 30px;
+  padding: 4px 10px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface-soft);
+  color: var(--text-secondary);
+  font-size: var(--fs-caption);
+  font-weight: 600;
+  line-height: 1.25;
+  cursor: pointer;
+  transition: background-color var(--motion-fast) ease, color var(--motion-fast) ease, border-color var(--motion-fast) ease;
+}
+
+.qa-cat-chip:hover {
+  background: var(--bg-surface-hover);
+  color: var(--text-primary);
+}
+
+.qa-cat-chip:focus-visible {
+  outline: 2px solid var(--brand-focus-ring);
+  outline-offset: 2px;
+}
+
+.qa-cat-chip.is-active {
+  background: var(--brand-accent-soft);
+  border-color: var(--brand-accent);
+  color: var(--brand-accent-soft-text);
+}
+
+.qa-cat-chip.is-special.is-active {
+  background: var(--accent-terracotta-soft);
+  border-color: var(--accent-terracotta);
+  color: var(--accent-terracotta-text);
+}
+
+.qa-cat-scope-hint {
+  margin-top: 5px;
+  font-size: var(--fs-caption);
+  color: var(--accent-terracotta-text);
+  line-height: 1.35;
+}
+
+.qa-cat-scope-hint[hidden] {
+  display: none;
+}
+
+@media (max-width: 640px) {
+  .cal-scope-strip {
+    grid-template-columns: 1fr;
+    gap: 10px;
+  }
+
+  .cal-scope-item {
+    padding-right: 0;
+  }
+
+  .cal-scope-item + .cal-scope-item {
+    padding-left: 0;
+    padding-top: 10px;
+    border-left: none;
+    border-top: 1px solid var(--border-subtle);
+  }
+}
+
+@media (max-width: 640px), (pointer: coarse) {
+  .qa-cat-chip {
+    min-height: 44px;
+    padding: 6px 14px;
+    font-size: var(--fs-subhead);
+  }
+}
+

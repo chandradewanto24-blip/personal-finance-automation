@@ -71,6 +71,9 @@ export function openQuickAddModal(
     .join("");
 
   const categoryNameById = new Map(categories.map((c) => [String(c.id), c.name]));
+  const categoryScopeById = new Map(
+    categories.map((c) => [String(c.id), c.budget_scope === "special" ? "special" : "daily"])
+  );
   const accountNameById = new Map(accounts.map((a) => [String(a.id), a.name]));
 
   let activeTab = isEditingSplitBill
@@ -166,6 +169,8 @@ export function openQuickAddModal(
               <div class="field">
                 <label class="field-label" for="qa-category">Kategori</label>
                 <select id="qa-category" class="select">${catOptions}</select>
+                <div class="qa-cat-suggestions" id="qa-cat-suggestions" role="group" aria-label="Rekomendasi kategori" hidden></div>
+                <div class="qa-cat-scope-hint" id="qa-cat-scope-hint" hidden></div>
               </div>
               <div class="field">
                 <label class="field-label" for="qa-exp-account">Dompet / Rekening</label>
@@ -442,7 +447,10 @@ export function openQuickAddModal(
       const splitPanel = bodyEl.querySelector("#qa-fields-split_bill");
       const dqInput = bodyEl.querySelector("#qa-drawer-quick-input");
       const dqPreview = bodyEl.querySelector("#qa-drawer-quick-preview");
+      const catSugWrap = bodyEl.querySelector("#qa-cat-suggestions");
+      const catScopeHintEl = bodyEl.querySelector("#qa-cat-scope-hint");
       let lastDrawerQuickParsed = null;
+      let lastCategorySuggestions = [];
 
       const dropzone = bodyEl.querySelector("#qa-dropzone");
       const fileInput = bodyEl.querySelector("#qa-receipt-file");
@@ -463,6 +471,72 @@ export function openQuickAddModal(
       const trTo = bodyEl.querySelector("#qa-tr-to");
       if (trTo && accounts.length >= 2) {
         trTo.value = String(accounts[1].id);
+      }
+
+      function updateCategoryScopeHint() {
+        if (!catScopeHintEl) return;
+        if (activeTab !== "expense") {
+          catScopeHintEl.hidden = true;
+          catScopeHintEl.textContent = "";
+          return;
+        }
+        const catVal = bodyEl.querySelector("#qa-category")?.value || "";
+        const isSpecial = categoryScopeById.get(String(catVal)) === "special";
+        if (isSpecial) {
+          catScopeHintEl.hidden = false;
+          catScopeHintEl.textContent = "Kategori Non-Harian: otomatis tidak memotong jatah harian.";
+        } else {
+          catScopeHintEl.hidden = true;
+          catScopeHintEl.textContent = "";
+        }
+      }
+
+      function renderCategorySuggestions(suggestions = lastCategorySuggestions) {
+        if (!catSugWrap) return;
+        if (activeTab !== "expense") {
+          catSugWrap.hidden = true;
+          catSugWrap.innerHTML = "";
+          return;
+        }
+        const list = Array.isArray(suggestions) ? suggestions : [];
+        const valid = list
+          .filter((item) => item && item.category_id && categoryNameById.has(String(item.category_id)))
+          .slice(0, 3);
+        const shouldShow =
+          valid.length >= 2 || (valid.length === 1 && Number(valid[0].score || 0) >= 70);
+        if (!shouldShow) {
+          catSugWrap.hidden = true;
+          catSugWrap.innerHTML = "";
+          return;
+        }
+        const catSel = bodyEl.querySelector("#qa-category");
+        const activeCatId = String(catSel?.value || "");
+        catSugWrap.innerHTML = valid
+          .map((item) => {
+            const idStr = String(item.category_id);
+            const isAct = idStr === activeCatId;
+            const isSpecial =
+              item.budget_scope === "special" || categoryScopeById.get(idStr) === "special";
+            const label = item.category_name || categoryNameById.get(idStr) || "";
+            const reason = item.reason || "";
+            return `<button type="button" class="qa-cat-chip ${isAct ? "is-active" : ""} ${isSpecial ? "is-special" : ""}" data-qa-cat-sug="${escapeHtml(idStr)}" aria-pressed="${isAct ? "true" : "false"}" title="${escapeHtml(reason)}">${isAct ? '<span aria-hidden="true">&#10003;</span> ' : ""}${escapeHtml(label)}</button>`;
+          })
+          .join("");
+        catSugWrap.hidden = false;
+
+        catSugWrap.querySelectorAll("[data-qa-cat-sug]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const nextId = String(btn.dataset.qaCatSug || "");
+            if (!catSel || !nextId) return;
+            catSel.value = nextId;
+            markFieldAutofilled(catSel);
+            renderCategorySuggestions(lastCategorySuggestions);
+            updateCategoryScopeHint();
+            if (dqPreview && !dqPreview.hidden) {
+              renderDrawerQuickPreviewFromForm();
+            }
+          });
+        });
       }
 
       const tabLabels = {
@@ -488,11 +562,15 @@ export function openQuickAddModal(
         splitPanel.hidden = !isSplit;
         if (isSplit) {
           if (dqPreview) dqPreview.hidden = true;
+          renderCategorySuggestions([]);
+          updateCategoryScopeHint();
         } else {
           expFields.hidden = activeTab !== "expense";
           incFields.hidden = activeTab !== "income";
           trFields.hidden = activeTab !== "transfer";
           submitBtn.textContent = tabLabels[activeTab];
+          renderCategorySuggestions(activeTab === "expense" ? lastCategorySuggestions : []);
+          updateCategoryScopeHint();
           if (!skipPreviewSync && dqPreview && !dqPreview.hidden) {
             renderDrawerQuickPreviewFromForm();
           }
@@ -1480,6 +1558,10 @@ export function openQuickAddModal(
         if (!parsed) return;
         const isFirstParse = !lastDrawerQuickParsed;
         const targetTab = ["expense", "income", "transfer"].includes(parsed.kind) ? parsed.kind : "expense";
+        lastCategorySuggestions =
+          targetTab === "expense" && Array.isArray(parsed.category_suggestions)
+            ? parsed.category_suggestions
+            : [];
         switchTab(targetTab, { skipPreviewSync: true });
 
         const dateIn = bodyEl.querySelector("#qa-date");
@@ -1513,6 +1595,8 @@ export function openQuickAddModal(
               markFieldAutofilled(rChk.closest(".inline-check") || rChk);
             }
           }
+          renderCategorySuggestions(lastCategorySuggestions);
+          updateCategoryScopeHint();
         } else if (targetTab === "income") {
           const sSel = bodyEl.querySelector("#qa-inc-source");
           if (sSel) {
@@ -1595,9 +1679,10 @@ export function openQuickAddModal(
 
         if (activeTab === "expense") {
           const isReward = Boolean(bodyEl.querySelector("#qa-exp-reward")?.checked);
-          kindLabel = isReward ? "Non-Harian" : "Pengeluaran";
-          kindBadgeClass = isReward ? "badge badge-terracotta" : "badge badge-teal";
           categoryId = bodyEl.querySelector("#qa-category")?.value || "";
+          const isSpecialCat = categoryScopeById.get(String(categoryId)) === "special";
+          kindLabel = isReward || isSpecialCat ? "Non-Harian" : "Pengeluaran";
+          kindBadgeClass = isReward || isSpecialCat ? "badge badge-terracotta" : "badge badge-teal";
           accountId = bodyEl.querySelector("#qa-exp-account")?.value || "";
           const categoryName = categoryNameById.get(categoryId) || "";
           const accountName = accountId ? accountNameById.get(accountId) || "" : "";
@@ -1686,7 +1771,11 @@ export function openQuickAddModal(
         if (isPrivacyMode()) applyPrivacyMask(dqPreview);
       }
 
-      const syncPreviewFromForm = () => {
+      const syncPreviewFromForm = (ev) => {
+        if (ev?.target?.id === "qa-category") {
+          renderCategorySuggestions(lastCategorySuggestions);
+          updateCategoryScopeHint();
+        }
         if (dqPreview && !dqPreview.hidden && activeTab !== "split_bill") {
           renderDrawerQuickPreviewFromForm();
         }
@@ -1711,6 +1800,9 @@ export function openQuickAddModal(
         const raw = (dqInput?.value || "").trim();
         if (!raw) {
           lastDrawerQuickParsed = null;
+          lastCategorySuggestions = [];
+          renderCategorySuggestions([]);
+          updateCategoryScopeHint();
           if (dqPreview) {
             dqPreview.hidden = true;
             dqPreview.innerHTML = "";
@@ -1779,6 +1871,9 @@ export function openQuickAddModal(
         if (!raw) {
           quickParseSeq += 1;
           lastDrawerQuickParsed = null;
+          lastCategorySuggestions = [];
+          renderCategorySuggestions([]);
+          updateCategoryScopeHint();
           if (dqPreview) {
             dqPreview.hidden = true;
             dqPreview.innerHTML = "";
